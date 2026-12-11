@@ -7,9 +7,9 @@
  * сервис вызывает `remove`, в том числе при ошибке отправки.
  */
 export interface SaveExportFileInput {
-  /** Готовое содержимое файла (Markdown в UTF-8). */
+  /** Готовое содержимое файла: Markdown в UTF-8 или DOCX (OOXML-архив). */
   data: Uint8Array;
-  /** Расширение без точки: `md` для Markdown. */
+  /** Расширение без точки: `md` для Markdown, `docx` для DOCX. */
   extension: string;
 }
 

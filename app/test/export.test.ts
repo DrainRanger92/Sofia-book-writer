@@ -231,9 +231,10 @@ describe("ExportService (T-012)", () => {
     ].join("\n\n") + "\n";
     expect(result).toEqual({
       kind: "sent",
+      format: "markdown",
       filename: `moya-kniga-${DATE}.md`,
       mimeType: MARKDOWN_MIME_TYPE,
-      markdown: expected,
+      data: new TextEncoder().encode(expected),
     });
 
     expect(messaging.documents).toHaveLength(1);
@@ -265,9 +266,10 @@ describe("ExportService (T-012)", () => {
 
     expect(result).toEqual({
       kind: "sent",
+      format: "markdown",
       filename: `glava-2-${DATE}.md`,
       mimeType: MARKDOWN_MIME_TYPE,
-      markdown: "# Глава 2\n\nПродолжение.\n",
+      data: new TextEncoder().encode("# Глава 2\n\nПродолжение.\n"),
     });
     const sent = messaging.documents[0];
     expect(sent?.document.filename).toBe(`glava-2-${DATE}.md`);

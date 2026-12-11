@@ -1,22 +1,20 @@
 /**
- * Экспорт книги или главы в Markdown (T-012, specs/002-mvp/plan.md §5.5).
+ * Экспорт книги или главы в Markdown/DOCX (T-012, T-013, specs/002-mvp/plan.md §5.5).
  *
- * Сценарий: прочитать только данные владельца, отрендерить Markdown, записать
- * временный файл, отправить его через `MessagingPort.sendDocument` с MIME
- * `text/markdown` и удалить файл в `finally` — в том числе если отправка упала.
+ * Сценарий: прочитать только данные владельца, отрендерить выбранный формат,
+ * записать временный файл, отправить его через `MessagingPort.sendDocument` с
+ * MIME формата и удалить файл в `finally` — в том числе если отправка упала.
  *
  * Пустая книга (нет глав) — не файл с заголовком, а понятное сообщение: автору
  * не нужен пустой документ. Чужая или несуществующая книга/глава даёт
  * `NotFoundError` до чтения содержимого и до создания файла.
  */
+import { sanitizeHeading } from "../adapters/export/common.js";
 import {
-  MARKDOWN_EXTENSION,
-  MARKDOWN_MIME_TYPE,
-  markdownFileName,
-  renderBookMarkdown,
-  renderChapterMarkdown,
-  sanitizeHeading,
-} from "../adapters/export/markdown.js";
+  EXPORT_RENDERERS,
+  type ExportFormat,
+  type ExportRenderer,
+} from "../adapters/export/renderers.js";
 import { exportEmptyBookText } from "../adapters/telegram/texts.js";
 import { NotFoundError } from "../domain/errors.js";
 import type { Logger } from "../logging.js";
@@ -24,14 +22,18 @@ import type { ExportStoragePort } from "../ports/export.js";
 import type { MessagingPort } from "../ports/messaging.js";
 import type { BookRepository, ChapterRepository } from "../ports/repositories.js";
 
+/** Формат экспорта по умолчанию: меню форматов появится в T-014. */
+export const DEFAULT_EXPORT_FORMAT: ExportFormat = "markdown";
+
 /** Результат экспорта: файл отправлен либо книга пуста и файл не создавался. */
 export type ExportResult =
   | {
       kind: "sent";
+      format: ExportFormat;
       filename: string;
       mimeType: string;
-      /** Рендер, ушедший в файл: нужен тестам и будущему e2e (T-016). */
-      markdown: string;
+      /** Готовое содержимое файла: нужно тестам и будущему e2e (T-016). */
+      data: Uint8Array;
     }
   | { kind: "empty-book"; bookTitle: string };
 
@@ -49,9 +51,19 @@ export type ExportScope = "book" | "chapter";
 
 export interface ExportService {
   /** Экспортирует всю книгу владельца в порядке `position`. */
-  exportBook(ownerId: string, chatId: number, bookId: string): Promise<ExportResult>;
+  exportBook(
+    ownerId: string,
+    chatId: number,
+    bookId: string,
+    format?: ExportFormat,
+  ): Promise<ExportResult>;
   /** Экспортирует одну главу владельца как документ верхнего уровня. */
-  exportChapter(ownerId: string, chatId: number, chapterId: string): Promise<ExportResult>;
+  exportChapter(
+    ownerId: string,
+    chatId: number,
+    chapterId: string,
+    format?: ExportFormat,
+  ): Promise<ExportResult>;
 }
 
 export function createExportService({
@@ -68,38 +80,40 @@ export function createExportService({
    * только логируется: файл уже не нужен, но и отправленный документ отменять
    * нельзя. В логах нет названия книги, текста и пути — только объём.
    */
-  async function sendMarkdown(
+  async function sendExport(
+    renderer: ExportRenderer,
     chatId: number,
     scope: ExportScope,
     filename: string,
-    markdown: string,
+    data: Uint8Array,
     chapterCount: number,
   ): Promise<void> {
-    const data = new TextEncoder().encode(markdown);
-    const stored = await storage.save({ data, extension: MARKDOWN_EXTENSION });
+    const stored = await storage.save({ data, extension: renderer.extension });
     try {
       await messaging.sendDocument(chatId, {
         filename,
-        mimeType: MARKDOWN_MIME_TYPE,
+        mimeType: renderer.mimeType,
         data,
       });
     } finally {
       await storage.remove(stored.path).catch((error: unknown) => {
         logger.warn("не удалось удалить временный файл экспорта", {
           scope,
+          format: renderer.format,
           reason: error instanceof Error ? error.name : "UnknownError",
         });
       });
     }
     logger.info("экспорт отправлен", {
       scope,
+      format: renderer.format,
       chapters: chapterCount,
       bytes: data.byteLength,
     });
   }
 
   return {
-    async exportBook(ownerId, chatId, bookId) {
+    async exportBook(ownerId, chatId, bookId, format = DEFAULT_EXPORT_FORMAT) {
       const book = await books.findById(ownerId, bookId);
       if (book === null) {
         throw new NotFoundError("book", bookId);
@@ -108,26 +122,40 @@ export function createExportService({
       if (bookChapters.length === 0) {
         const bookTitle = sanitizeHeading(book.title);
         await messaging.sendMessage(chatId, exportEmptyBookText(bookTitle));
-        logger.info("экспорт пропущен: в книге нет глав", { scope: "book" });
+        logger.info("экспорт пропущен: в книге нет глав", { scope: "book", format });
         return { kind: "empty-book", bookTitle };
       }
 
-      const markdown = renderBookMarkdown(book.title, bookChapters);
-      const filename = markdownFileName(book.title, now(), "book");
-      await sendMarkdown(chatId, "book", filename, markdown, bookChapters.length);
-      return { kind: "sent", filename, mimeType: MARKDOWN_MIME_TYPE, markdown };
+      const renderer = EXPORT_RENDERERS[format];
+      const data = await renderer.renderBook(book.title, bookChapters);
+      const filename = renderer.fileName(book.title, now(), "book");
+      await sendExport(renderer, chatId, "book", filename, data, bookChapters.length);
+      return {
+        kind: "sent",
+        format,
+        filename,
+        mimeType: renderer.mimeType,
+        data,
+      };
     },
 
-    async exportChapter(ownerId, chatId, chapterId) {
+    async exportChapter(ownerId, chatId, chapterId, format = DEFAULT_EXPORT_FORMAT) {
       const chapter = await chapters.findById(ownerId, chapterId);
       if (chapter === null) {
         throw new NotFoundError("chapter", chapterId);
       }
 
-      const markdown = renderChapterMarkdown(chapter);
-      const filename = markdownFileName(chapter.title, now(), "chapter");
-      await sendMarkdown(chatId, "chapter", filename, markdown, 1);
-      return { kind: "sent", filename, mimeType: MARKDOWN_MIME_TYPE, markdown };
+      const renderer = EXPORT_RENDERERS[format];
+      const data = await renderer.renderChapter(chapter);
+      const filename = renderer.fileName(chapter.title, now(), "chapter");
+      await sendExport(renderer, chatId, "chapter", filename, data, 1);
+      return {
+        kind: "sent",
+        format,
+        filename,
+        mimeType: renderer.mimeType,
+        data,
+      };
     },
   };
 }
