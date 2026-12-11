@@ -57,6 +57,7 @@ function buildRouter(
   return createRouter({
     authors: app.authors,
     books: app.books,
+    chapters: app.chapters,
     messaging,
     logger,
   });

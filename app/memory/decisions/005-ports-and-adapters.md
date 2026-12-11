@@ -22,8 +22,9 @@ Postgres, файловое хранилище, будущий веб-кабин�
 - grammY живёт только в `src/adapters/telegram/` (`bot.ts`, `update.ts`,
   `messaging.ts`, `texts.ts`, `keyboards.ts`, `callback-data.ts`); русские
   тексты — в одном модуле, без литералов по коду.
-- Callback-данные недоверенные: формат `book:switch:<uuid>` и `menu:*`
-  разбирается и валидируется в `callback-data.ts` с лимитом Telegram 64 байта;
+- Callback-данные недоверенные: формат `book:switch:<uuid>`, `ch:sel|up|dn:<uuid>`
+  и `menu:*` разбирается и валидируется в `callback-data.ts` с лимитом Telegram
+  64 байта; неизвестный/подделанный payload считается устаревшей кнопкой, а
   владелец всегда берётся из update, а не из payload.
 - Ошибки адаптеров переводятся в типизированные ошибки домена
   (`NotFoundError`, `ValidationError`, будущие `TranscriptionError`/

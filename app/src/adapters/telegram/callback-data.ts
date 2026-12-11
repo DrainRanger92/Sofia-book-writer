@@ -9,23 +9,46 @@
 export const MENU_BOOKS = "menu:books";
 export const MENU_HELP = "menu:help";
 export const MENU_NEW = "menu:new";
+export const MENU_CHAPTERS = "menu:chapters";
+export const MENU_STRUCTURE = "menu:structure";
+export const MENU_CHAPTER_NEW = "menu:chapter_new";
 
 /** Ограничение Bot API на `callback_data`, байты. */
 export const CALLBACK_DATA_MAX_BYTES = 64;
 
 const BOOK_SWITCH_PREFIX = "book:switch:";
+/** Действия с главой: выбор, перестановка выше/ниже. */
+const CHAPTER_SELECT_PREFIX = "ch:sel:";
+const CHAPTER_UP_PREFIX = "ch:up:";
+const CHAPTER_DOWN_PREFIX = "ch:dn:";
 
 /** UUID в каноническом виде; версия не важна — неизвестный id обработает сервис. */
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type CallbackAction =
-  | { kind: "menu"; target: "books" | "help" | "new" }
-  | { kind: "book-switch"; bookId: string };
+  | {
+      kind: "menu";
+      target: "books" | "help" | "new" | "chapters" | "structure" | "chapter-new";
+    }
+  | { kind: "book-switch"; bookId: string }
+  | { kind: "chapter-select"; chapterId: string }
+  | { kind: "chapter-move"; chapterId: string; direction: "up" | "down" };
 
 /** Собирает callback-данные переключения книги. */
 export function bookSwitchCallback(bookId: string): string {
   return `${BOOK_SWITCH_PREFIX}${bookId.toLowerCase()}`;
+}
+
+/** Собирает callback-данные выбора активной главы. */
+export function chapterSelectCallback(chapterId: string): string {
+  return `${CHAPTER_SELECT_PREFIX}${chapterId.toLowerCase()}`;
+}
+
+/** Собирает callback-данные перестановки главы выше/ниже. */
+export function chapterMoveCallback(chapterId: string, direction: "up" | "down"): string {
+  const prefix = direction === "up" ? CHAPTER_UP_PREFIX : CHAPTER_DOWN_PREFIX;
+  return `${prefix}${chapterId.toLowerCase()}`;
 }
 
 /**
@@ -43,15 +66,44 @@ export function parseCallbackData(data: string): CallbackAction | null {
   if (value === MENU_NEW) {
     return { kind: "menu", target: "new" };
   }
+  if (value === MENU_CHAPTERS) {
+    return { kind: "menu", target: "chapters" };
+  }
+  if (value === MENU_STRUCTURE) {
+    return { kind: "menu", target: "structure" };
+  }
+  if (value === MENU_CHAPTER_NEW) {
+    return { kind: "menu", target: "chapter-new" };
+  }
 
-  if (!value.startsWith(BOOK_SWITCH_PREFIX)) {
-    return null;
+  if (value.startsWith(BOOK_SWITCH_PREFIX)) {
+    const bookId = value.slice(BOOK_SWITCH_PREFIX.length);
+    if (!UUID_PATTERN.test(bookId)) {
+      return null;
+    }
+    return { kind: "book-switch", bookId: bookId.toLowerCase() };
   }
-  const bookId = value.slice(BOOK_SWITCH_PREFIX.length);
-  if (!UUID_PATTERN.test(bookId)) {
-    return null;
+
+  for (const [prefix, direction] of [
+    [CHAPTER_SELECT_PREFIX, "select"],
+    [CHAPTER_UP_PREFIX, "up"],
+    [CHAPTER_DOWN_PREFIX, "down"],
+  ] as const) {
+    if (!value.startsWith(prefix)) {
+      continue;
+    }
+    const chapterId = value.slice(prefix.length);
+    if (!UUID_PATTERN.test(chapterId)) {
+      return null;
+    }
+    const id = chapterId.toLowerCase();
+    if (direction === "select") {
+      return { kind: "chapter-select", chapterId: id };
+    }
+    return { kind: "chapter-move", chapterId: id, direction };
   }
-  return { kind: "book-switch", bookId: bookId.toLowerCase() };
+
+  return null;
 }
 
 /** Проверка ограничения Telegram для тестов и сборки клавиатур. */

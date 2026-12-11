@@ -1,18 +1,18 @@
 # journal не хранит токены при DSH: расход цикла считай по DSH-сессиям
 
-**Наблюдение.** В `.aidevteam/journal.jsonl` всего две записи, и обе с нулевым
-расходом:
+**Наблюдение.** В `.aidevteam/journal.jsonl` три записи (циклы 1–3), и у всех
+`usage.tokens: 0`:
 
 ```json
 {"cycle": 1, "...": "...", "usage": {"calls": 3, "tokens": 0, "cost": 0.0}}
 {"cycle": 2, "...": "...", "usage": {"calls": 1, "tokens": 0, "cost": 0.0}}
+{"cycle": 3, "...": "...", "usage": {"calls": 8, "tokens": 0, "cost": 0.0}}
 ```
 
-При этом в `sessions/--workspace--/` лежит 14 сессий цикла (и текущая
-ретроспектива), а инкремент MVP (plan + T-001…T-004 + ревью) стоил 33 190 635
-токенов и в journal вообще не попал: `state.json` показывает `cycles: 2`,
-`last_processed_commit: a963a10…`, а рабочие файлы `app/` и `specs/002-mvp/` ещё
-не закоммичены.
+При этом в `sessions/--workspace--/` лежит 18 сессий, а работа циклов 3–4
+(plan + T-001…T-005 + два ревью + три ANALYZE + intake + два ретро) стоит
+десятки миллионов токенов и в journal не отражена: `state.json` показывает
+`cycles: 3`, `last_processed_commit: a70a845…`, а T-005 ещё в рабочей копии.
 
 **Причина.** `orchestrator/src/aidevteam/team.py`: `_parse_events` суммирует
 `part.tokens` из событий `step_finish` формата opencode, а `_parse_dsh_events`

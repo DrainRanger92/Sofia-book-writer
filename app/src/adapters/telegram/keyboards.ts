@@ -1,6 +1,16 @@
-import type { Book, BookList } from "../../domain/types.js";
+import type { Book, BookList, BookStructure } from "../../domain/types.js";
 import type { InlineButton, InlineKeyboard } from "../../ports/messaging.js";
-import { bookSwitchCallback, MENU_BOOKS, MENU_HELP, MENU_NEW } from "./callback-data.js";
+import {
+  MENU_BOOKS,
+  MENU_CHAPTER_NEW,
+  MENU_CHAPTERS,
+  MENU_HELP,
+  MENU_NEW,
+  MENU_STRUCTURE,
+  bookSwitchCallback,
+  chapterMoveCallback,
+  chapterSelectCallback,
+} from "./callback-data.js";
 
 /** Длинные названия обрезаются, чтобы кнопка оставалась читаемой. */
 const BUTTON_TEXT_MAX = 48;
@@ -20,8 +30,9 @@ function button(text: string, data: string): InlineButton {
 /** Главное меню: доступно из `/start` и `/help`. */
 export function mainMenuKeyboard(): InlineKeyboard {
   return [
-    [button("📚 Мои книги", MENU_BOOKS), button("➕ Новая книга", MENU_NEW)],
-    [button("❓ Помощь", MENU_HELP)],
+    [button("📚 Мои книги", MENU_BOOKS), button("📖 Главы", MENU_CHAPTERS)],
+    [button("➕ Новая книга", MENU_NEW), button("➕ Новая глава", MENU_CHAPTER_NEW)],
+    [button("📊 Структура", MENU_STRUCTURE), button("❓ Помощь", MENU_HELP)],
   ];
 }
 
@@ -44,4 +55,36 @@ export function booksKeyboardFor(
   activeBookId: string | null,
 ): InlineKeyboard {
   return booksKeyboard({ books: [...books], activeBookId });
+}
+
+/**
+ * Клавиатура глав активной книги: выбор главы одной кнопкой и перестановка
+ * «выше»/«ниже». На границе списка лишняя кнопка не показывается, поэтому
+ * нажатие не может увести главу за пределы книги.
+ */
+export function chaptersKeyboard(structure: BookStructure): InlineKeyboard {
+  const rows: InlineButton[][] = structure.chapters.map((chapter, index) => {
+    const active = chapter.id === structure.activeChapterId;
+    const row: InlineButton[] = [
+      button(
+        truncateTitle(
+          `${active ? "✅" : "▫️"} ${index + 1}. ${chapter.title}`,
+        ),
+        chapterSelectCallback(chapter.id),
+      ),
+    ];
+    if (index > 0) {
+      row.push(button("⬆️", chapterMoveCallback(chapter.id, "up")));
+    }
+    if (index < structure.chapters.length - 1) {
+      row.push(button("⬇️", chapterMoveCallback(chapter.id, "down")));
+    }
+    return row;
+  });
+
+  rows.push([
+    button("➕ Новая глава", MENU_CHAPTER_NEW),
+    button("📊 Структура", MENU_STRUCTURE),
+  ]);
+  return rows;
 }

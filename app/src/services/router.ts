@@ -12,37 +12,58 @@
  */
 import { NotFoundError, ValidationError } from "../domain/errors.js";
 import { normalizeTitle } from "../domain/title.js";
-import type { Author, Book, IncomingEvent } from "../domain/types.js";
+import type {
+  Author,
+  Book,
+  ChapterSummary,
+  IncomingEvent,
+  MoveDirection,
+} from "../domain/types.js";
 import type { Logger } from "../logging.js";
 import type { InlineKeyboard, MessagingPort } from "../ports/messaging.js";
 import {
   parseCallbackData,
   type CallbackAction,
 } from "../adapters/telegram/callback-data.js";
-import { booksKeyboard, mainMenuKeyboard } from "../adapters/telegram/keyboards.js";
+import { booksKeyboard, chaptersKeyboard, mainMenuKeyboard } from "../adapters/telegram/keyboards.js";
 import {
   AMBIGUOUS_BOOK_TITLE,
+  AMBIGUOUS_CHAPTER_TITLE,
   BOOKS_EMPTY,
   BOOK_NEW_USAGE,
   BOOK_NOT_FOUND,
   BOOK_SWITCH_USAGE,
   CALLBACK_OUTDATED,
+  CHAPTERS_NO_ACTIVE_BOOK,
+  CHAPTER_NEW_USAGE,
+  CHAPTER_NOT_FOUND,
+  CHAPTER_RENAME_USAGE,
+  CHAPTER_SWITCH_USAGE,
   HELP_TEXT,
   INTERNAL_ERROR,
+  NO_ACTIVE_CHAPTER,
   UNKNOWN_COMMAND,
   VOICE_NOT_SUPPORTED,
   bookCreatedText,
   bookSwitchedText,
   booksText,
+  chapterCreatedText,
+  chapterMovedText,
+  chapterRenamedText,
+  chapterSelectedText,
+  chaptersText,
   invalidTitleText,
   startText,
+  structureText,
 } from "../adapters/telegram/texts.js";
 import type { AuthorService } from "./authors.js";
 import type { BookService } from "./books.js";
+import type { ChapterService } from "./chapters.js";
 
 export interface RouterDeps {
   authors: AuthorService;
   books: BookService;
+  chapters: ChapterService;
   messaging: MessagingPort;
   logger: Logger;
 }
@@ -60,6 +81,11 @@ interface ParsedCommand {
 type BookMatch =
   | { kind: "one"; book: Book }
   | { kind: "many"; books: Book[] }
+  | { kind: "none" };
+
+type ChapterMatch =
+  | { kind: "one"; chapter: ChapterSummary }
+  | { kind: "many"; chapters: ChapterSummary[] }
   | { kind: "none" };
 
 /**
@@ -124,8 +150,54 @@ function eventKind(event: IncomingEvent): "callback" | "voice" | "text" {
   return event.voice !== null ? "voice" : "text";
 }
 
+/** Одинаковый ответ для чужого и несуществующего объекта, без деталей. */
+function notFoundText(error: NotFoundError): string {
+  return error.resource === "chapter" ? CHAPTER_NOT_FOUND : BOOK_NOT_FOUND;
+}
+
+/**
+ * Ищет главу по номеру в списке (1…n) или по названию. Сравнение названий
+ * нечувствительно к регистру и лишним пробелам, неоднозначность возвращается
+ * явно — UI предложит кнопки.
+ */
+export function resolveChapter(
+  chapters: readonly ChapterSummary[],
+  raw: string,
+): ChapterMatch {
+  const value = raw.trim();
+  if (value === "") {
+    return { kind: "none" };
+  }
+  if (/^\d+$/u.test(value)) {
+    const chapter = chapters[Number(value) - 1];
+    if (chapter !== undefined) {
+      return { kind: "one", chapter };
+    }
+    // Номер вне списка: возможно, глава так и называется — проверяем название.
+  }
+
+  let title: string;
+  try {
+    title = normalizeTitle(value, "chapter");
+  } catch {
+    return { kind: "none" };
+  }
+  const key = title.toLocaleLowerCase("ru");
+  const matches = chapters.filter(
+    (chapter) => chapter.title.toLocaleLowerCase("ru") === key,
+  );
+  if (matches.length === 0) {
+    return { kind: "none" };
+  }
+  if (matches.length > 1) {
+    return { kind: "many", chapters: matches };
+  }
+  const [chapter] = matches;
+  return chapter === undefined ? { kind: "none" } : { kind: "one", chapter };
+}
+
 export function createRouter(deps: RouterDeps): Router {
-  const { authors, books, messaging, logger } = deps;
+  const { authors, books, chapters, messaging, logger } = deps;
 
   async function send(
     chatId: number,
@@ -204,6 +276,130 @@ export function createRouter(deps: RouterDeps): Router {
     }
   }
 
+  /**
+   * Показывает главы активной книги. `prefix` — результат действия (глава
+   * создана/переименована/перемещена), чтобы не отправлять два сообщения.
+   */
+  async function showChapters(
+    ownerId: string,
+    chatId: number,
+    prefix?: string,
+  ): Promise<void> {
+    const structure = await chapters.getStructure(ownerId);
+    if (structure === null) {
+      await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
+      return;
+    }
+    const text =
+      prefix === undefined ? chaptersText(structure) : `${prefix}\n\n${chaptersText(structure)}`;
+    await send(chatId, text, chaptersKeyboard(structure));
+  }
+
+  async function showStructure(ownerId: string, chatId: number): Promise<void> {
+    const structure = await chapters.getStructure(ownerId);
+    if (structure === null) {
+      await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
+      return;
+    }
+    await send(chatId, structureText(structure), chaptersKeyboard(structure));
+  }
+
+  async function createChapter(
+    author: Author,
+    chatId: number,
+    rawTitle: string,
+  ): Promise<void> {
+    try {
+      const result = await chapters.addChapter(author.id, { title: rawTitle });
+      if (result.kind === "no-active-book") {
+        await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
+        return;
+      }
+      await showChapters(author.id, chatId, chapterCreatedText(result.chapter.title));
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        await send(
+          chatId,
+          invalidTitleText(error.message, CHAPTER_NEW_USAGE),
+          mainMenuKeyboard(),
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function renameActiveChapter(
+    author: Author,
+    chatId: number,
+    rawTitle: string,
+  ): Promise<void> {
+    const active = await chapters.getActiveChapter(author.id);
+    if (active === null) {
+      await send(chatId, NO_ACTIVE_CHAPTER, mainMenuKeyboard());
+      return;
+    }
+    try {
+      const renamed = await chapters.renameChapter(author.id, active.id, rawTitle);
+      await showChapters(author.id, chatId, chapterRenamedText(renamed.title));
+    } catch (error) {
+      if (error instanceof ValidationError) {
+        await send(
+          chatId,
+          invalidTitleText(error.message, CHAPTER_RENAME_USAGE),
+          mainMenuKeyboard(),
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  async function moveActiveChapter(
+    author: Author,
+    chatId: number,
+    direction: MoveDirection,
+  ): Promise<void> {
+    const active = await chapters.getActiveChapter(author.id);
+    if (active === null) {
+      await send(chatId, NO_ACTIVE_CHAPTER, mainMenuKeyboard());
+      return;
+    }
+    await chapters.moveChapter(author.id, active.id, direction);
+    await showChapters(author.id, chatId, chapterMovedText(active.title));
+  }
+
+  async function switchChapterByArgument(
+    author: Author,
+    chatId: number,
+    raw: string,
+  ): Promise<void> {
+    if (raw.trim() === "") {
+      await send(chatId, CHAPTER_SWITCH_USAGE, mainMenuKeyboard());
+      return;
+    }
+    const structure = await chapters.getStructure(author.id);
+    if (structure === null) {
+      await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
+      return;
+    }
+    if (structure.chapters.length === 0) {
+      await send(chatId, chaptersText(structure), chaptersKeyboard(structure));
+      return;
+    }
+    const match = resolveChapter(structure.chapters, raw);
+    if (match.kind === "none") {
+      await send(chatId, CHAPTER_NOT_FOUND, chaptersKeyboard(structure));
+      return;
+    }
+    if (match.kind === "many") {
+      await send(chatId, AMBIGUOUS_CHAPTER_TITLE, chaptersKeyboard(structure));
+      return;
+    }
+    const chapter = await chapters.setActiveChapter(author.id, match.chapter.id);
+    await showChapters(author.id, chatId, chapterSelectedText(chapter.title));
+  }
+
   async function handleCommand(
     author: Author,
     event: IncomingEvent,
@@ -228,6 +424,35 @@ export function createRouter(deps: RouterDeps): Router {
         return;
       case "book_switch":
         await switchByArgument(author, event.chatId, command.args);
+        return;
+      case "chapter_new":
+        if (command.args === "") {
+          await send(event.chatId, CHAPTER_NEW_USAGE, mainMenuKeyboard());
+          return;
+        }
+        await createChapter(author, event.chatId, command.args);
+        return;
+      case "chapters":
+        await showChapters(author.id, event.chatId);
+        return;
+      case "structure":
+        await showStructure(author.id, event.chatId);
+        return;
+      case "chapter_rename":
+        if (command.args === "") {
+          await send(event.chatId, CHAPTER_RENAME_USAGE, mainMenuKeyboard());
+          return;
+        }
+        await renameActiveChapter(author, event.chatId, command.args);
+        return;
+      case "chapter_switch":
+        await switchChapterByArgument(author, event.chatId, command.args);
+        return;
+      case "chapter_up":
+        await moveActiveChapter(author, event.chatId, "up");
+        return;
+      case "chapter_down":
+        await moveActiveChapter(author, event.chatId, "down");
         return;
       default:
         await send(event.chatId, UNKNOWN_COMMAND, mainMenuKeyboard());
@@ -276,7 +501,77 @@ export function createRouter(deps: RouterDeps): Router {
       case "new":
         await send(event.chatId, BOOK_NEW_USAGE, mainMenuKeyboard());
         return;
+      case "chapters":
+        await showChapters(author.id, event.chatId);
+        return;
+      case "structure":
+        await showStructure(author.id, event.chatId);
+        return;
+      case "chapter-new":
+        await send(event.chatId, CHAPTER_NEW_USAGE, mainMenuKeyboard());
+        return;
     }
+  }
+
+  /**
+   * Проверяет, что глава из callback принадлежит активной книге автора. Кнопки
+   * показывают только её главы, поэтому устаревший (после смены книги) или
+   * чужой id не должны менять данные: ответ одинаковый, без деталей.
+   */
+  async function findActiveBookChapter(
+    author: Author,
+    chatId: number,
+    callbackId: string,
+    chapterId: string,
+  ): Promise<ChapterSummary | null> {
+    const structure = await chapters.getStructure(author.id);
+    if (structure === null) {
+      await messaging.answerCallback(callbackId, CHAPTERS_NO_ACTIVE_BOOK);
+      await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
+      return null;
+    }
+    const chapter = structure.chapters.find((item) => item.id === chapterId);
+    if (chapter === undefined) {
+      await messaging.answerCallback(callbackId, CHAPTER_NOT_FOUND);
+      await send(chatId, CHAPTER_NOT_FOUND, mainMenuKeyboard());
+      return null;
+    }
+    return chapter;
+  }
+
+  /** Выбор активной главы кнопкой: сохраняется в `book_settings`. */
+  async function selectChapterByCallback(
+    author: Author,
+    chatId: number,
+    callbackId: string,
+    chapterId: string,
+  ): Promise<void> {
+    const target = await findActiveBookChapter(author, chatId, callbackId, chapterId);
+    if (target === null) {
+      return;
+    }
+    const chapter = await chapters.setActiveChapter(author.id, target.id);
+    await showChapters(author.id, chatId, chapterSelectedText(chapter.title));
+    // В ответе на callback только «часики»: название главы может быть длинным,
+    // а лимит текста callback — 200 символов.
+    await messaging.answerCallback(callbackId);
+  }
+
+  /** Перестановка главы кнопкой «выше»/«ниже» с нормализацией позиций. */
+  async function moveChapterByCallback(
+    author: Author,
+    chatId: number,
+    callbackId: string,
+    chapterId: string,
+    direction: MoveDirection,
+  ): Promise<void> {
+    const target = await findActiveBookChapter(author, chatId, callbackId, chapterId);
+    if (target === null) {
+      return;
+    }
+    await chapters.moveChapter(author.id, target.id, direction);
+    await showChapters(author.id, chatId, chapterMovedText(target.title));
+    await messaging.answerCallback(callbackId);
   }
 
   async function handleCallback(
@@ -298,13 +593,41 @@ export function createRouter(deps: RouterDeps): Router {
     }
 
     try {
-      await switchTo(author, event.chatId, action.bookId);
-      await messaging.answerCallback(callback.id);
+      switch (action.kind) {
+        case "book-switch":
+          await switchTo(author, event.chatId, action.bookId);
+          await messaging.answerCallback(callback.id);
+          return;
+        case "chapter-select":
+          await selectChapterByCallback(
+            author,
+            event.chatId,
+            callback.id,
+            action.chapterId,
+          );
+          return;
+        case "chapter-move":
+          await moveChapterByCallback(
+            author,
+            event.chatId,
+            callback.id,
+            action.chapterId,
+            action.direction,
+          );
+          return;
+      }
     } catch (error) {
       if (error instanceof NotFoundError) {
         // Одинаковый ответ для чужого и несуществующего id, без деталей.
-        await messaging.answerCallback(callback.id, BOOK_NOT_FOUND);
-        await send(event.chatId, BOOK_NOT_FOUND, mainMenuKeyboard());
+        const text = notFoundText(error);
+        await messaging.answerCallback(callback.id, text);
+        await send(event.chatId, text, mainMenuKeyboard());
+        return;
+      }
+      if (error instanceof ValidationError) {
+        // Устаревший список (главы успели переставить) — просим открыть заново.
+        await messaging.answerCallback(callback.id, CALLBACK_OUTDATED);
+        await send(event.chatId, CALLBACK_OUTDATED, mainMenuKeyboard());
         return;
       }
       throw error;
@@ -326,7 +649,7 @@ export function createRouter(deps: RouterDeps): Router {
       error instanceof ValidationError
         ? invalidTitleText(error.message)
         : error instanceof NotFoundError
-          ? BOOK_NOT_FOUND
+          ? notFoundText(error)
           : INTERNAL_ERROR;
 
     if (error instanceof ValidationError || error instanceof NotFoundError) {

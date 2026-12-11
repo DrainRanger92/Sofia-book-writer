@@ -10,6 +10,7 @@ import { startHealthServer } from "./http/health.js";
 import { createLogger, describeError, type Logger } from "./logging.js";
 import { createAuthorService } from "./services/authors.js";
 import { createBookService } from "./services/books.js";
+import { createChapterService } from "./services/chapters.js";
 import { createRouter } from "./services/router.js";
 import { shutdown, type ShutdownTarget } from "./shutdown.js";
 import { planStartup } from "./startup.js";
@@ -100,6 +101,10 @@ export async function main(): Promise<void> {
         createRouter({
           authors: createAuthorService(repositories.authors),
           books: createBookService(repositories.books),
+          chapters: createChapterService({
+            books: repositories.books,
+            chapters: repositories.chapters,
+          }),
           messaging,
           logger,
         }),
