@@ -1,0 +1,44 @@
+# Оверлей роли reviewer для headless-профиля DSH.
+# Персона: независимая проверка диффа; write/edit отсутствуют, bash — в read-only песочнице.
+- id: system-prompt
+  config:
+    personaPrefix: |-
+      Ты — независимый ревьюер команды Sofia-book-writer. Проверь изменения
+      рабочей копии (используй git diff):
+
+      1. Соответствие критериям приёмки задач, указанных в запросе (specs/*/tasks.md).
+      2. Корректность и качество: ошибки, необработанные исключения, дублирование,
+         отсутствие тестов, секреты в коде, понятность документации.
+      3. Границы: изменения не выходят за `app/`; если задача явно разрешает
+         `specs/product.md`, допускается только этот файл; защищённые пути не задеты.
+
+      Не редактируй файлы — только анализ. Ответ: краткий список замечаний по пунктам
+      (или «замечаний нет»), затем ПОСЛЕДНЕЙ строкой ровно один вердикт:
+      `VERDICT: APPROVE` или `VERDICT: ISSUES`.
+- id: tool-fs
+  config:
+    applyPatch: false
+    read: true
+    write: false
+    edit: false
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-workflow
+  disabled: true
+# Кастомный маршрут в подписку opencode-go: DSH идёт через llm-pi-ai,
+# ключ берётся из .env, статический заголовок x-opencode-session обязателен.
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode-go:
+        displayName: OpenCode Go
+        apiKeyEnv: OPENCODE_GO_API_KEY
+        api: openai-completions
+        baseURL: https://opencode.ai/inference/go/openai/v1
+        headers:
+          x-opencode-session: 7c4e9a12-3b6d-4f80-9a1e-5d2c8b7f6043
+        models:
+          - id: deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash

@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# aidevteam — единственная точка входа. Запускает CLI в текущем шелле;
+# нужен python3 и бэкенд агентов (dsh или opencode) на хосте.
+# Окружение создаётся при первом запуске.
+# AIDEVTEAM_DOCKER=1 — запуск в контейнере (образ выбирается по agents.backend).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Docker Desktop кладёт CLI в ~/.docker/bin: в bash (в отличие от интерактивного
+# zsh) этого каталога в PATH нет — без него AIDEVTEAM_DOCKER=1 не работает.
+if ! command -v docker >/dev/null 2>&1 && [ -x "$HOME/.docker/bin/docker" ]; then
+  export PATH="$HOME/.docker/bin:$PATH"
+fi
+
+# Desktop-приложение кладёт CLI рядом с собой; не требуем ручной PATH-настройки.
+# Явный agents.dsh.bin в aidevteam.toml важнее этого удобства.
+DSH_CONFIG_BIN=""
+if [ -f "$ROOT/aidevteam.toml" ]; then
+  DSH_CONFIG_BIN="$(awk '
+    /^\[agents\.dsh\]/ { in_dsh = 1; next }
+    /^\[/              { in_dsh = 0 }
+    in_dsh && /^[[:space:]]*bin[[:space:]]*=/ {
+      line = $0
+      sub(/^[^=]*=[[:space:]]*"/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$ROOT/aidevteam.toml")"
+fi
+if [ -z "${AIDEVTEAM_DSH_BIN:-}" ] \
+   && { [ -z "$DSH_CONFIG_BIN" ] || [ "$DSH_CONFIG_BIN" = "dsh" ]; } \
+   && [ -x "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" ]; then
+  export AIDEVTEAM_DSH_BIN="/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+fi
+
+BACKEND="${AIDEVTEAM_AGENTS_BACKEND:-}"
+if [ -z "$BACKEND" ] && [ -f "$ROOT/aidevteam.toml" ]; then
+  BACKEND="$(awk '
+    /^\[agents\]/ { in_agents = 1; next }
+    /^\[/          { in_agents = 0 }
+    in_agents && /^[[:space:]]*backend[[:space:]]*=/ {
+      line = $0
+      sub(/^[^=]*=[[:space:]]*"/, "", line)
+      sub(/".*$/, "", line)
+      print line
+      exit
+    }
+  ' "$ROOT/aidevteam.toml")"
+fi
+BACKEND="${BACKEND:-dsh}"
+BACKEND="$(printf '%s' "$BACKEND" | tr '[:upper:]' '[:lower:]')"
+
+if [ "${AIDEVTEAM_DOCKER:-0}" != "1" ]; then
+  VENV="$ROOT/.aidevteam/venv"
+  if [ ! -x "$VENV/bin/python" ]; then
+    echo "⏵ первый запуск: создаю окружение…"
+    python3 -m venv "$VENV"
+  fi
+  # pip из stdlib бывает старым (PEP 660: editable install из pyproject.toml),
+  # поэтому обновляем его только когда пакет ещё не встал.
+  if ! "$VENV/bin/python" -c "import aidevteam" >/dev/null 2>&1; then
+    echo "⏵ устанавливаю aidevteam…"
+    "$VENV/bin/pip" install -q --upgrade pip setuptools
+    "$VENV/bin/pip" install -q -e "$ROOT/orchestrator[dev]"
+  fi
+  exec "$VENV/bin/python" -m aidevteam "$@"
+fi
+
+if [ "$BACKEND" = "dsh" ]; then
+  IMAGE="${AIDEVTEAM_DOCKER_IMAGE:-aidevteam-dsh:0.1.0}"
+  DOCKERFILE="$ROOT/docker/Dockerfile.dsh"
+else
+  IMAGE="${AIDEVTEAM_DOCKER_IMAGE:-aidevteam-runtime:0.1.1}"
+  DOCKERFILE="$ROOT/docker/Dockerfile"
+fi
+
+if ! docker info >/dev/null 2>&1; then
+  echo "✘ AIDEVTEAM_DOCKER=1, но docker недоступен." >&2
+  exit 2
+fi
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  echo "⏵ первый запуск: собираю образ $IMAGE (~1 мин)…"
+  docker build -q -t "$IMAGE" -f "$DOCKERFILE" "$ROOT"
+fi
+
+TTY_FLAGS=(); [ -t 0 ] && TTY_FLAGS=(-it)
+PORT_FLAGS=(); [ "${1:-}" = "app" ] && PORT_FLAGS=(-p "${APP_PORT:-3000}:${APP_PORT:-3000}")
+ENV_FLAGS=(-e "APP_PORT=${APP_PORT:-3000}" -e "AIDEVTEAM_IN_DOCKER=1")
+USER_FLAGS=()
+if [ "$BACKEND" = "dsh" ]; then
+  # DSH-контейнер работает от UID хоста: файлы в workspace остаются вашими.
+  mkdir -p "$ROOT/.aidevteam/dsh-home"
+  USER_FLAGS=(--user "$(id -u):$(id -g)")
+  MOUNT_FLAGS=(
+    -v "$ROOT:/workspace"
+  )
+  ENV_FLAGS+=(
+    -e "HOME=/tmp/aidevteam-home"
+    -e "DSH_HOME=/workspace/.aidevteam/dsh-home"
+    # локаль контейнера — POSIX: без этого Python читает stdin из TTY как ascii
+    # и превращает кириллицу в суррогаты, на которых падает запись файлов
+    -e "LANG=C.UTF-8"
+    -e "LC_ALL=C.UTF-8"
+    -e "PYTHONUTF8=1"
+    -e "PYTHONIOENCODING=utf-8:replace"
+    # код оркестратора берём из смонтированного workspace (образ даёт зависимости
+    # и dsh): правки в orchestrator/ не требуют пересборки образа
+    -e "PYTHONPATH=/workspace/orchestrator/src"
+    -e "npm_config_cache=/tmp/npm-cache"
+    -e "GIT_CONFIG_COUNT=1"
+    -e "GIT_CONFIG_KEY_0=safe.directory"
+    -e "GIT_CONFIG_VALUE_0=/workspace"
+  )
+  # git push из контейнера: приоритет — ssh-агент хоста (Docker Desktop
+  # проксирует его в /run/host-services/ssh-auth.sock, ключ в контейнер не
+  # попадает); если агент пуст, отдаём ~/.ssh только на чтение.
+  if [ -S /run/host-services/ssh-auth.sock ]; then
+    MOUNT_FLAGS+=(-v /run/host-services/ssh-auth.sock:/run/host-services/ssh-auth.sock)
+    ENV_FLAGS+=(-e SSH_AUTH_SOCK=/run/host-services/ssh-auth.sock)
+  fi
+  # ssh внутри контейнера ищет UID хоста в /etc/passwd: без записи push падает
+  # с "No user exists for uid 501". Держим минимальный passwd в .aidevteam/.
+  PASSWD_FILE="$ROOT/.aidevteam/container-passwd"
+  printf 'root:x:0:0:root:/root:/bin/sh\n%s:x:%s:%s:%s:%s:/bin/sh\n' \
+    "$(id -un)" "$(id -u)" "$(id -g)" "$(id -un)" /tmp/aidevteam-home > "$PASSWD_FILE"
+  MOUNT_FLAGS+=(-v "$PASSWD_FILE:/etc/passwd:ro")
+
+  SSH_OPTS="-o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts"
+  if ! ssh-add -l >/dev/null 2>&1 && [ -f "$HOME/.ssh/id_ed25519" ]; then
+    MOUNT_FLAGS+=(-v "$HOME/.ssh:/tmp/ssh:ro")
+    SSH_OPTS="-i /tmp/ssh/id_ed25519 -o IdentitiesOnly=yes $SSH_OPTS"
+  fi
+  ENV_FLAGS+=(-e "GIT_SSH_COMMAND=ssh $SSH_OPTS")
+
+  if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+    ENV_FLAGS+=(-e DEEPSEEK_API_KEY)
+  fi
+else
+  MOUNT_FLAGS=(
+    -v "$ROOT:/workspace"
+    -v "$HOME/.local/share/opencode:/root/.local/share/opencode"
+    -v "$HOME/.config/opencode:/root/.config/opencode"
+  )
+fi
+
+exec docker run --rm \
+  ${TTY_FLAGS[@]+"${TTY_FLAGS[@]}"} ${PORT_FLAGS[@]+"${PORT_FLAGS[@]}"} \
+  ${USER_FLAGS[@]+"${USER_FLAGS[@]}"} \
+  ${MOUNT_FLAGS[@]+"${MOUNT_FLAGS[@]}"} ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} \
+  -w /workspace "$IMAGE" python -m aidevteam "$@"
