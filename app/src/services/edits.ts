@@ -11,8 +11,16 @@
  * Инварианты:
  * - план строится только для активной главы активной книги владельца; без неё
  *   сервис отвечает `no-active-chapter`, а не создаёт правку;
+ * - подтверждение и отмена выполняются в одной транзакции: сначала блокируется
+ *   активная глава (`select ... for update`), затем проверяются статус правки и
+ *   SHA-256 текущего текста, поэтому двойное нажатие и устаревший план не
+ *   теряют текст;
  * - подтверждение проверяет статус, принадлежность активной главе и `baseHash`:
  *   если глава изменилась после построения плана, правка не применяется;
+ * - отмена восстанавливает `before_text` только если `chapters.text` всё ещё
+ *   равен `after_text`; диктовка или другая правка после неё дают
+ *   `chapter-changed`, и более новый текст остаётся;
+ * - повторное подтверждение/отмена не переписывает уже принятое решение;
  * - отказ переводит правку в `rejected` и не трогает текст;
  * - чужой `editId` даёт тот же ответ, что и несуществующий: репозиторий ищет
  *   правку только через книгу владельца;
@@ -34,6 +42,7 @@ import type { Logger } from "../logging.js";
 import type { AsrPort } from "../ports/asr.js";
 import type { LlmPort } from "../ports/llm.js";
 import type { EditRepository } from "../ports/repositories.js";
+import type { TransactionRunner } from "../ports/transaction.js";
 import type { AudioUnavailableReason, AudioService } from "./audio.js";
 import type { ChapterService } from "./chapters.js";
 import type { IntakeService, VoiceIntakeResult } from "./intake.js";
@@ -81,6 +90,16 @@ export type EditRejectResult =
   | { kind: "not-found" }
   | { kind: "already-decided"; status: EditStatus };
 
+/**
+ * Итог `/undo`: отмена восстанавливает текст только у последней применённой
+ * правки активной главы и только если текст не менялся после неё.
+ */
+export type EditUndoResult =
+  | { kind: "undone"; chapterTitle: string; restoredWords: number }
+  | { kind: "nothing-to-undo" }
+  | { kind: "chapter-changed" }
+  | { kind: "no-active-chapter" };
+
 export interface EditServiceDeps {
   /** Приём голоса: лимиты, скачивание, запись аудио с TTL. */
   intake: IntakeService;
@@ -90,6 +109,8 @@ export interface EditServiceDeps {
   llm: LlmPort;
   chapters: ChapterService;
   edits: EditRepository;
+  /** Транзакция «статус правки + текст главы» с блокировкой главы. */
+  transactions: TransactionRunner;
   logger: Logger;
   /** Настенные часы для `applied_at`; в тестах — фейковые. */
   now?: () => Date;
@@ -116,6 +137,8 @@ export interface EditService {
   handleVoiceInstruction(author: Author, voice: IncomingVoice): Promise<EditProposeResult>;
   /** Подтверждение: применяет план, если глава не изменилась с момента плана. */
   confirm(authorId: string, editId: string): Promise<EditConfirmResult>;
+  /** `/undo`: отменяет последнюю применённую правку активной главы. */
+  undo(authorId: string): Promise<EditUndoResult>;
   /** Отказ: правка становится `rejected`, текст остаётся прежним. */
   reject(authorId: string, editId: string): Promise<EditRejectResult>;
 }
@@ -125,7 +148,7 @@ function errorName(error: unknown): string {
 }
 
 export function createEditService(deps: EditServiceDeps): EditService {
-  const { intake, audio, asr, llm, chapters, edits, logger } = deps;
+  const { intake, audio, asr, llm, chapters, edits, transactions, logger } = deps;
   const now = deps.now ?? (() => new Date());
   const clock = deps.clockMs ?? (() => Date.now());
   const modeTtlMs = deps.modeTtlMs ?? EDIT_MODE_TTL_MS;
@@ -326,79 +349,162 @@ export function createEditService(deps: EditServiceDeps): EditService {
     return propose(author.id, transcript.text);
   }
 
+  /**
+   * Подтверждение одной транзакцией с блокировкой активной главы:
+   *
+   * 1) глава блокируется, чтобы двойное нажатие и конкурентная диктовка не
+   *    проскочили между проверкой и записью;
+   * 2) статус правки читается уже после блокировки — второй нажавший видит
+   *    `applied` и получает «правка уже применена»;
+   * 3) `baseHash` сверяется с текущим текстом: устаревший план не применяется;
+   * 4) сначала условно занимается статус (`proposed` → `applied`), затем текст
+   *    меняется compare-and-set'ом; ошибка любого шага откатывает транзакцию.
+   */
   async function confirm(authorId: string, editId: string): Promise<EditConfirmResult> {
-    const edit = await edits.findById(authorId, editId);
-    if (edit === null) {
-      return { kind: "not-found" };
-    }
-    if (edit.status !== "proposed") {
-      return { kind: "already-decided", status: edit.status };
-    }
+    return transactions.transaction(async (tx) => {
+      const active = await chapters.lockActiveChapter(authorId, tx);
+      if (active === null) {
+        return { kind: "no-active-chapter" };
+      }
 
-    const active = await chapters.getActiveChapter(authorId);
-    if (active === null) {
-      return { kind: "no-active-chapter" };
-    }
-    if (active.id !== edit.chapterId) {
-      // Правка для другой главы: не переносим её на активную.
-      return { kind: "not-active-chapter" };
-    }
-    if (chapterHash(active.text) !== edit.baseHash) {
-      logger.warn("подтверждение правки отклонено: глава изменилась", {
-        status: "stale",
-        editId: edit.id,
-      });
-      return { kind: "stale" };
-    }
+      const edit = await edits.findById(authorId, editId, tx);
+      if (edit === null) {
+        return { kind: "not-found" };
+      }
+      if (edit.status !== "proposed") {
+        return { kind: "already-decided", status: edit.status };
+      }
+      if (edit.chapterId !== active.id) {
+        // Правка для другой главы: не переносим её на активную.
+        return { kind: "not-active-chapter" };
+      }
+      if (chapterHash(active.text) !== edit.baseHash) {
+        logger.warn("подтверждение правки отклонено: глава изменилась", {
+          status: "stale",
+          editId: edit.id,
+        });
+        return { kind: "stale" };
+      }
 
-    let afterText: string;
-    try {
-      afterText = applyEditOperations(active.text, edit.plan.operations);
-    } catch (error) {
-      if (error instanceof EditPlanApplicationError) {
-        logger.warn("подтверждение правки отклонено: план не применим", {
+      let afterText: string;
+      try {
+        afterText = applyEditOperations(active.text, edit.plan.operations);
+      } catch (error) {
+        if (error instanceof EditPlanApplicationError) {
+          logger.warn("подтверждение правки отклонено: план не применим", {
+            status: "invalid-plan",
+            editId: edit.id,
+            detail: error.reason,
+          });
+          return { kind: "invalid-plan" };
+        }
+        throw error;
+      }
+      if (afterText !== edit.plan.previewText) {
+        // Между построением плана и подтверждением план повреждён или подменён:
+        // применяем только тот результат, который был показан автору.
+        logger.warn("подтверждение правки отклонено: предпросмотр не совпал", {
           status: "invalid-plan",
           editId: edit.id,
-          detail: error.reason,
         });
         return { kind: "invalid-plan" };
       }
-      throw error;
-    }
-    if (afterText !== edit.plan.previewText) {
-      // Между построением плана и подтверждением план повреждён или подменён:
-      // применяем только тот результат, который был показан автору.
-      logger.warn("подтверждение правки отклонено: предпросмотр не совпал", {
-        status: "invalid-plan",
-        editId: edit.id,
-      });
-      return { kind: "invalid-plan" };
-    }
 
-    const updated = await chapters.setChapterText(authorId, edit.chapterId, afterText);
-    const marked = await edits.markApplied(authorId, edit.id, afterText, now());
-    if (marked === null) {
-      // Текст уже изменён; повторное нажатие не должно применить план ещё раз.
-      logger.warn("правка применена, но статус не сохранился", {
-        status: "applied-unmarked",
-        editId: edit.id,
-      });
-    }
+      // Статус занимается первым: если правку уже применил другой клик, текст не
+      // переписывается второй раз. В Postgres ошибка следующего шага откатит и
+      // это изменение.
+      const claimed = await edits.markApplied(authorId, edit.id, afterText, now(), tx);
+      if (claimed === null) {
+        const current = await edits.findById(authorId, edit.id, tx);
+        return { kind: "already-decided", status: current?.status ?? "applied" };
+      }
 
-    const beforeWords = countWords(edit.beforeText);
-    const afterWords = countWords(afterText);
-    logger.info("правка применена", {
-      status: "applied",
-      editId: edit.id,
-      beforeWords,
-      afterWords,
+      const updated = await chapters.replaceTextIfCurrent(
+        authorId,
+        active.id,
+        active.text,
+        afterText,
+        tx,
+      );
+      if (updated === null) {
+        // Глава изменилась, пока шла транзакция: откат вернёт статус, текст
+        // останется тем, который успел появиться.
+        throw new Error("глава изменилась при применении правки");
+      }
+
+      const beforeWords = countWords(edit.beforeText);
+      const afterWords = countWords(afterText);
+      logger.info("правка применена", {
+        status: "applied",
+        editId: edit.id,
+        beforeWords,
+        afterWords,
+      });
+      return {
+        kind: "applied",
+        chapterTitle: updated.title,
+        beforeWords,
+        afterWords,
+      };
     });
-    return {
-      kind: "applied",
-      chapterTitle: updated.title,
-      beforeWords,
-      afterWords,
-    };
+  }
+
+  /**
+   * `/undo`: отменяет последнюю применённую правку активной главы одной
+   * транзакцией с блокировкой главы.
+   *
+   * - выбирается последняя применённая правка, после которой не было отмены,
+   *   поэтому повторный `/undo` не откатывает более раннюю;
+   * - `before_text` восстанавливается только если текущий текст всё ещё равен
+   *   `after_text`: диктовка или другая правка после неё дают `chapter-changed`,
+   *   и новый текст не теряется;
+   * - статус `undone` ставится до записи текста; при ошибке транзакция
+   *   откатывается.
+   */
+  async function undo(authorId: string): Promise<EditUndoResult> {
+    return transactions.transaction(async (tx) => {
+      const active = await chapters.lockActiveChapter(authorId, tx);
+      if (active === null) {
+        return { kind: "no-active-chapter" };
+      }
+
+      const edit = await edits.findUndoable(authorId, active.id, tx);
+      if (edit === null || edit.afterText === null) {
+        logger.debug("отмена правки: нечего отменять", { status: "nothing-to-undo" });
+        return { kind: "nothing-to-undo" };
+      }
+      if (active.text !== edit.afterText) {
+        logger.warn("отмена правки отклонена: глава изменилась", {
+          status: "chapter-changed",
+          editId: edit.id,
+        });
+        return { kind: "chapter-changed" };
+      }
+
+      const claimed = await edits.markUndone(authorId, edit.id, now(), tx);
+      if (claimed === null) {
+        return { kind: "nothing-to-undo" };
+      }
+
+      const restored = await chapters.replaceTextIfCurrent(
+        authorId,
+        active.id,
+        edit.afterText,
+        edit.beforeText,
+        tx,
+      );
+      if (restored === null) {
+        throw new Error("глава изменилась при отмене правки");
+      }
+
+      const restoredWords = countWords(edit.beforeText);
+      logger.info("правка отменена", {
+        status: "undone",
+        editId: edit.id,
+        restoredWords,
+      });
+      return { kind: "undone", chapterTitle: restored.title, restoredWords };
+    });
   }
 
   async function reject(authorId: string, editId: string): Promise<EditRejectResult> {
@@ -432,6 +538,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
     handleTextInstruction,
     handleVoiceInstruction,
     confirm,
+    undo,
     reject,
   };
 }

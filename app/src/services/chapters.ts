@@ -11,6 +11,7 @@ import type {
 } from "../domain/types.js";
 import { countTotalWords, countWords } from "../domain/word-count.js";
 import type { BookRepository, ChapterRepository } from "../ports/repositories.js";
+import type { SqlExecutor } from "../ports/transaction.js";
 
 export interface ChapterServiceDeps {
   books: BookRepository;
@@ -31,10 +32,22 @@ export interface ChapterService {
    */
   appendToChapter(ownerId: string, chapterId: string, addition: string): Promise<Chapter>;
   /**
-   * Заменяет текст главы целиком — так применяется подтверждённая правка.
-   * `NotFoundError` — глава чужая или исчезла: текст не меняется.
+   * Заменяет текст главы, только если он всё ещё равен `expectedText`. Так
+   * применяется и отменяется подтверждённая правка: более новый текст (диктовка
+   * или другая правка) не перезаписывается. `null` — текст уже другой.
    */
-  setChapterText(ownerId: string, chapterId: string, text: string): Promise<Chapter>;
+  replaceTextIfCurrent(
+    ownerId: string,
+    chapterId: string,
+    expectedText: string,
+    nextText: string,
+    executor: SqlExecutor,
+  ): Promise<Chapter | null>;
+  /**
+   * Блокирует активную главу автора на время транзакции. `null` — активной
+   * главы нет: подтверждать или отменять правку не к чему.
+   */
+  lockActiveChapter(ownerId: string, executor: SqlExecutor): Promise<Chapter | null>;
   /**
    * Переставляет главу на позицию выше/ниже и нормализует позиции. На границе
    * списка это no-op: возвращается текущий порядок без исключения.
@@ -143,12 +156,12 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
       return updated;
     },
 
-    async setChapterText(ownerId, chapterId, text) {
-      const updated = await chapters.replaceText(ownerId, chapterId, text);
-      if (updated === null) {
-        throw new NotFoundError("chapter", chapterId);
-      }
-      return updated;
+    async replaceTextIfCurrent(ownerId, chapterId, expectedText, nextText, executor) {
+      return chapters.replaceTextIfCurrent(ownerId, chapterId, expectedText, nextText, executor);
+    },
+
+    async lockActiveChapter(ownerId, executor) {
+      return chapters.lockActiveChapter(ownerId, executor);
     },
 
     async moveChapter(ownerId, chapterId, direction) {

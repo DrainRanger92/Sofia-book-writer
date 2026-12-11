@@ -10,6 +10,7 @@ import type { AsrPort } from "../../src/ports/asr.js";
 import type { AudioStoragePort } from "../../src/ports/audio.js";
 import type { LlmPort } from "../../src/ports/llm.js";
 import type { MessagingPort } from "../../src/ports/messaging.js";
+import type { ChapterService } from "../../src/services/chapters.js";
 import { createAudioService } from "../../src/services/audio.js";
 import { createEditService, type EditService } from "../../src/services/edits.js";
 import { createIntakeService, type IntakeService } from "../../src/services/intake.js";
@@ -31,6 +32,7 @@ export function createFakeEditService(
     handleTextInstruction: async () => notConfigured(),
     handleVoiceInstruction: async () => notConfigured(),
     confirm: async () => notConfigured(),
+    undo: async () => notConfigured(),
     reject: async () => notConfigured(),
     ...overrides,
   };
@@ -43,7 +45,9 @@ export interface TestEditsOptions {
   asr?: AsrPort;
   llm?: LlmPort;
   storage?: AudioStoragePort;
-  /** Фейковые часы для `applied_at`; по умолчанию — текущее время. */
+  /** Подмена сервиса глав: тесты сбоя БД на записи текста. */
+  chapters?: ChapterService;
+  /** Фейковые часы для `applied_at`/`undone_at`; по умолчанию — текущее время. */
   now?: () => Date;
   /** Монотонные миллисекунды TTL режима правки. */
   clockMs?: () => number;
@@ -81,8 +85,9 @@ export function createTestEditService(options: TestEditsOptions): TestEdits {
     }),
     asr,
     llm,
-    chapters: options.app.chapters,
+    chapters: options.chapters ?? options.app.chapters,
     edits: options.app.repositories.edits,
+    transactions: options.app.transactions,
     logger: options.logger,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.clockMs === undefined ? {} : { clockMs: options.clockMs }),

@@ -21,6 +21,7 @@ import type {
   PendingDictation,
 } from "../domain/dictation.js";
 import type { Author, AuthorProfile, Book, Chapter, Edit, EditPlan } from "../domain/types.js";
+import type { SqlExecutor } from "./transaction.js";
 
 export interface AuthorRepository {
   /** Идемпотентный upsert по `telegram_id`: создаёт автора или обновляет профиль. */
@@ -106,10 +107,26 @@ export interface ChapterRepository {
    */
   appendText(ownerId: string, chapterId: string, addition: string): Promise<Chapter | null>;
   /**
-   * Заменяет текст главы целиком (применение подтверждённой правки). `null` —
-   * глава не найдена или чужая: данные не меняются.
+   * Заменяет текст главы, только если он всё ещё равен `expectedText`
+   * (применение и отмена правки). `null` — глава не найдена, чужая или уже
+   * содержит другой текст: более новый текст не перезаписывается. `executor` —
+   * соединение транзакции, в которой глава уже заблокирована через
+   * `lockActiveChapter`.
    */
-  replaceText(ownerId: string, chapterId: string, text: string): Promise<Chapter | null>;
+  replaceTextIfCurrent(
+    ownerId: string,
+    chapterId: string,
+    expectedText: string,
+    nextText: string,
+    executor: SqlExecutor,
+  ): Promise<Chapter | null>;
+  /**
+   * Активная глава автора с блокировкой строки (`select ... for update`) на
+   * время транзакции. `null` — активной книги/главы нет или они чужие.
+   * Блокировка сериализует подтверждение и отмену правки: пока одна операция
+   * не завершилась, вторая ждёт и видит актуальный статус и текст.
+   */
+  lockActiveChapter(ownerId: string, executor: SqlExecutor): Promise<Chapter | null>;
   /**
    * Переписывает позиции глав в заданном порядке (0…n-1). `null` — набор id не
    * совпадает с главами книги (устаревший список в UI) или книга чужая.
@@ -157,14 +174,28 @@ export interface NewEdit {
 /**
  * Правки глав. Владелец — `ownerId` первым аргументом: правка находится только
  * через `chapters.book_id` своей книги, поэтому чужой `editId` неотличим от
- * несуществующего. Статус меняют только методы `markApplied`/`markRejected`, и
- * только из `proposed`: повторное нажатие не перезаписывает решение.
+ * несуществующего. Статус меняют только методы `markApplied`/`markUndone`, и
+ * только из ожидаемого статуса: повторное нажатие не перезаписывает решение.
+ *
+ * Методы с `executor` вызываются внутри транзакции, где глава уже заблокирована
+ * `lockActiveChapter`: чтение статуса и его смена видят одно и то же состояние.
  */
 export interface EditRepository {
   /** Создаёт правку в статусе `proposed`; `null` — глава чужая или исчезла. */
   create(ownerId: string, input: NewEdit): Promise<Edit | null>;
   /** Правка владельца; `null` — не найдена или чужая, без деталей. */
-  findById(ownerId: string, editId: string): Promise<Edit | null>;
+  findById(ownerId: string, editId: string, executor?: SqlExecutor): Promise<Edit | null>;
+  /**
+   * Последняя применённая правка главы, которую ещё не отменяли. Более ранние
+   * правки после отмены не возвращаются: повторная отмена не откатывает
+   * предыдущую (отмена не раньше `applied_at` исключает правку из выбора).
+   * `null` — отменять нечего.
+   */
+  findUndoable(
+    ownerId: string,
+    chapterId: string,
+    executor: SqlExecutor,
+  ): Promise<Edit | null>;
   /**
    * Переводит `proposed` → `applied`, сохраняя итоговый текст и время. `null` —
    * правка не найдена, чужая или уже решена: повторное подтверждение не меняет
@@ -175,6 +206,17 @@ export interface EditRepository {
     editId: string,
     afterText: string,
     appliedAt: Date,
+    executor?: SqlExecutor,
+  ): Promise<Edit | null>;
+  /**
+   * Переводит `applied` → `undone`, сохраняя время отмены. `null` — правка не
+   * найдена, чужая или уже отменена: повторная отмена ничего не меняет.
+   */
+  markUndone(
+    ownerId: string,
+    editId: string,
+    undoneAt: Date,
+    executor: SqlExecutor,
   ): Promise<Edit | null>;
   /** Переводит `proposed` → `rejected`; `null` — уже решена или чужая. */
   markRejected(ownerId: string, editId: string): Promise<Edit | null>;

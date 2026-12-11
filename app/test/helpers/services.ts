@@ -2,6 +2,8 @@ import type { Pool } from "pg";
 import type { Author } from "../../src/domain/types.js";
 import { runMigrations } from "../../src/db/migrator.js";
 import { createRepositories, type Repositories } from "../../src/db/repositories/index.js";
+import { createTransactionRunner } from "../../src/db/transaction.js";
+import type { TransactionRunner } from "../../src/ports/transaction.js";
 import { createAuthorService, type AuthorService } from "../../src/services/authors.js";
 import { createBookService, type BookService } from "../../src/services/books.js";
 import { createChapterService, type ChapterService } from "../../src/services/chapters.js";
@@ -10,6 +12,7 @@ import { createTestDatabase, type TestDatabase } from "./pg-mem.js";
 /** Доменные сервисы поверх базы: ровно те зависимости, что и в приложении. */
 export interface TestServices {
   repositories: Repositories;
+  transactions: TransactionRunner;
   authors: AuthorService;
   books: BookService;
   chapters: ChapterService;
@@ -19,6 +22,7 @@ export function createServices(pool: Pool): TestServices {
   const repositories = createRepositories(pool);
   return {
     repositories,
+    transactions: createTransactionRunner(pool),
     authors: createAuthorService(repositories.authors),
     books: createBookService(repositories.books),
     chapters: createChapterService({

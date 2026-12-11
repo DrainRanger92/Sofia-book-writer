@@ -8,6 +8,7 @@ import { ConfigError, describeConfig, loadConfig, type Config } from "./config.j
 import { closePool, createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrator.js";
 import { createRepositories } from "./db/repositories/index.js";
+import { createTransactionRunner } from "./db/transaction.js";
 import { loadDotEnvFile } from "./env-file.js";
 import { startHealthServer } from "./http/health.js";
 import { createLogger, describeError, type Logger } from "./logging.js";
@@ -103,6 +104,9 @@ export async function main(): Promise<void> {
   // создаём их один раз, если база с применёнными миграциями есть. Очистка
   // стартует сразу и работает раз в час даже в health-only-режиме с базой.
   const repositories = pool === undefined ? undefined : createRepositories(pool);
+  // Транзакции нужны правкам: подтверждение и отмена меняют статус и текст
+  // главы одной операцией с блокировкой строки.
+  const transactions = pool === undefined ? undefined : createTransactionRunner(pool);
   const audioStorage =
     repositories === undefined ? undefined : createFileAudioStorage(config.audioDir);
   let retention: RetentionScheduler | undefined;
@@ -122,7 +126,12 @@ export async function main(): Promise<void> {
   // секретов.
   const plan = planStartup(config);
   let bot: TelegramBotHandle | undefined;
-  if (plan.mode === "bot" && repositories !== undefined && audioStorage !== undefined) {
+  if (
+    plan.mode === "bot" &&
+    repositories !== undefined &&
+    transactions !== undefined &&
+    audioStorage !== undefined
+  ) {
     // ASR и LLM — адаптеры с инъекцией fetch: в приложении сеть, в тестах фейк.
     const asr = createAsrAdapter({ config, fetch: globalThis.fetch, logger });
     const llm = createLlmAdapter({ config, fetch: globalThis.fetch, logger });
@@ -167,6 +176,7 @@ export async function main(): Promise<void> {
             llm,
             chapters,
             edits: repositories.edits,
+            transactions,
             logger,
           }),
           messaging,

@@ -49,10 +49,12 @@ import {
   DICTATION_EMPTY,
   EDIT_INSTRUCTION_EMPTY,
   EDIT_INVALID_PLAN,
+  EDIT_NOTHING_TO_UNDO,
   EDIT_NOT_ACTIVE_CHAPTER,
   EDIT_NOT_FOUND,
   EDIT_REJECTED,
   EDIT_STALE,
+  EDIT_UNDO_CHAPTER_CHANGED,
   EDIT_VOICE_PROMPT,
   FORMATTING_FAILED,
   HELP_TEXT,
@@ -81,6 +83,7 @@ import {
   editPlanningFailedText,
   editPreviewLines,
   editProposedText,
+  editUndoneText,
   invalidTitleText,
   pendingAppliedText,
   pendingEmptyBookText,
@@ -640,8 +643,38 @@ export function createRouter(deps: RouterDeps): Router {
       case "edit":
         await startEdit(author, event.chatId, command.args);
         return;
+      case "undo":
+        await undoLastEdit(author, event.chatId);
+        return;
       default:
         await send(event.chatId, UNKNOWN_COMMAND, mainMenuKeyboard());
+        return;
+    }
+  }
+
+  /**
+   * `/undo` — отмена последней применённой правки активной главы. Сервис сам
+   * проверяет статус и версию текста в транзакции; роутер только переводит
+   * результат в русский ответ и не раскрывает чужие данные.
+   */
+  async function undoLastEdit(author: Author, chatId: number): Promise<void> {
+    const result = await edits.undo(author.id);
+    switch (result.kind) {
+      case "undone":
+        await send(
+          chatId,
+          editUndoneText(result.chapterTitle, result.restoredWords),
+          mainMenuKeyboard(),
+        );
+        return;
+      case "nothing-to-undo":
+        await send(chatId, EDIT_NOTHING_TO_UNDO, mainMenuKeyboard());
+        return;
+      case "chapter-changed":
+        await send(chatId, EDIT_UNDO_CHAPTER_CHANGED, mainMenuKeyboard());
+        return;
+      case "no-active-chapter":
+        await send(chatId, NO_ACTIVE_CHAPTER, mainMenuKeyboard());
         return;
     }
   }

@@ -6,17 +6,23 @@ import {
 } from "../src/adapters/telegram/callback-data.js";
 import {
   CALLBACK_OUTDATED,
+  EDIT_NOTHING_TO_UNDO,
   EDIT_NOT_FOUND,
   EDIT_PLAN_INAPPLICABLE,
   EDIT_REJECTED,
   EDIT_STALE,
+  EDIT_UNDO_CHAPTER_CHANGED,
   EDIT_VOICE_PROMPT,
   NO_ACTIVE_CHAPTER,
   dictationSavedText,
+  editAlreadyDecidedText,
   editAppliedText,
+  editUndoneText,
   transcriptionFailedText,
+  wordsLabel,
 } from "../src/adapters/telegram/texts.js";
 import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
+import { countWords } from "../src/domain/word-count.js";
 import type {
   Author,
   AuthorProfile,
@@ -139,14 +145,25 @@ describe("роутер: правки голосом и текстом (T-010)", 
   }
 
   async function editRows(): Promise<
-    { id: string; status: string; before_text: string; after_text: string | null }[]
+    {
+      id: string;
+      status: string;
+      before_text: string;
+      after_text: string | null;
+      applied_at: Date | string | null;
+      undone_at: Date | string | null;
+    }[]
   > {
     const result = await app.database.pool.query<{
       id: string;
       status: string;
       before_text: string;
       after_text: string | null;
-    }>("select id, status, before_text, after_text from edits order by created_at asc");
+      applied_at: Date | string | null;
+      undone_at: Date | string | null;
+    }>(
+      "select id, status, before_text, after_text, applied_at, undone_at from edits order by created_at asc",
+    );
     return result.rows;
   }
 
@@ -436,5 +453,128 @@ describe("роутер: правки голосом и текстом (T-010)", 
     expect(messaging.lastMessage()?.text).toContain(
       dictationSavedText("Глава 1", 2),
     );
+  });
+
+  it("`/undo` отменяет последнюю применённую правку, повтор сообщает «нечего отменять»", async () => {
+    const { author, chapterId } = await seed(970_112);
+    const llm = createFakeLlm(
+      async (text) => text,
+      async () => modelPlan([{ type: "delete_last" }], "Удалить последний абзац"),
+    );
+    const router = buildRouter({ llm });
+    const afterDelete = ["Первый абзац.", "Второй абзац."].join("\n\n");
+
+    await router.handle(textEvent(profileOf(author), "/edit удали последнее"));
+    const editId = (await editRows())[0]?.id ?? "";
+    await router.handle(
+      callbackEvent(profileOf(author), editConfirmCallback(editId), "cb-confirm"),
+    );
+    expect(await chapterText(chapterId)).toBe(afterDelete);
+    expect((await editRows())[0]?.status).toBe("applied");
+
+    // `/structure` показывает объём по актуальному тексту после применения.
+    await router.handle(textEvent(profileOf(author), "/structure"));
+    expect(messaging.lastMessage()?.text).toContain(wordsLabel(countWords(afterDelete)));
+
+    await router.handle(textEvent(profileOf(author), "/undo"));
+    expect(messaging.lastMessage()?.text).toBe(
+      editUndoneText("Глава 1", countWords(CHAPTER_TEXT)),
+    );
+    expect(await chapterText(chapterId)).toBe(CHAPTER_TEXT);
+    const undone = (await editRows())[0];
+    expect(undone?.status).toBe("undone");
+    expect(undone?.undone_at).not.toBeNull();
+
+    // После отмены структура пересчитывает объём по восстановленному тексту.
+    await router.handle(textEvent(profileOf(author), "/structure"));
+    expect(messaging.lastMessage()?.text).toContain(wordsLabel(countWords(CHAPTER_TEXT)));
+
+    // Повторный /undo не откатывает ничего и не меняет текст.
+    await router.handle(textEvent(profileOf(author), "/undo"));
+    expect(messaging.lastMessage()?.text).toBe(EDIT_NOTHING_TO_UNDO);
+    expect(await chapterText(chapterId)).toBe(CHAPTER_TEXT);
+    expect((await editRows())[0]?.status).toBe("undone");
+  });
+
+  it("повторное подтверждение сообщает «правка уже применена» и не меняет текст", async () => {
+    const { author, chapterId } = await seed(970_113);
+    const llm = createFakeLlm(
+      async (text) => text,
+      async () => modelPlan([{ type: "delete_last" }], "Удалить последний абзац"),
+    );
+    const router = buildRouter({ llm });
+    const afterDelete = ["Первый абзац.", "Второй абзац."].join("\n\n");
+
+    await router.handle(textEvent(profileOf(author), "/edit удали последнее"));
+    const editId = (await editRows())[0]?.id ?? "";
+    await router.handle(callbackEvent(profileOf(author), editConfirmCallback(editId)));
+    expect(await chapterText(chapterId)).toBe(afterDelete);
+
+    // Второе нажатие «Подтвердить»: текст не переписывается.
+    await router.handle(
+      callbackEvent(profileOf(author), editConfirmCallback(editId), "cb-confirm-2"),
+    );
+    expect(messaging.lastMessage()?.text).toBe(editAlreadyDecidedText("applied"));
+    expect(await chapterText(chapterId)).toBe(afterDelete);
+    expect((await editRows())[0]?.status).toBe("applied");
+
+    // Даже если после правки пришла диктовка, повтор не применяет план к ней.
+    await app.repositories.chapters.appendText(author.id, chapterId, "Новый абзац.");
+    const changed = `${afterDelete}\n\nНовый абзац.`;
+    await router.handle(
+      callbackEvent(profileOf(author), editConfirmCallback(editId), "cb-confirm-3"),
+    );
+    expect(messaging.lastMessage()?.text).toBe(editAlreadyDecidedText("applied"));
+    expect(await chapterText(chapterId)).toBe(changed);
+  });
+
+  it("`/undo` не перезаписывает текст, изменившийся после правки", async () => {
+    const { author, chapterId } = await seed(970_114);
+    const llm = createFakeLlm(
+      async (text) => text,
+      async () => modelPlan([{ type: "delete_last" }], "Удалить последний абзац"),
+    );
+    const router = buildRouter({ llm });
+    const afterDelete = ["Первый абзац.", "Второй абзац."].join("\n\n");
+
+    await router.handle(textEvent(profileOf(author), "/edit удали последнее"));
+    const editId = (await editRows())[0]?.id ?? "";
+    await router.handle(callbackEvent(profileOf(author), editConfirmCallback(editId)));
+    expect(await chapterText(chapterId)).toBe(afterDelete);
+
+    await app.repositories.chapters.appendText(author.id, chapterId, "Новый абзац.");
+    const changed = `${afterDelete}\n\nНовый абзац.`;
+
+    await router.handle(textEvent(profileOf(author), "/undo"));
+    expect(messaging.lastMessage()?.text).toBe(EDIT_UNDO_CHAPTER_CHANGED);
+    expect(await chapterText(chapterId)).toBe(changed);
+    expect((await editRows())[0]?.status).toBe("applied");
+  });
+
+  it("справка упоминает /undo, а подделанный callback отмены ничего не меняет", async () => {
+    const owner = await seed(970_115);
+    const stranger = await seed(970_116, "Чужой текст.");
+    const llm = createFakeLlm(
+      async (text) => text,
+      async () => modelPlan([{ type: "delete_last" }], "Удалить последний абзац"),
+    );
+    const router = buildRouter({ llm });
+
+    await router.handle(textEvent(profileOf(owner.author), "/help"));
+    expect(messaging.lastMessage()?.text).toContain("/undo");
+
+    await router.handle(textEvent(profileOf(owner.author), "/edit удали последнее"));
+    const editId = (await editRows())[0]?.id ?? "";
+    await router.handle(callbackEvent(profileOf(owner.author), editConfirmCallback(editId)));
+    const afterDelete = ["Первый абзац.", "Второй абзац."].join("\n\n");
+
+    // Чужой автор с валидным, но чужим edit_id: данных не видит и не меняет.
+    await router.handle(
+      callbackEvent(profileOf(stranger.author), editCancelCallback(editId), "cb-forged"),
+    );
+    expect(messaging.lastMessage()?.text).toBe(EDIT_NOT_FOUND);
+    expect(await chapterText(owner.chapterId)).toBe(afterDelete);
+    expect(await chapterText(stranger.chapterId)).toBe("Чужой текст.");
+    expect((await editRows())[0]?.status).toBe("applied");
   });
 });

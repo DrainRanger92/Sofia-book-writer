@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parseStoredEditPlan } from "../../domain/edit-plan.js";
 import type { Edit, EditStatus } from "../../domain/types.js";
 import type { EditRepository } from "../../ports/repositories.js";
+import type { SqlExecutor } from "../../ports/transaction.js";
 import { toDate, type Queryable } from "../query.js";
 
 type EditRow = {
@@ -43,10 +44,14 @@ function toEditStatus(value: string): EditStatus {
  * `editId` идёт через `chapters`/`books`: без совпадения `books.owner_id` строка
  * не находится, поэтому чужой id неотличим от несуществующего.
  *
- * Смена статуса — условный `update ... where status = 'proposed'`: повторное
- * подтверждение или отказ не перезаписывает уже принятое решение.
+ * Смена статуса — условный `update ... where status = ...`: повторное
+ * подтверждение или отмена не перезаписывает уже принятое решение. Методы с
+ * `executor` работают на соединении транзакции, где глава заблокирована
+ * `lockActiveChapter`, поэтому статус и текст меняются как одно целое.
  */
 export function createEditRepository(db: Queryable): EditRepository {
+  const executorOf = (executor?: SqlExecutor): SqlExecutor => executor ?? db;
+
   function toEdit(row: EditRow): Edit {
     const plan = parseStoredEditPlan(row.plan);
     if (plan === null) {
@@ -69,8 +74,12 @@ export function createEditRepository(db: Queryable): EditRepository {
     };
   }
 
-  async function findById(ownerId: string, editId: string): Promise<Edit | null> {
-    const result = await db.query<EditRow>(
+  async function findById(
+    ownerId: string,
+    editId: string,
+    executor?: SqlExecutor,
+  ): Promise<Edit | null> {
+    const result = await executorOf(executor).query<EditRow>(
       `select ${EDIT_COLUMNS}
        from edits e
        join chapters c on c.id = e.chapter_id
@@ -110,18 +119,66 @@ export function createEditRepository(db: Queryable): EditRepository {
 
     findById,
 
-    async markApplied(ownerId, editId, afterText, appliedAt) {
-      const edit = await findById(ownerId, editId);
+    async markApplied(ownerId, editId, afterText, appliedAt, executor) {
+      const edit = await findById(ownerId, editId, executor);
       if (edit === null) {
         return null;
       }
-      const result = await db.query<EditRow>(
+      const result = await executorOf(executor).query<EditRow>(
         `update edits
          set status = 'applied', after_text = $2, applied_at = $3
          where id = $1 and status = 'proposed'
          returning id, chapter_id, author_id, instruction, plan, status, before_text,
                    after_text, base_hash, created_at, applied_at, undone_at`,
         [edit.id, afterText, appliedAt],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toEdit(row);
+    },
+
+    async findUndoable(ownerId, chapterId, executor) {
+      // Последняя применённая правка, после которой не было отмены. `left join`
+      // отсекает те правки, которые перекрыты более поздней отменой: повторная
+      // отмена не возвращается к предыдущей. Сравнение `created_at` разрешает
+      // совпадение времени, не открывая путь к откату ранней правки (лучше
+      // сказать «нечего отменять», чем потерять более новый текст).
+      const result = await executor.query<EditRow>(
+        `select ${EDIT_COLUMNS}
+         from edits e
+         join chapters c on c.id = e.chapter_id
+         join books b on b.id = c.book_id
+         left join edits u
+           on u.chapter_id = e.chapter_id
+          and u.id <> e.id
+          and u.status = 'undone'
+          and u.undone_at is not null
+          and u.undone_at >= e.applied_at
+          and u.created_at >= e.created_at
+         where b.owner_id = $1
+           and e.chapter_id = $2
+           and e.status = 'applied'
+           and e.after_text is not null
+           and u.id is null
+         order by e.applied_at desc nulls last, e.created_at desc
+         limit 1`,
+        [ownerId, chapterId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toEdit(row);
+    },
+
+    async markUndone(ownerId, editId, undoneAt, executor) {
+      const edit = await findById(ownerId, editId, executor);
+      if (edit === null) {
+        return null;
+      }
+      const result = await executor.query<EditRow>(
+        `update edits
+         set status = 'undone', undone_at = $2
+         where id = $1 and status = 'applied'
+         returning id, chapter_id, author_id, instruction, plan, status, before_text,
+                   after_text, base_hash, created_at, applied_at, undone_at`,
+        [edit.id, undoneAt],
       );
       const row = result.rows[0];
       return row === undefined ? null : toEdit(row);

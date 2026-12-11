@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFragment } from "../../domain/dictation.js";
 import type { Chapter } from "../../domain/types.js";
 import type { ChapterRepository } from "../../ports/repositories.js";
+import type { SqlExecutor } from "../../ports/transaction.js";
 import { toDate, toInteger, type Queryable } from "../query.js";
 
 type ChapterRow = {
@@ -61,8 +62,12 @@ export function createChapterRepository(db: Queryable): ChapterRepository {
     return result.rows.map(toChapter);
   }
 
-  async function findById(ownerId: string, chapterId: string): Promise<Chapter | null> {
-    const result = await db.query<ChapterRow>(
+  async function findById(
+    ownerId: string,
+    chapterId: string,
+    executor: SqlExecutor = db,
+  ): Promise<Chapter | null> {
+    const result = await executor.query<ChapterRow>(
       `select ${CHAPTER_COLUMNS}
        from chapters c join books b on b.id = c.book_id
        where c.id = $1 and b.owner_id = $2`,
@@ -140,18 +145,43 @@ export function createChapterRepository(db: Queryable): ChapterRepository {
       return row === undefined ? null : toChapter(row);
     },
 
-    async replaceText(ownerId, chapterId, text) {
+    async replaceTextIfCurrent(ownerId, chapterId, expectedText, nextText, executor) {
       // Владелец проверяется до изменения: чужой id не переписывает текст.
-      const chapter = await findById(ownerId, chapterId);
-      if (chapter === null) {
+      const chapter = await findById(ownerId, chapterId, executor);
+      if (chapter === null || chapter.text !== expectedText) {
         return null;
       }
-      const result = await db.query<ChapterRow>(
+      // `text = $4` — вторая проверка версии прямо в update: если между чтением
+      // и записью текст успел измениться, строка не обновится и автор не
+      // потеряет новую диктовку или правку.
+      const result = await executor.query<ChapterRow>(
         `update chapters
          set text = $1, updated_at = now()
-         where id = $2 and book_id = $3
+         where id = $2 and book_id = $3 and text = $4
          returning id, book_id, title, position, text, created_at, updated_at`,
-        [text, chapter.id, chapter.bookId],
+        [nextText, chapter.id, chapter.bookId, expectedText],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toChapter(row);
+    },
+
+    async lockActiveChapter(ownerId, executor) {
+      // Блокируем именно активную главу автора: `select ... for update` держит
+      // строку до commit/rollback, поэтому подтверждение и отмена правки,
+      // нажатые одновременно, выполняются по очереди и видят свежий статус.
+      const result = await executor.query<ChapterRow>(
+        `select ${CHAPTER_COLUMNS}
+         from chapters c
+         join books b on b.id = c.book_id
+         where c.id = (
+           select bs.active_chapter_id
+           from book_settings bs
+           join author_settings ast on ast.active_book_id = bs.book_id
+           where ast.author_id = $1
+         )
+         and b.owner_id = $1
+         for update`,
+        [ownerId],
       );
       const row = result.rows[0];
       return row === undefined ? null : toChapter(row);

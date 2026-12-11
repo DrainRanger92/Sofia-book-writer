@@ -2,9 +2,9 @@
 
 Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). Сейчас в приложении есть
 каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
-командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка и
-правки с подтверждением уже в коде (T-006…T-010, T-018, T-019); отмена правки и
-экспорт — следующие задачи (T-011…T-017).
+командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка,
+правки с подтверждением и отмена последней правки уже в коде (T-006…T-011,
+T-018, T-019); экспорт — следующие задачи (T-012…T-017).
 
 ## Стек
 
@@ -36,6 +36,7 @@ src/
   db/migrator.ts      # идемпотентный раннер SQL-миграций
   db/migrations/*.sql # схема: один файл = одна версия
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
+  db/transaction.ts   # createTransactionRunner: begin/commit/rollback на соединении
   db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
                       # (+ retention), dictation (fragments, runs), edits,
                       # pending-dictations, index
@@ -47,6 +48,7 @@ src/
   domain/word-count.ts# объём главы в словах, итог по книге
   domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
   ports/repositories.ts # контракты репозиториев: ownerId первым аргументом
+  ports/transaction.ts # SqlExecutor и TransactionRunner: одна транзакция операции
   ports/messaging.ts  # MessagingPort и клавиатуры; внешние ответы бота
   ports/audio.ts      # AudioStoragePort: сохранить/удалить исходное аудио
   ports/asr.ts        # AsrPort: аудио + MIME → текст расшифровки; ASR_LANGUAGE
@@ -58,7 +60,7 @@ src/
   services/retention.ts # часовая очистка аудио по TTL: cleanup и планировщик
   services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
   services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
-  services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ
+  services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ, /undo
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
   adapters/audio/
@@ -85,8 +87,8 @@ scripts/
   copy-migrations.mjs # копирует SQL в dist при сборке
 ```
 
-Дальше по плану (T-011…T-017): `adapters/` (export), `services/` (undo,
-export), `scripts/latency-report.ts`.
+Дальше по плану (T-012…T-017): `adapters/` (export), `services/` (export),
+`scripts/latency-report.ts`.
 Тесты — в `test/` (`*.test.ts`).
 
 ## Команды
@@ -120,6 +122,10 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   режима живёт в памяти процесса 5 минут и сбрасывается после обработки.
   Бот показывает `summary`, предпросмотр затронутого абзаца/порядка и кнопки
   «✅ Подтвердить»/«❌ Отмена»; текст главы меняется только после подтверждения.
+  `/undo` отменяет последнюю применённую правку активной главы: восстанавливает
+  `before_text`, ставит `undone` и `undone_at`; повторный `/undo` отвечает
+  «нечего отменять», а если после правки была диктовка или другая правка —
+  «глава изменилась» и текст остаётся новым.
 - Голосовое ≤ 600 с скачивается через `MessagingPort.downloadFile`, сохраняется
   в `AUDIO_DIR` (по умолчанию `./data/audio`) с правами 0600 и регистрируется в
   `audio_files` с `expires_at = получение + AUDIO_TTL_HOURS` (24 ч). Голосовое
@@ -173,6 +179,22 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   `edit_id` неотличим от несуществующего; callback `edit:confirm|cancel:<uuid>`
   не содержит владельца. Предпросмотр режется по операциям и укладывается в
   4096 символов Telegram; в логи идут только статусы, число операций и объёмы.
+- Отмена правки (T-011): `/undo` находит последнюю применённую правку активной
+  главы (более ранняя, перекрытая отменой, не выбирается) и восстанавливает
+  `before_text`; статус становится `undone`, ставится `undone_at`. Отмена
+  выполняется только если `chapters.text` всё ещё равен `after_text`: диктовка
+  или другая правка после неё дают «глава изменилась», и новый текст остаётся.
+  Повторный `/undo` отвечает «нечего отменять», повторное подтверждение уже
+  применённой правки — «правка уже применена» и текст не меняет.
+- Применение и отмена правки идут одной транзакцией (`db/transaction.ts`,
+  `TransactionRunner`): активная глава блокируется `select ... for update`
+  (`ChapterRepository.lockActiveChapter`), статус правки занимается условным
+  update (`proposed → applied`, `applied → undone`), а текст меняется
+  compare-and-set (`replaceTextIfCurrent`) — при ошибке БД или конфликте версии
+  транзакция откатывается и текст остаётся прежним. `pg-mem` не умеет откат и
+  блокировки по-настоящему, поэтому базовые сценарии проверяются на нём, а
+  поведение транзакций на живом Postgres — opt-in тестом
+  `test/edit-transaction-live.test.ts` (`TEST_DATABASE_URL`).
 
 ## Правила
 
