@@ -28,3 +28,53 @@ export class NotFoundError extends Error {
 export class ValidationError extends Error {
   override readonly name = "ValidationError";
 }
+
+/**
+ * Почему расшифровка не удалась. Различие нужно для понятного сообщения автору
+ * (T-009): `gemini-unavailable` — fallback отключён без `GROQ_API_KEY`,
+ * `providers-unavailable` — не смогли ни Gemini, ни Groq.
+ */
+export type TranscriptionFailureReason =
+  | "gemini-unavailable"
+  | "providers-unavailable";
+
+/**
+ * Аудио не расшифровано ни одним провайдером. Расшифровка не создаётся, глава
+ * не меняется, а исходное аудио остаётся доступным до `expires_at` (TTL 24 ч).
+ */
+export class TranscriptionError extends Error {
+  override readonly name = "TranscriptionError";
+
+  constructor(readonly reason: TranscriptionFailureReason) {
+    super("не удалось расшифровать аудио");
+  }
+}
+
+/**
+ * Почему LLM-шаг не дал результата. Различие нужно для русского сообщения
+ * автору и для логов (T-009, T-010): `empty-response`, `invalid-json` и
+ * `invalid-schema` — модель ответила не по контракту; `inapplicable-plan` —
+ * план синтаксически верный, но не применяется к тексту главы; `timeout` и
+ * `provider-unavailable` — сбой провайдера; `no-api-key` — запрос не отправлялся.
+ */
+export type PlanningFailureReason =
+  | "empty-response"
+  | "invalid-json"
+  | "invalid-schema"
+  | "inapplicable-plan"
+  | "timeout"
+  | "provider-unavailable"
+  | "no-api-key";
+
+/**
+ * Не удалось отформатировать расшифровку или построить план правки. План не
+ * создаётся, глава не меняется: невалидный ответ модели не может испортить
+ * рукопись.
+ */
+export class PlanningError extends Error {
+  override readonly name = "PlanningError";
+
+  constructor(readonly reason: PlanningFailureReason) {
+    super("не удалось получить ответ модели");
+  }
+}

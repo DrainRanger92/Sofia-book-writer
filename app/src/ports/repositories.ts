@@ -3,14 +3,23 @@
  * поэтому не импортируют `pg` и тестируются на `pg-mem`.
  *
  * Правила изоляции по владельцу:
- * - у книг и глав `ownerId` — первый аргумент каждого метода, включая чтение по
- *   id; метода «получить книгу/главу по одному id» в контракте нет;
+ * - у книг, глав и аудио `ownerId` — первый аргумент каждого метода, включая
+ *   чтение по id; метода «получить объект по одному id» в контракте нет;
  * - чужой или несуществующий объект даёт `null`/`false`, чтобы сервис отдал
  *   одинаковый `NotFoundError` и не раскрыл чужие данные;
  * - у автора владелец — он сам: методы принимают `telegramId` из обновления
  *   Telegram, а не произвольный id, поэтому прочитать автора «по id» нельзя.
  */
 
+import type { AudioFile } from "../domain/audio.js";
+import type {
+  DictationRun,
+  Fragment,
+  NewDictationRun,
+  NewFragment,
+  NewPendingDictation,
+  PendingDictation,
+} from "../domain/dictation.js";
 import type { Author, AuthorProfile, Book, Chapter } from "../domain/types.js";
 
 export interface AuthorRepository {
@@ -40,6 +49,40 @@ export interface BookRepository {
   setActiveBookId(ownerId: string, bookId: string | null): Promise<boolean>;
 }
 
+export interface NewAudioFile {
+  telegramFileId: string | null;
+  path: string;
+  mimeType: string | null;
+  durationSec: number;
+  sizeBytes: number | null;
+  /** Момент получения файла — база для TTL. */
+  createdAt: Date;
+  /** `createdAt + AUDIO_TTL_HOURS`. */
+  expiresAt: Date;
+}
+
+export interface AudioFileRepository {
+  /** Регистрирует сохранённый файл; путь уже указывает на скачанное аудио. */
+  create(ownerId: string, input: NewAudioFile): Promise<AudioFile>;
+  /** Аудио автора по id; `null` — файла нет или он чужой, без раскрытия деталей. */
+  findById(ownerId: string, audioFileId: string): Promise<AudioFile | null>;
+}
+
+/**
+ * Системный репозиторий очистки аудио по TTL (retention). В отличие от
+ * пользовательских репозиториев, работает без `ownerId`: очистка обслуживает
+ * всех авторов сразу, а не действует от имени одного из них.
+ */
+export interface RetentionRepository {
+  /** Записи с истёкшим `expires_at`, ещё не помеченные `deleted_at`, по сроку. */
+  listExpired(now: Date): Promise<AudioFile[]>;
+  /**
+   * Помечает файл удалённым. `false` — запись уже помечена или её нет:
+   * повторный запуск очистки не перезаписывает `deleted_at`.
+   */
+  markDeleted(audioFileId: string, deletedAt: Date): Promise<boolean>;
+}
+
 export interface NewChapter {
   title: string;
   text?: string;
@@ -56,6 +99,12 @@ export interface ChapterRepository {
   findById(ownerId: string, chapterId: string): Promise<Chapter | null>;
   /** `null` — глава не найдена или чужая. */
   rename(ownerId: string, chapterId: string, title: string): Promise<Chapter | null>;
+  /**
+   * Дописывает фрагмент в конец главы, отделяя его пустой строкой, и возвращает
+   * главу с новым текстом. `null` — глава не найдена или чужая: данные не
+   * меняются. Склейку задаёт `domain/dictation.ts`, а не SQL.
+   */
+  appendText(ownerId: string, chapterId: string, addition: string): Promise<Chapter | null>;
   /**
    * Переписывает позиции глав в заданном порядке (0…n-1). `null` — набор id не
    * совпадает с главами книги (устаревший список в UI) или книга чужая.
@@ -78,4 +127,64 @@ export interface ChapterRepository {
     bookId: string,
     chapterId: string | null,
   ): Promise<boolean>;
+}
+
+export interface FragmentRepository {
+  /**
+   * Записывает фрагмент главы владельца. `null` — глава не найдена или чужая:
+   * журнал не пополняется, данные автора не меняются.
+   */
+  create(ownerId: string, input: NewFragment): Promise<Fragment | null>;
+}
+
+export interface DictationRunRepository {
+  /** Фиксирует метрики прогона диктовки: статус, шаги ASR/LLM и общее время. */
+  create(authorId: string, input: NewDictationRun): Promise<DictationRun>;
+}
+
+/**
+ * Отложенные расшифровки. Владелец — `authorId` из проверенного профиля:
+ * чужой автор не видит и не может применить текст. Истёкшая, но ещё не
+ * помеченная `consumed_at` запись остаётся читаемой, чтобы UI сообщил об
+ * истечении, а не молча потерял текст.
+ */
+export interface PendingDictationRepository {
+  /** Сохраняет отформатированный текст с TTL, пока автор выбирает главу. */
+  create(ownerId: string, input: NewPendingDictation): Promise<PendingDictation>;
+  /**
+   * Последняя неприменённая расшифровка автора, включая истёкшую: сервис сам
+   * решает, применить её или сообщить об истечении. Просроченную запись сервис
+   * закрывает сразу после сообщения (`deleteExpired`), чтобы `PENDING_EXPIRED`
+   * не повторялся при каждом выборе книги или главы.
+   */
+  findLatestUnconsumed(ownerId: string): Promise<PendingDictation | null>;
+  /**
+   * Атомарно помечает расшифровку применённой. `false` — она уже применена,
+   * истекла к `consumedAt` или чужая: повторный выбор не добавляет текст
+   * дважды.
+   */
+  consume(ownerId: string, pendingId: string, consumedAt: Date): Promise<boolean>;
+  /**
+   * Дописывает текст к ожидающей записи и продлевает TTL: вторая диктовка без
+   * активной главы не создаёт вторую запись, которую позже можно случайно
+   * применить к другой главе. `null` — запись уже применена или чужая.
+   */
+  appendText(
+    ownerId: string,
+    pendingId: string,
+    text: string,
+    expiresAt: Date,
+  ): Promise<PendingDictation | null>;
+  /**
+   * Снимает отметку применения после сбоя записи в главу: текст снова ждёт
+   * выбора, а не считается потерянным. Освобождается только та отметка, которую
+   * поставил сам сервис (`consumedAt`). `false` — запись уже применена иначе.
+   */
+  release(ownerId: string, pendingId: string, consumedAt: Date): Promise<boolean>;
+  /**
+   * Удаляет неприменённые просроченные записи автора и возвращает их число.
+   * Вызывается один раз после сообщения об истечении: текст больше не ждёт
+   * выбора, и повторять уведомление не нужно.
+   */
+  deleteExpired(ownerId: string, now: Date): Promise<number>;
 }

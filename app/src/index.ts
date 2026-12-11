@@ -1,6 +1,9 @@
 import { pathToFileURL } from "node:url";
 import type { Pool } from "pg";
 import { createTelegramBot, type TelegramBotHandle } from "./adapters/telegram/bot.js";
+import { createAsrAdapter } from "./adapters/asr.js";
+import { createFileAudioStorage } from "./adapters/audio/store.js";
+import { createLlmAdapter } from "./adapters/llm.js";
 import { ConfigError, describeConfig, loadConfig, type Config } from "./config.js";
 import { closePool, createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrator.js";
@@ -9,8 +12,16 @@ import { loadDotEnvFile } from "./env-file.js";
 import { startHealthServer } from "./http/health.js";
 import { createLogger, describeError, type Logger } from "./logging.js";
 import { createAuthorService } from "./services/authors.js";
+import { createAudioService } from "./services/audio.js";
 import { createBookService } from "./services/books.js";
 import { createChapterService } from "./services/chapters.js";
+import { createDictationService } from "./services/dictation.js";
+import { createIntakeService } from "./services/intake.js";
+import {
+  createRetentionService,
+  startRetentionScheduler,
+  type RetentionScheduler,
+} from "./services/retention.js";
 import { createRouter } from "./services/router.js";
 import { shutdown, type ShutdownTarget } from "./shutdown.js";
 import { planStartup } from "./startup.js";
@@ -87,27 +98,68 @@ export async function main(): Promise<void> {
     port: handle.port,
   });
 
+  // Репозитории и хранилище аудио нужны и боту, и часовой очистке по TTL:
+  // создаём их один раз, если база с применёнными миграциями есть. Очистка
+  // стартует сразу и работает раз в час даже в health-only-режиме с базой.
+  const repositories = pool === undefined ? undefined : createRepositories(pool);
+  const audioStorage =
+    repositories === undefined ? undefined : createFileAudioStorage(config.audioDir);
+  let retention: RetentionScheduler | undefined;
+  if (repositories !== undefined && audioStorage !== undefined) {
+    retention = startRetentionScheduler({
+      retention: createRetentionService({
+        retention: repositories.retention,
+        storage: audioStorage,
+        logger,
+      }),
+      logger,
+    });
+  }
+
   // Long polling запускается только когда есть и токен, и база с применёнными
   // миграциями. Иначе приложение остаётся health-only и smoke-гейт проходит без
   // секретов.
   const plan = planStartup(config);
   let bot: TelegramBotHandle | undefined;
-  if (plan.mode === "bot" && pool !== undefined) {
-    const repositories = createRepositories(pool);
+  if (plan.mode === "bot" && repositories !== undefined && audioStorage !== undefined) {
+    // ASR и LLM — адаптеры с инъекцией fetch: в приложении сеть, в тестах фейк.
+    const asr = createAsrAdapter({ config, fetch: globalThis.fetch, logger });
+    const llm = createLlmAdapter({ config, fetch: globalThis.fetch, logger });
     bot = createTelegramBot({
       token: plan.token,
       logger,
-      routerFactory: (messaging) =>
-        createRouter({
+      routerFactory: (messaging) => {
+        const chapters = createChapterService({
+          books: repositories.books,
+          chapters: repositories.chapters,
+        });
+        const intake = createIntakeService({
+          audioFiles: repositories.audioFiles,
+          storage: audioStorage,
+          messaging,
+          logger,
+          audioTtlHours: config.audioTtlHours,
+        });
+        return createRouter({
           authors: createAuthorService(repositories.authors),
           books: createBookService(repositories.books),
-          chapters: createChapterService({
-            books: repositories.books,
-            chapters: repositories.chapters,
+          chapters,
+          dictation: createDictationService({
+            intake,
+            audio: createAudioService({ audioFiles: repositories.audioFiles }),
+            asr,
+            llm,
+            chapters,
+            fragments: repositories.fragments,
+            runs: repositories.dictationRuns,
+            pending: repositories.pendingDictations,
+            pendingTtlMinutes: config.pendingTtlMinutes,
+            logger,
           }),
           messaging,
           logger,
-        }),
+        });
+      },
     });
     bot.start();
     logger.info("режим запуска: long polling", { mode: "bot" });
@@ -117,10 +169,12 @@ export async function main(): Promise<void> {
     });
   }
 
-  const target: ShutdownTarget =
-    bot === undefined
-      ? { server: handle.server, pool }
-      : { server: handle.server, pool, bot };
+  const target: ShutdownTarget = {
+    server: handle.server,
+    pool,
+    ...(bot === undefined ? {} : { bot }),
+    ...(retention === undefined ? {} : { retention }),
+  };
 
   process.once("SIGTERM", () => shutdown(target, logger, "SIGTERM"));
   process.once("SIGINT", () => shutdown(target, logger, "SIGINT"));

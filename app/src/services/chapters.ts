@@ -26,6 +26,11 @@ export interface ChapterService {
   addChapter(ownerId: string, input: AddChapterInput): Promise<AddChapterResult>;
   renameChapter(ownerId: string, chapterId: string, title: string): Promise<Chapter>;
   /**
+   * Дописывает фрагмент диктовки в конец главы владельца (через пустую строку).
+   * `NotFoundError` — глава чужая или исчезла: текст не меняется.
+   */
+  appendToChapter(ownerId: string, chapterId: string, addition: string): Promise<Chapter>;
+  /**
    * Переставляет главу на позицию выше/ниже и нормализует позиции. На границе
    * списка это no-op: возвращается текущий порядок без исключения.
    */
@@ -123,6 +128,14 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
         throw new NotFoundError("chapter", chapterId);
       }
       return renamed;
+    },
+
+    async appendToChapter(ownerId, chapterId, addition) {
+      const updated = await chapters.appendText(ownerId, chapterId, addition);
+      if (updated === null) {
+        throw new NotFoundError("chapter", chapterId);
+      }
+      return updated;
     },
 
     async moveChapter(ownerId, chapterId, direction) {

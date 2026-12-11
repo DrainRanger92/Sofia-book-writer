@@ -17,6 +17,7 @@ import {
 } from "../src/adapters/telegram/texts.js";
 import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
 import { createRouter, type Router } from "../src/services/router.js";
+import { createTestDictation } from "./helpers/dictation.js";
 import {
   createCapturingLogger,
   createFakeMessagingPort,
@@ -62,6 +63,7 @@ function buildRouter(
     authors: app.authors,
     books: app.books,
     chapters: app.chapters,
+    dictation: createTestDictation({ app, messaging, logger }).service,
     messaging,
     logger,
   });
@@ -346,6 +348,11 @@ describe("router: главы активной книги", () => {
       authors: restarted.authors,
       books: restarted.books,
       chapters: restarted.chapters,
+      dictation: createTestDictation({
+        app: restarted,
+        messaging,
+        logger: createSilentLogger(),
+      }).service,
       messaging,
       logger: createSilentLogger(),
     });

@@ -172,6 +172,26 @@ describe("shutdown", () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it("останавливает таймер очистки по SIGINT/SIGTERM", async () => {
+    const exits: number[] = [];
+    const stop = vi.fn();
+
+    shutdown(
+      { server: {} as Server, pool: undefined, retention: { stop } },
+      fakeLogger(),
+      "SIGINT",
+      {
+        exit: (code) => exits.push(code),
+        closeServer: async () => undefined,
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(exits).toEqual([0]);
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
   it("ошибка закрытия пула даёт код 1", async () => {
     const exits: number[] = [];
     const logger = fakeLogger();

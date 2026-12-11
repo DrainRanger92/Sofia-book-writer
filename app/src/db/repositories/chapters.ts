@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { appendFragment } from "../../domain/dictation.js";
 import type { Chapter } from "../../domain/types.js";
 import type { ChapterRepository } from "../../ports/repositories.js";
 import { toDate, toInteger, type Queryable } from "../query.js";
@@ -117,6 +118,23 @@ export function createChapterRepository(db: Queryable): ChapterRepository {
          where id = $2 and book_id = $3
          returning id, book_id, title, position, text, created_at, updated_at`,
         [title, chapter.id, chapter.bookId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toChapter(row);
+    },
+
+    async appendText(ownerId, chapterId, addition) {
+      // Сначала читаем главу с проверкой владельца: чужой id не меняет данные.
+      const chapter = await findById(ownerId, chapterId);
+      if (chapter === null) {
+        return null;
+      }
+      const result = await db.query<ChapterRow>(
+        `update chapters
+         set text = $1, updated_at = now()
+         where id = $2 and book_id = $3
+         returning id, book_id, title, position, text, created_at, updated_at`,
+        [appendFragment(chapter.text, addition), chapter.id, chapter.bookId],
       );
       const row = result.rows[0];
       return row === undefined ? null : toChapter(row);

@@ -13,6 +13,8 @@ export interface ShutdownTarget {
   pool: Pool | undefined;
   /** Long polling; без токена и базы бота нет. */
   bot?: { stop(): Promise<void> };
+  /** Часовая очистка аудио; без базы таймера нет. */
+  retention?: { stop(): void };
 }
 
 export interface ShutdownOptions {
@@ -40,6 +42,18 @@ export function shutdown(
   const closePoolImpl = options.closePool ?? closePool;
 
   logger.info("остановка приложения", { signal });
+
+  // Таймер очистки снимаем до ожидания закрытия ресурсов: после сигнала он не
+  // должен запускать новый проход.
+  try {
+    target.retention?.stop();
+  } catch (error) {
+    logger.warn("не удалось остановить таймер очистки", {
+      status: "retention-stop-failed",
+      reason: describeError(error),
+    });
+  }
+
   const forceExit = setTimeout(() => {
     logger.error("принудительное завершение: приложение не закрылось вовремя");
     exit(1);

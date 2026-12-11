@@ -36,8 +36,21 @@ export const AMBIGUOUS_CHAPTER_TITLE =
 export const UNKNOWN_COMMAND =
   "Неизвестная команда. Отправьте /help, чтобы увидеть доступные команды и кнопки.";
 
-export const VOICE_NOT_SUPPORTED =
-  "Голосовые сообщения появятся в следующих обновлениях. Пока книги доступны командами из /help.";
+/** `file_id` не пришёл в update: скачивать нечего, файл и запись не создаются. */
+export const VOICE_MISSING_FILE =
+  "Не удалось получить голосовое сообщение: Telegram не передал файл. Отправьте его ещё раз.";
+
+/** Bot API не отдаёт боту файлы больше 20 МБ — сообщаем до попытки скачивания. */
+export const VOICE_TOO_LARGE =
+  "Голосовое слишком большое для скачивания (лимит 20 МБ). Запишите фрагмент короче.";
+
+export const VOICE_DOWNLOAD_FAILED =
+  "Не удалось скачать голосовое сообщение. Попробуйте отправить его ещё раз.";
+
+export const VOICE_NOT_STORED =
+  "Не удалось сохранить голосовое сообщение. Попробуйте отправить его ещё раз позже.";
+
+export const TEXT_EMPTY = "Текст пустой. Отправьте текст сообщения.";
 
 export const INTERNAL_ERROR =
   "Не удалось выполнить действие. Попробуйте ещё раз позже.";
@@ -107,6 +120,8 @@ export const HELP_TEXT = [
   "«❓ Помощь» — эта справка",
   "",
   "Название книги можно отправить и текстом — я сделаю её активной.",
+  "Голосовое до 10 минут и текст добавляю в конец активной главы; аудио храню сутки.",
+  "Пока обрабатываю диктовку, следующее сообщение попросит дождаться окончания.",
 ].join("\n");
 
 export function bookCreatedText(title: string): string {
@@ -184,4 +199,134 @@ export function structureText(structure: BookStructure): string {
 export function invalidTitleText(reason: string, usage = BOOK_NEW_USAGE): string {
   return `${reason}.\n${usage}`;
 }
+
+/**
+ * Длительность в русской форме: «45 с», «10 мин», «5 мин 30 с». Нужна для
+ * подтверждений и сообщения о лимите 10 минут.
+ */
+export function formatDuration(seconds: number): string {
+  const total = Math.max(0, Math.trunc(seconds));
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  if (minutes === 0) {
+    return `${rest} с`;
+  }
+  return rest === 0 ? `${minutes} мин` : `${minutes} мин ${rest} с`;
+}
+
+/** Размер файла для подтверждения: байты не показываются, только КБ/МБ. */
+export function formatSize(bytes: number): string {
+  const kilobytes = Math.max(0, Math.trunc(bytes)) / 1024;
+  if (kilobytes < 1024) {
+    return `${Math.max(1, Math.round(kilobytes))} КБ`;
+  }
+  return `${(kilobytes / 1024).toFixed(1).replace(".", ",")} МБ`;
+}
+
+/** Русская форма слова «символ» для числа: 1 символ, 2 символа, 5 символов. */
+export function symbolsLabel(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) {
+    return `${count} символов`;
+  }
+  if (mod10 === 1) {
+    return `${count} символ`;
+  }
+  if (mod10 >= 2 && mod10 <= 4) {
+    return `${count} символа`;
+  }
+  return `${count} символов`;
+}
+
+/** Отказ по лимиту 10 минут: автор видит, сколько длилось его сообщение. */
+export function voiceTooLongText(durationSec: number): string {
+  return [
+    `Голосовое длиной ${formatDuration(durationSec)} не принято: лимит — 10 минут.`,
+    "Запишите фрагмент короче и отправьте снова.",
+  ].join(" ");
+}
+
+/**
+ * Расшифровка не удалась ни у Gemini, ни у fallback: сообщение понятное и без
+ * внутренних деталей провайдеров. Аудио к этому моменту уже сохранено, поэтому
+ * автор может повторить попытку, пока не истёк TTL.
+ */
+export function transcriptionFailedText(ttlHours: number): string {
+  return [
+    "Не удалось расшифровать голосовое: сервис распознавания речи недоступен.",
+    `Аудио сохранено и хранится ${ttlHours} ч с момента получения — попробуйте позже.`,
+  ].join(" ");
+}
+
+/** Аудио уже недоступно по TTL или удалено: в ASR оно не передавалось. */
+export const AUDIO_UNAVAILABLE =
+  "Аудио для расшифровки больше недоступно: срок хранения истёк или файл удалён. Отправьте голосовое ещё раз.";
+
+/**
+ * Текст добавлен в конец активной главы: автор видит название главы и объём
+ * добавленного, чтобы понять, куда ушла диктовка.
+ */
+export function dictationSavedText(chapterTitle: string, addedWords: number): string {
+  return `Добавлено в главу «${chapterTitle}»: ${wordsLabel(addedWords)}.`;
+}
+
+/**
+ * Активной книги или главы нет, поэтому отформатированный текст отложен.
+ * TTL в минутах виден автору, чтобы он понимал, сколько есть времени на выбор.
+ */
+export function pendingSavedText(savedWords: number, ttlMinutes: number): string {
+  return `Активная глава не выбрана — расшифровка сохранена (${wordsLabel(savedWords)}). Ждёт выбора ${ttlMinutes} мин.`;
+}
+
+/** Книг нет вовсе: выбирать нечего, но текст не потерян. */
+export const PENDING_NO_BOOKS = [
+  "Расшифровка сохранена, но книг пока нет.",
+  "Создайте книгу и главу: /book_new Название, затем /chapter_new Название.",
+  "После этого выберите главу — отложенный текст добавится в неё.",
+].join(" ");
+
+/** Активной книги нет: показываем книги, чтобы выбрать её, а затем главу. */
+export const PENDING_CHOOSE_BOOK =
+  "Выберите книгу кнопкой ниже, затем главу — отложенный текст добавится в неё.";
+
+/** В активной книге нет глав: показываем книги, чтобы выбрать другую. */
+export function pendingEmptyBookText(bookTitle: string): string {
+  return [
+    `В книге «${bookTitle}» пока нет глав: добавьте главу — /chapter_new Название`,
+    "или выберите другую книгу кнопкой ниже.",
+  ].join(" ");
+}
+
+/** Активная книга есть: показываем её главы для применения текста. */
+export function pendingSelectChapterText(bookTitle: string): string {
+  return [
+    `Книга «${bookTitle}» активна.`,
+    "Выберите главу кнопкой ниже: отложенная расшифровка добавится в неё.",
+  ].join(" ");
+}
+
+/** Отложенный текст применён к выбранной главе. */
+export function pendingAppliedText(chapterTitle: string, addedWords: number): string {
+  return `Отложенная расшифровка добавлена в главу «${chapterTitle}»: ${wordsLabel(addedWords)}.`;
+}
+
+/** Текст просрочен: не применяется, глава остаётся прежней. */
+export const PENDING_EXPIRED =
+  "Отложенная расшифровка истекла и не была добавлена. Глава не изменилась.";
+
+/**
+ * Форматирование не удалось: глава не изменена, фрагмент не создан. Текст
+ * автора уже принят, поэтому повтор сообщения безопасен.
+ */
+export const FORMATTING_FAILED =
+  "Не удалось обработать текст: сервис форматирования недоступен. Глава не изменилась — попробуйте ещё раз позже.";
+
+/** Второе сообщение во время обработки первой диктовки: текст не смешивается. */
+export const DICTATION_BUSY =
+  "Дождитесь окончания предыдущей диктовки: она ещё обрабатывается.";
+
+/** Модель вернула пустой текст: добавлять в главу нечего. */
+export const DICTATION_EMPTY =
+  "Из сообщения не получилось текста. Глава не изменилась — попробуйте ещё раз.";
 

@@ -118,6 +118,38 @@ export type AddChapterResult =
 /** Направление перестановки главы кнопками «выше»/«ниже». */
 export type MoveDirection = "up" | "down";
 
+/**
+ * Операция плана правки (specs/002-mvp/plan.md §5.3). План содержит только
+ * проверяемые операции, которые сервис правок применяет детерминированно,
+ * поэтому свободного текста «перепиши главу» в плане нет.
+ *
+ * Индексы абзацев — 0-based, абзацы разделены пустой строкой. Операции
+ * применяются по порядку, и каждая видит результат предыдущих.
+ */
+export type EditOperation =
+  /** Заменить абзац `paragraphIndex` более коротким текстом. */
+  | { type: "shorten_paragraph"; paragraphIndex: number; text: string }
+  /** Переставить абзац `from` на место `to`. */
+  | { type: "move_block"; from: number; to: number }
+  /** Удалить последний абзац главы. */
+  | { type: "delete_last" }
+  /** Заменить первое вхождение `find` на `replace` (пустой `replace` — удаление). */
+  | { type: "replace_text"; find: string; replace: string };
+
+/**
+ * Готовый к подтверждению план правки. `summary` — короткое описание для
+ * автора, `previewText` — результат детерминированного применения операций,
+ * `baseHash` — SHA-256 текста главы, к которому план применим: правка не
+ * должна попасть на другую версию рукописи. `baseHash` и `previewText`
+ * считает приложение, а не модель.
+ */
+export interface EditPlan {
+  summary: string;
+  operations: EditOperation[];
+  previewText: string;
+  baseHash: string;
+}
+
 export interface AddChapterInput {
   title: string;
   /** Книга; `null`/отсутствие — активная книга автора. */

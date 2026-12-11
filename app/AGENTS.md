@@ -2,8 +2,9 @@
 
 Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). Сейчас в приложении есть
 каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
-командами книг и глав (T-001…T-005). Диктовка, правки и экспорт добавляют
-следующие задачи (T-006…T-017).
+командами книг и глав (T-001…T-005). Диктовка, аудио и отложенная расшифровка
+уже в коде (T-006…T-009, T-018, T-019); правки и экспорт — следующие задачи
+(T-010…T-017).
 
 ## Стек
 
@@ -25,7 +26,7 @@
 
 ```
 src/
-  index.ts            # запуск: .env, конфиг, миграции, health, SIGINT/SIGTERM
+  index.ts            # запуск: .env, конфиг, миграции, health, retention, SIGINT/SIGTERM
   config.ts           # env → типизированный Config через zod, без вывода секретов
   env-file.ts         # чтение app/.env, если файл есть
   logging.ts          # структурные JSON-логи без секретов; describeError маскирует URL
@@ -35,18 +36,42 @@ src/
   db/migrator.ts      # идемпотентный раннер SQL-миграций
   db/migrations/*.sql # схема: один файл = одна версия
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
-  db/repositories/    # Postgres-репозитории: authors, books, chapters, index
+  db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
+                      # (+ retention), dictation (fragments, runs),
+                      # pending-dictations, index
   domain/types.ts     # Author, Book, Chapter, IncomingEvent, структура и пустые состояния
-  domain/errors.ts    # NotFoundError, ValidationError без чужих данных в тексте
+  domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
+  domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
+  domain/dictation.ts # склейка фрагментов, статусы прогонов, pending и TTL
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
   domain/word-count.ts# объём главы в словах, итог по книге
+  domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
   ports/repositories.ts # контракты репозиториев: ownerId первым аргументом
   ports/messaging.ts  # MessagingPort и клавиатуры; внешние ответы бота
+  ports/audio.ts      # AudioStoragePort: сохранить/удалить исходное аудио
+  ports/asr.ts        # AsrPort: аудио + MIME → текст расшифровки; ASR_LANGUAGE
+  ports/llm.ts        # LlmPort: formatTranscript и planEdit → EditPlan; переэкспорт типов
   services/authors.ts # ensureAuthor по telegram_id, обновление профиля
   services/books.ts   # создание/список/переключение/удаление книг
   services/chapters.ts# главы, перестановка, активная глава, структура с объёмом
+  services/audio.ts   # доступность аудио по TTL для ASR (T-007)
+  services/retention.ts # часовая очистка аудио по TTL: cleanup и планировщик
+  services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
+  services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
+  adapters/audio/
+    store.ts          # AUDIO_DIR, имена UUID, файлы 0600, каталог 0700
+  adapters/asr.ts     # ASR: Gemini + один повтор по бюджету p95 + fallback Groq
+  adapters/asr-http.ts # ASR-исходы попытки поверх общих HTTP-хелперов
+  adapters/http.ts    # общие для ASR/LLM: fetch с таймаутом, классификация 429/5xx, JSON
+  adapters/llm.ts     # LLM: Gemini + валидация плана zod + один повтор по бюджету p95
+  adapters/gemini/
+    asr.ts            # Gemini Transcribe 1: inline-аудио, ru-RU, ключ в заголовке
+    llm.ts            # Gemini 4 Hydrogen: generateContent, responseSchema, ключ в заголовке
+    prompts.ts        # русские промпты форматирования/правки и схема ответа
+  adapters/groq/
+    asr.ts            # Groq whisper-large-v3-turbo: multipart, fallback ASR
   adapters/telegram/
     bot.ts            # Bot, long polling, dispatch update без бизнес-логики
     update.ts         # update grammY → IncomingEvent, без сети
@@ -59,8 +84,8 @@ scripts/
   copy-migrations.mjs # копирует SQL в dist при сборке
 ```
 
-Дальше по плану (T-006…T-017): `adapters/` (gemini, groq, audio, export),
-`services/` (dictation, edits, export, retention), `scripts/latency-report.ts`.
+Дальше по плану (T-010…T-017): `adapters/` (export),
+`services/` (edits, export), `scripts/latency-report.ts`.
 Тесты — в `test/` (`*.test.ts`).
 
 ## Команды
@@ -88,10 +113,23 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   `/chapter_up`, `/chapter_down`; выбор главы и перестановка «выше/ниже» —
   кнопками. Без активной книги или главы команды отвечают подсказкой, а не
   ошибкой.
+- Голосовое ≤ 600 с скачивается через `MessagingPort.downloadFile`, сохраняется
+  в `AUDIO_DIR` (по умолчанию `./data/audio`) с правами 0600 и регистрируется в
+  `audio_files` с `expires_at = получение + AUDIO_TTL_HOURS` (24 ч). Голосовое
+  601 с и больше, файл больше лимита Bot API (20 МБ), отсутствующий `file_id` и
+  ошибка/пустой ответ скачивания дают русское сообщение без файла и записи.
+  Дальше голос и обычный текст ведёт `services/dictation.ts`: ASR →
+  LLM-форматирование (голос) или LLM-нормализация (текст), результат
+  дописывается в конец активной главы активной книги владельца. Если активной
+  книги или главы нет, отформатированный текст сохраняется в `pending_dictations`
+  до выбора (`PENDING_TTL_MINUTES`), бот показывает книги или главы для выбора;
+  текст применяется к выбранной главе один раз. Текст, совпавший с названием
+  книги, по-прежнему переключает активную книгу.
 - `APP_PORT` приоритетнее `PORT`; при отсутствии обоих используется 3000. Хост —
   `127.0.0.1`.
-- По `SIGTERM`/`SIGINT` сервер закрывается, приложение завершается с кодом 0
-  (не дольше 5 секунд). Логи — JSON в stdout/stderr.
+- По `SIGTERM`/`SIGINT` сервер закрывается, таймер очистки аудио снимается,
+  приложение завершается с кодом 0 (не дольше 5 секунд). Логи — JSON в
+  stdout/stderr.
 - `.env` читается только если файл существует; в репозитории его нет. Шаблон —
   `.env.example` с именами и пустыми значениями.
 - При `DATABASE_URL` приложение до старта health-сервера применяет миграции и
@@ -131,15 +169,17 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   в `adapters/telegram/` и не содержит бизнес-логики.
 - Тесты не ходят во внешнюю сеть и не требуют токенов, `.env` или живого
   Postgres: SQL проверяется на `pg-mem`, внешние порты заменяются фейками.
+  ASR-адаптер проверяется фейковым `fetch` (`test/asr-adapter.test.ts`): сеть,
+  ключи и `.env` для гейтов не нужны.
   Health-сервер в тестах поднимается на loopback и закрывается после проверки;
   тесты с `TEST_DATABASE_URL` — opt-in.
 - Тесты лежат в `test/` (`*.test.ts`) рядом с кодом; каждый тест закрывает свои
   серверы, пулы и временные каталоги. Сценарии бота проверяются фейковым
   `MessagingPort` (`test/helpers/messaging.ts`) на `pg-mem` — без сети и токена.
-- Изоляция по владельцу: методы репозиториев книг и глав принимают `ownerId`
-  первым аргументом, включая чтение по UUID; метода «получить по одному id»
-  в контракте нет. Чужой или несуществующий объект даёт `null`/`false`, сервис
-  переводит это в `NotFoundError` с одинаковым текстом, не раскрывая чужие
+- Изоляция по владельцу: методы репозиториев книг, глав и аудио принимают
+  `ownerId` первым аргументом, включая чтение по UUID; метода «получить по
+  одному id» в контракте нет. Чужой или несуществующий объект даёт `null`/
+  `false`, сервис переводит это в одинаковый ответ, не раскрывая чужие
   данные. Контракт проверяется тестом `test/repository-ports.test.ts`.
 - Активные книга/глава хранятся в `author_settings.active_book_id` /
   `book_settings.active_chapter_id`, а не в памяти процесса: выбор переживает
@@ -149,5 +189,86 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   а не исключение. `NotFoundError` — только для чужого/неизвестного id.
 - Объём главы — `domain/word-count.ts`: слово = разделённый пробелами токен с
   буквой или цифрой; структура книги считает слова по `chapters.text`.
+- Вход диктовки: лимиты (600 с и 20 МБ Bot API) проверяются до скачивания;
+  файл и запись `audio_files` появляются вместе — при сбое записи на диск,
+  `chmod` или регистрации сохранённый файл удаляется. Существующий `AUDIO_DIR`
+  приводится к 0700, а не только создаваемый. В логи приёма идут только
+  длительность, размер, статус и путь, без содержимого аудио/текста; аудио
+  автору не отправляется.
+- Аудио доступно для ASR только до `expires_at`: `services/dictation.ts`
+  перед вызовом ASR проверяет файл через `services/audio.ts`
+  (`getForTranscription`), поэтому истёкшая или помеченная `deleted_at` запись
+  не используется даже до физического удаления; такой вход даёт
+  `audio-unavailable` без вызова ASR/LLM.
+- Retention (`services/retention.ts`): `cleanup()` выбирает записи с
+  `expires_at <= now` и `deleted_at is null`, удаляет файл через
+  `AudioStoragePort.remove`, затем ставит `deleted_at`; отсутствующий файл при
+  повторе — не ошибка, поэтому повторный запуск безопасен. Сбой удаления одного
+  файла логируется и не прерывает остальные, запись остаётся неотмеченной для
+  следующего часа. Планировщик запускает проход сразу при старте и раз в час
+  (`RETENTION_INTERVAL_MS`) при наличии базы, таймер снимается в `shutdown` по
+  `SIGINT`/`SIGTERM`. В логах — только статус и число удалённых файлов (плюс
+  статус/причина сбоя без содержимого аудио); системный доступ к `audio_files`
+  вынесен в `RetentionRepository` без `ownerId`.
+- ASR: `AsrPort.transcribe` принимает аудио, MIME и длительность и возвращает
+  текст расшифровки и модель. Адаптер Gemini (`gemini-transcribe-1`, inline-аудио
+  base64, `language_codes: ['ru-RU']`, режим `verbatim`) передаёт ключ только
+  заголовком `x-goog-api-key` и делает один повтор на 429/5xx с jitter, только
+  если после паузы и полного таймаута ещё остаётся бюджет p95 (60 с). 4xx
+  авторизации/валидации, сетевые ошибки и таймаут не повторяются: таймаут сразу
+  уходит в fallback Groq `whisper-large-v3-turbo`, который вызывается только при
+  `GROQ_API_KEY`; без ключа fallback отключён, автор получает понятное сообщение.
+  Если оба провайдера недоступны — `TranscriptionError`, глава не меняется, а
+  аудио остаётся доступным до `expires_at`. В логах — провайдер, модель, статус,
+  длительность и размер, но не аудио, не текст и не ключ.
+- Диктовка (`services/dictation.ts`): голос проходит `AsrPort.transcribe` и
+  `LlmPort.formatTranscript`, текст — только форматирование; результат
+  дописывается в конец активной главы через пустую строку (`domain/dictation.ts`),
+  создаётся `fragments` с `source: "voice"|"text"`, моделью ASR и `audio_file_id`
+  (у текста — `null`). После сохранения бот отвечает названием главы и числом
+  добавленных слов; объём в структуре считается по `chapters.text`.
+- `dictation_runs` фиксирует `asr_ms`, `llm_ms`, `total_ms` и статус (`ok`,
+  `asr-error`, `llm-error`, `no-active-chapter`, `empty-result`). Ошибка ASR/LLM
+  даёт русское сообщение, не меняет главу и фрагменты; аудио остаётся до TTL.
+  В логах только статус, размеры, объём и время — без текста рукописи,
+  расшифровки и аудио.
+- Отложенная расшифровка (T-019): если активной книги или главы нет,
+  отформатированный текст пишется в `pending_dictations` с
+  `expires_at = now + PENDING_TTL_MINUTES`; бот показывает книги (когда активной
+  нет) или главы активной книги. Вторая диктовка до выбора дописывается к
+  ожидающей записи через пустую строку и продлевает TTL, поэтому двух
+  неприменённых записей у автора не появляется. Выбор книги/главы применяет
+  текст один раз: `consume` атомарно ставит `consumed_at` только при
+  `consumed_at is null` и `expires_at > now`, затем текст дописывается в главу и
+  создаётся фрагмент; повторный выбор ничего не дублирует. Если запись в главу
+  не удалась, `release` снимает только что поставленную отметку и текст снова
+  ждёт выбора (компенсация вместо транзакции; сбой журнала фрагментов после
+  успешной записи pending не возвращает, иначе текст задвоился бы). Просроченный
+  текст не применяется, бот один раз сообщает об истечении, а `deleteExpired`
+  закрывает запись, поэтому уведомление не повторяется. Выбор ограничен
+  `owner_id`/`author_id`: чужой callback или id даёт одинаковое «не найдено» без
+  названий и id.
+- На автора — одна обрабатываемая диктовка: блокировка в памяти процесса
+  (MVP — один процесс) отвечает второму сообщению «дождитесь окончания» и не
+  создаёт фрагментов, поэтому текст не перемешивается. Активная глава всегда
+  определяется по `authorId` из update: чужая или неактивная книга текст не
+  принимает.
+- LLM: `LlmPort.formatTranscript(rawText)` возвращает русский текст с пунктуацией
+  и абзацами (смысл сохранён, слова-заполнители убраны, факты не добавлены), а
+  `LlmPort.planEdit({instruction, chapterText})` — `EditPlan` с `summary`,
+  `operations`, `previewText` и `baseHash`. Модель `gemini-4-hydrogen`
+  (`GEMINI_LLM_MODEL`), запрос `POST /v1beta/models/{model}:generateContent` с
+  ключом только в заголовке `x-goog-api-key`; для плана — `responseMimeType:
+  application/json` и `responseSchema`. Ответ модели валидируется `zod`
+  (`domain/edit-plan.ts`): `summary` и операции `shorten_paragraph`,
+  `move_block`, `delete_last`, `replace_text`; `previewText` (результат
+  применения операций по порядку) и `baseHash` (SHA-256 исходной главы) считает
+  приложение, а не модель. Невалидный JSON, неверная схема, пустой ответ и
+  неприменимый к тексту план дают `PlanningError` — правка не создаётся, глава
+  не меняется. Один повтор на 429/5xx с jitter и только если остаётся бюджет p95
+  (60 с); 4xx, сетевые ошибки и таймаут 12 с (`LLM_TIMEOUT_MS`) не повторяются.
+  В логах — модель, операция, статус, размеры и время, но не ключ, не текст
+  главы, не инструкция и не расшифровка. Тесты — `test/llm-adapter.test.ts` и
+  `test/edit-plan.test.ts` на фейковом `fetch`, без сети и токенов.
 - Статусы задач в `specs/*/tasks.md` меняет только оркестратор.
 - Коммиты делает оркестратор, не агенты.

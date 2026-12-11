@@ -1,0 +1,261 @@
+/**
+ * Часовая очистка аудио по TTL (T-018): временный каталог, фейковые часы и
+ * pg-mem. Сеть, токены и живой Postgres не нужны.
+ */
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFileAudioStorage } from "../src/adapters/audio/store.js";
+import { audioExpiresAt, type AudioFile } from "../src/domain/audio.js";
+import type { AudioStoragePort } from "../src/ports/audio.js";
+import {
+  createRetentionService,
+  RETENTION_INTERVAL_MS,
+  startRetentionScheduler,
+  type RetentionService,
+} from "../src/services/retention.js";
+import {
+  createCapturingLogger,
+  type CapturingLogger,
+} from "./helpers/messaging.js";
+import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
+
+const AUDIO_TTL_HOURS = 24;
+
+async function fileExists(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface TrackingStorage {
+  port: AudioStoragePort;
+  removed: string[];
+}
+
+/** Обёртка хранилища: считает удаления и может «сломаться» на одном пути. */
+function createTrackingStorage(
+  inner: AudioStoragePort,
+  failPath?: string,
+): TrackingStorage {
+  const removed: string[] = [];
+  return {
+    removed,
+    port: {
+      save: (input) => inner.save(input),
+      async remove(path) {
+        removed.push(path);
+        if (path === failPath) {
+          throw new Error("удаление запрещено тестом");
+        }
+        await inner.remove(path);
+      },
+    },
+  };
+}
+
+describe("очистка аудио по TTL (T-018)", () => {
+  let app: TestApp;
+  let directory: string;
+  let current: Date;
+  let logger: CapturingLogger;
+  let storage: AudioStoragePort;
+
+  /** Фейковые часы: истёкшими считаются записи с `expires_at <= current`. */
+  const clock = (): Date => current;
+
+  /** Сохраняет файл и регистрирует его с TTL 24 ч от `hoursAgo` назад. */
+  async function addAudio(
+    authorId: string,
+    marker: string,
+    hoursAgo: number,
+  ): Promise<AudioFile> {
+    const createdAt = new Date(current.getTime() - hoursAgo * 60 * 60 * 1000);
+    const stored = await storage.save({
+      data: new TextEncoder().encode(marker),
+      extension: "ogg",
+    });
+    return app.repositories.audioFiles.create(authorId, {
+      telegramFileId: "voice-1",
+      path: stored.path,
+      mimeType: "audio/ogg",
+      durationSec: 60,
+      sizeBytes: stored.sizeBytes,
+      createdAt,
+      expiresAt: audioExpiresAt(createdAt, AUDIO_TTL_HOURS),
+    });
+  }
+
+  async function deletedAtOf(audioFileId: string): Promise<Date | null> {
+    const result = await app.database.pool.query<{
+      deleted_at: Date | string | null;
+    }>("select deleted_at from audio_files where id = $1", [audioFileId]);
+    const value = result.rows[0]?.deleted_at ?? null;
+    if (value === null) {
+      return null;
+    }
+    return value instanceof Date ? value : new Date(value);
+  }
+
+  function retentionService(
+    targetStorage: AudioStoragePort = storage,
+  ): RetentionService {
+    return createRetentionService({
+      retention: app.repositories.retention,
+      storage: targetStorage,
+      logger,
+      now: clock,
+    });
+  }
+
+  beforeEach(async () => {
+    current = new Date("2026-12-11T12:00:00.000Z");
+    app = await createTestApp();
+    directory = await mkdtemp(join(tmpdir(), "sofia-retention-"));
+    logger = createCapturingLogger();
+    storage = createFileAudioStorage(directory);
+  });
+
+  afterEach(async () => {
+    await app.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it("удаляет истёкшие файлы, помечает deleted_at и не трогает актуальные", async () => {
+    const author = await createAuthor(app, 930_001);
+    const expired = await addAudio(author.id, "EXPIRED-AUDIO", 25);
+    const actual = await addAudio(author.id, "ACTUAL-AUDIO", 1);
+
+    const result = await retentionService().cleanup();
+
+    expect(result).toEqual({ deleted: 1, failed: 0 });
+    expect(await fileExists(expired.path)).toBe(false);
+    expect(await deletedAtOf(expired.id)).not.toBeNull();
+    expect(await fileExists(actual.path)).toBe(true);
+    expect(await deletedAtOf(actual.id)).toBeNull();
+
+    // В логах только число удалённых файлов и статус, без содержимого аудио.
+    const summary = logger.entries.filter(
+      (entry) => entry.message === "очистка аудио завершена",
+    );
+    expect(summary.at(-1)?.fields).toEqual({ status: "ok", deleted: 1 });
+    expect(JSON.stringify(logger.entries)).not.toContain("EXPIRED-AUDIO");
+  });
+
+  it("повторный запуск не падает и не удаляет файл второй раз", async () => {
+    const author = await createAuthor(app, 930_002);
+    const expired = await addAudio(author.id, "EXPIRED-AUDIO", 25);
+
+    const service = retentionService();
+    expect(await service.cleanup()).toEqual({ deleted: 1, failed: 0 });
+    const markedAt = await deletedAtOf(expired.id);
+    expect(markedAt).not.toBeNull();
+
+    expect(await service.cleanup()).toEqual({ deleted: 0, failed: 0 });
+    expect(await deletedAtOf(expired.id)).toEqual(markedAt);
+    expect(await fileExists(expired.path)).toBe(false);
+  });
+
+  it("запись с уже проставленным deleted_at не обрабатывается повторно", async () => {
+    const author = await createAuthor(app, 930_003);
+    const expired = await addAudio(author.id, "DELETED-AUDIO", 25);
+    const markedAt = new Date(current.getTime() - 60_000);
+    await app.database.pool.query(
+      "update audio_files set deleted_at = $2 where id = $1",
+      [expired.id, markedAt],
+    );
+    const tracking = createTrackingStorage(storage);
+
+    const result = await retentionService(tracking.port).cleanup();
+
+    expect(result).toEqual({ deleted: 0, failed: 0 });
+    expect(tracking.removed).toEqual([]);
+    expect(await deletedAtOf(expired.id)).toEqual(markedAt);
+    expect(await fileExists(expired.path)).toBe(true);
+  });
+
+  it("ошибка удаления одного файла логируется и не мешает остальным", async () => {
+    const author = await createAuthor(app, 930_004);
+    const broken = await addAudio(author.id, "BROKEN-AUDIO", 30);
+    const healthy = await addAudio(author.id, "HEALTHY-AUDIO", 28);
+    const tracking = createTrackingStorage(storage, broken.path);
+
+    const result = await retentionService(tracking.port).cleanup();
+
+    expect(result).toEqual({ deleted: 1, failed: 1 });
+    expect(tracking.removed).toHaveLength(2);
+    expect(await fileExists(broken.path)).toBe(true);
+    expect(await deletedAtOf(broken.id)).toBeNull();
+    expect(await fileExists(healthy.path)).toBe(false);
+    expect(await deletedAtOf(healthy.id)).not.toBeNull();
+
+    const failures = logger.entries.filter(
+      (entry) => entry.fields.status === "delete-failed",
+    );
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.fields).toMatchObject({ status: "delete-failed" });
+    expect(JSON.stringify(logger.entries)).not.toContain("BROKEN-AUDIO");
+
+    // Неудалённая запись осталась неотмеченной и добирается следующим проходом.
+    expect(await retentionService().cleanup()).toEqual({ deleted: 1, failed: 0 });
+    expect(await fileExists(broken.path)).toBe(false);
+    expect(await deletedAtOf(broken.id)).not.toBeNull();
+  });
+});
+
+describe("планировщик очистки аудио", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("запускает очистку при старте и раз в час, stop снимает таймер", async () => {
+    vi.useFakeTimers();
+    const cleanup = vi.fn(async () => ({ deleted: 0, failed: 0 }));
+    const logger = createCapturingLogger();
+
+    const scheduler = startRetentionScheduler({
+      retention: { cleanup },
+      logger,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(RETENTION_INTERVAL_MS - 1);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+
+    scheduler.stop();
+    scheduler.stop();
+    await vi.advanceTimersByTimeAsync(RETENTION_INTERVAL_MS * 3);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it("ошибка прохода логируется и не останавливает таймер", async () => {
+    vi.useFakeTimers();
+    const cleanup = vi.fn(async () => {
+      throw new Error("база недоступна");
+    });
+    const logger = createCapturingLogger();
+
+    const scheduler = startRetentionScheduler({
+      retention: { cleanup },
+      logger,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(
+      logger.entries.some((entry) => entry.fields.status === "failed"),
+    ).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(RETENTION_INTERVAL_MS);
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    scheduler.stop();
+  });
+});

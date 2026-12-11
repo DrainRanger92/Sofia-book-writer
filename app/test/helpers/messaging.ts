@@ -33,11 +33,21 @@ export interface FakeMessagingPort extends MessagingPort {
   lastMessage(): SentMessage | undefined;
 }
 
+export interface FakeMessagingPortOptions {
+  /**
+   * Фейковый downloader: содержимое «голосового» без сети. По умолчанию —
+   * минимальный непустой файл (OggS); сценарии ошибок задают своё поведение.
+   */
+  download?: (fileId: string) => Promise<DownloadedFile>;
+}
+
 /**
  * Фейковый `MessagingPort`: записывает вызовы в память, не ходит в сеть и не
  * требует токена. Этого достаточно для всех сценариев роутера.
  */
-export function createFakeMessagingPort(): FakeMessagingPort {
+export function createFakeMessagingPort(
+  options: FakeMessagingPortOptions = {},
+): FakeMessagingPort {
   const sent: SentMessage[] = [];
   const edited: EditedMessage[] = [];
   const answered: AnsweredCallback[] = [];
@@ -66,7 +76,12 @@ export function createFakeMessagingPort(): FakeMessagingPort {
     },
     async downloadFile(fileId): Promise<DownloadedFile> {
       downloaded.push(fileId);
-      return { data: new Uint8Array(), mimeType: null };
+      if (options.download !== undefined) {
+        return options.download(fileId);
+      }
+      // «OggS»: непустые данные, чтобы успешное скачивание было поведением
+      // по умолчанию, а пустой ответ проверялся отдельным фейком.
+      return { data: new Uint8Array([0x4f, 0x67, 0x67, 0x53]), mimeType: "audio/ogg" };
     },
   };
 }

@@ -35,8 +35,12 @@ function interfaceMethods(name: string): MethodSignature[] {
 }
 
 describe("порты репозиториев", () => {
-  it("каждый метод книг и глав принимает ownerId первым аргументом", () => {
-    for (const name of ["BookRepository", "ChapterRepository"] as const) {
+  it("каждый метод книг, глав и аудио принимает ownerId первым аргументом", () => {
+    for (const name of [
+      "BookRepository",
+      "ChapterRepository",
+      "AudioFileRepository",
+    ] as const) {
       const methods = interfaceMethods(name);
       expect(methods.length, `${name}: методы найдены`).toBeGreaterThan(0);
       for (const { method, firstParameter } of methods) {
@@ -45,6 +49,17 @@ describe("порты репозиториев", () => {
           `${name}.${method}: первым аргументом должен быть ownerId`,
         ).toMatch(/^ownerId: string/);
       }
+    }
+  });
+
+  it("у отложенных расшифровок ownerId — первый аргумент каждого метода", () => {
+    const methods = interfaceMethods("PendingDictationRepository");
+    expect(methods.length).toBeGreaterThan(0);
+    for (const { method, firstParameter } of methods) {
+      expect(
+        firstParameter,
+        `PendingDictationRepository.${method}: первым аргументом должен быть ownerId`,
+      ).toMatch(/^ownerId: string/);
     }
   });
 

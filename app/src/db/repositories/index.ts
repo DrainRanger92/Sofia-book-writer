@@ -1,17 +1,36 @@
 import type {
+  AudioFileRepository,
   AuthorRepository,
   BookRepository,
   ChapterRepository,
+  DictationRunRepository,
+  FragmentRepository,
+  PendingDictationRepository,
+  RetentionRepository,
 } from "../../ports/repositories.js";
 import type { Queryable } from "../query.js";
+import {
+  createAudioFileRepository,
+  createRetentionRepository,
+} from "./audio-files.js";
 import { createAuthorRepository } from "./authors.js";
 import { createBookRepository } from "./books.js";
 import { createChapterRepository } from "./chapters.js";
+import {
+  createDictationRunRepository,
+  createFragmentRepository,
+} from "./dictation.js";
+import { createPendingDictationRepository } from "./pending-dictations.js";
 
 export interface Repositories {
   authors: AuthorRepository;
   books: BookRepository;
   chapters: ChapterRepository;
+  audioFiles: AudioFileRepository;
+  fragments: FragmentRepository;
+  dictationRuns: DictationRunRepository;
+  pendingDictations: PendingDictationRepository;
+  retention: RetentionRepository;
 }
 
 /** Собирает Postgres-репозитории поверх пула (`pg` или `pg-mem` в тестах). */
@@ -20,5 +39,10 @@ export function createRepositories(db: Queryable): Repositories {
     authors: createAuthorRepository(db),
     books: createBookRepository(db),
     chapters: createChapterRepository(db),
+    audioFiles: createAudioFileRepository(db),
+    fragments: createFragmentRepository(db),
+    dictationRuns: createDictationRunRepository(db),
+    pendingDictations: createPendingDictationRepository(db),
+    retention: createRetentionRepository(db),
   };
 }

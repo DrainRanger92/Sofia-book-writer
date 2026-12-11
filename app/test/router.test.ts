@@ -8,11 +8,13 @@ import {
   BOOK_SWITCH_USAGE,
   CALLBACK_OUTDATED,
   HELP_TEXT,
+  PENDING_NO_BOOKS,
   UNKNOWN_COMMAND,
-  VOICE_NOT_SUPPORTED,
+  pendingSavedText,
 } from "../src/adapters/telegram/texts.js";
 import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
 import { createRouter, type Router } from "../src/services/router.js";
+import { createTestDictation } from "./helpers/dictation.js";
 import {
   createCapturingLogger,
   createFakeMessagingPort,
@@ -54,10 +56,12 @@ function buildRouter(
   messaging: FakeMessagingPort,
   logger = createSilentLogger(),
 ): Router {
+  const dictation = createTestDictation({ app, messaging, logger });
   return createRouter({
     authors: app.authors,
     books: app.books,
     chapters: app.chapters,
+    dictation: dictation.service,
     messaging,
     logger,
   });
@@ -304,12 +308,9 @@ describe("router: переключение активной книги", () => {
 
     await router.handle(textEvent(profileOf(author), "/book_switch Другая"));
     expect(messaging.lastMessage()?.text).toBe(BOOK_NOT_FOUND);
-
-    await router.handle(textEvent(profileOf(author), "Другая"));
-    expect(messaging.lastMessage()?.text).toBe(BOOK_NOT_FOUND);
   });
 
-  it("неизвестная команда и голосовое не падают и подсказывают /help", async () => {
+  it("неизвестная команда подсказывает /help, а голосовое откладывается без главы", async () => {
     const author = await createAuthor(app, 520_006);
 
     await router.handle(textEvent(profileOf(author), "/unknown"));
@@ -319,10 +320,13 @@ describe("router: переключение активной книги", () => {
       author: profileOf(author),
       chatId: CHAT_ID,
       text: null,
-      voice: { fileId: "voice-1", durationSec: 3, mimeType: null, fileSizeBytes: null },
+      voice: { fileId: "voice-1", durationSec: 3, mimeType: "audio/ogg", fileSizeBytes: 4 },
       callback: null,
     });
-    expect(messaging.lastMessage()?.text).toBe(VOICE_NOT_SUPPORTED);
+    const reply = messaging.lastMessage()?.text ?? "";
+    expect(reply).toContain(pendingSavedText(2, 60));
+    expect(reply).toContain(PENDING_NO_BOOKS);
+    expect(messaging.documents).toEqual([]);
   });
 });
 

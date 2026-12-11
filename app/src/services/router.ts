@@ -29,6 +29,7 @@ import { booksKeyboard, chaptersKeyboard, mainMenuKeyboard } from "../adapters/t
 import {
   AMBIGUOUS_BOOK_TITLE,
   AMBIGUOUS_CHAPTER_TITLE,
+  AUDIO_UNAVAILABLE,
   BOOKS_EMPTY,
   BOOK_NEW_USAGE,
   BOOK_NOT_FOUND,
@@ -39,11 +40,21 @@ import {
   CHAPTER_NOT_FOUND,
   CHAPTER_RENAME_USAGE,
   CHAPTER_SWITCH_USAGE,
+  DICTATION_BUSY,
+  DICTATION_EMPTY,
+  FORMATTING_FAILED,
   HELP_TEXT,
   INTERNAL_ERROR,
   NO_ACTIVE_CHAPTER,
+  PENDING_CHOOSE_BOOK,
+  PENDING_EXPIRED,
+  PENDING_NO_BOOKS,
+  TEXT_EMPTY,
   UNKNOWN_COMMAND,
-  VOICE_NOT_SUPPORTED,
+  VOICE_DOWNLOAD_FAILED,
+  VOICE_MISSING_FILE,
+  VOICE_NOT_STORED,
+  VOICE_TOO_LARGE,
   bookCreatedText,
   bookSwitchedText,
   booksText,
@@ -52,18 +63,28 @@ import {
   chapterRenamedText,
   chapterSelectedText,
   chaptersText,
+  dictationSavedText,
   invalidTitleText,
+  pendingAppliedText,
+  pendingEmptyBookText,
+  pendingSavedText,
+  pendingSelectChapterText,
   startText,
   structureText,
+  transcriptionFailedText,
+  voiceTooLongText,
 } from "../adapters/telegram/texts.js";
 import type { AuthorService } from "./authors.js";
 import type { BookService } from "./books.js";
 import type { ChapterService } from "./chapters.js";
+import type { DictationResult, DictationService } from "./dictation.js";
 
 export interface RouterDeps {
   authors: AuthorService;
   books: BookService;
   chapters: ChapterService;
+  /** Сквозной сценарий диктовки: ASR/LLM → конец активной главы. */
+  dictation: DictationService;
   messaging: MessagingPort;
   logger: Logger;
 }
@@ -197,7 +218,7 @@ export function resolveChapter(
 }
 
 export function createRouter(deps: RouterDeps): Router {
-  const { authors, books, chapters, messaging, logger } = deps;
+  const { authors, books, chapters, dictation, messaging, logger } = deps;
 
   async function send(
     chatId: number,
@@ -220,12 +241,43 @@ export function createRouter(deps: RouterDeps): Router {
     await send(chatId, booksText(list), booksKeyboard(list));
   }
 
+  /**
+   * Переключает активную книгу. Если ждёт отложенная расшифровка, сразу
+   * показывает главы новой книги: автор выбирает главу, и текст применяется.
+   * Просроченный текст не применяется, но автор видит сообщение об истечении.
+   */
   async function switchTo(
     author: Author,
     chatId: number,
     bookId: string,
   ): Promise<void> {
     const book = await books.switchActiveBook(author.id, bookId);
+    const pending = await dictation.getPendingState(author.id);
+    if (pending.kind === "expired") {
+      await send(
+        chatId,
+        `${bookSwitchedText(book.title)}\n\n${PENDING_EXPIRED}`,
+        mainMenuKeyboard(),
+      );
+      return;
+    }
+    if (pending.kind === "active") {
+      const structure = await chapters.getStructure(author.id);
+      if (structure !== null && structure.chapters.length > 0) {
+        await send(
+          chatId,
+          pendingSelectChapterText(book.title),
+          chaptersKeyboard(structure),
+        );
+        return;
+      }
+      await send(
+        chatId,
+        `${bookSwitchedText(book.title)}\n\n${pendingEmptyBookText(book.title)}`,
+        mainMenuKeyboard(),
+      );
+      return;
+    }
     await send(chatId, bookSwitchedText(book.title), mainMenuKeyboard());
   }
 
@@ -257,6 +309,75 @@ export function createRouter(deps: RouterDeps): Router {
       return;
     }
     await switchTo(author, chatId, match.book.id);
+  }
+
+  /**
+   * Показывает, куда применить отложенную расшифровку: книги (если активной
+   * нет) или главы активной книги. Текст уже сохранён, поэтому выбор можно
+   * продолжить позже — pending живёт до TTL.
+   */
+  async function showPendingSelection(
+    author: Author,
+    chatId: number,
+    result: Extract<DictationResult, { kind: "pending-saved" }>,
+  ): Promise<void> {
+    const saved = pendingSavedText(result.savedWords, result.ttlMinutes);
+    const list = await books.listBooks(author.id);
+    if (list.books.length === 0) {
+      await send(chatId, `${saved}\n\n${PENDING_NO_BOOKS}`, mainMenuKeyboard());
+      return;
+    }
+
+    const structure = await chapters.getStructure(author.id);
+    if (structure === null) {
+      await send(chatId, `${saved}\n\n${PENDING_CHOOSE_BOOK}`, booksKeyboard(list));
+      return;
+    }
+    if (structure.chapters.length === 0) {
+      await send(
+        chatId,
+        `${saved}\n\n${pendingEmptyBookText(structure.book.title)}`,
+        booksKeyboard(list),
+      );
+      return;
+    }
+    await send(
+      chatId,
+      `${saved}\n\n${pendingSelectChapterText(structure.book.title)}`,
+      chaptersKeyboard(structure),
+    );
+  }
+
+  /**
+   * Применяет отложенный текст к только что выбранной главе. Просроченный
+   * текст не меняет главу, повторный выбор ничего не дублирует: сценарий сам
+   * проверяет TTL и атомарно помечает запись применённой.
+   */
+  async function applyPendingAfterSelection(
+    author: Author,
+    chatId: number,
+    chapter: Pick<ChapterSummary, "id" | "title">,
+  ): Promise<void> {
+    const applied = await dictation.applyPending(author.id, chapter.id);
+    switch (applied.kind) {
+      case "applied":
+        await showChapters(
+          author.id,
+          chatId,
+          pendingAppliedText(applied.chapterTitle, applied.addedWords),
+        );
+        return;
+      case "expired":
+        await showChapters(
+          author.id,
+          chatId,
+          `${chapterSelectedText(chapter.title)}\n\n${PENDING_EXPIRED}`,
+        );
+        return;
+      case "none":
+        await showChapters(author.id, chatId, chapterSelectedText(chapter.title));
+        return;
+    }
   }
 
   async function createBook(
@@ -315,7 +436,27 @@ export function createRouter(deps: RouterDeps): Router {
         await send(chatId, CHAPTERS_NO_ACTIVE_BOOK, mainMenuKeyboard());
         return;
       }
-      await showChapters(author.id, chatId, chapterCreatedText(result.chapter.title));
+      // Новая глава сразу становится активной: если ждёт отложенная
+      // расшифровка, она применяется к ней, а не остаётся висеть до TTL.
+      const applied = await dictation.applyPending(author.id, result.chapter.id);
+      const created = chapterCreatedText(result.chapter.title);
+      if (applied.kind === "applied") {
+        await showChapters(
+          author.id,
+          chatId,
+          `${created}\n\n${pendingAppliedText(applied.chapterTitle, applied.addedWords)}`,
+        );
+        return;
+      }
+      if (applied.kind === "expired") {
+        await showChapters(
+          author.id,
+          chatId,
+          `${created}\n\n${PENDING_EXPIRED}`,
+        );
+        return;
+      }
+      await showChapters(author.id, chatId, created);
     } catch (error) {
       if (error instanceof ValidationError) {
         await send(
@@ -397,7 +538,7 @@ export function createRouter(deps: RouterDeps): Router {
       return;
     }
     const chapter = await chapters.setActiveChapter(author.id, match.chapter.id);
-    await showChapters(author.id, chatId, chapterSelectedText(chapter.title));
+    await applyPendingAfterSelection(author, chatId, chapter);
   }
 
   async function handleCommand(
@@ -460,30 +601,119 @@ export function createRouter(deps: RouterDeps): Router {
     }
   }
 
+  /**
+   * Ответ на результат диктовки. Голос и текст отвечают одинаково: название
+   * главы и число добавленных слов, понятная ошибка ASR/LLM или отказ входного
+   * слоя. Без активной главы показываются книги/главы для применения
+   * отложенного текста. Аудио автору не отправляется.
+   */
+  async function sendDictationResult(
+    author: Author,
+    chatId: number,
+    result: DictationResult,
+  ): Promise<void> {
+    switch (result.kind) {
+      case "saved":
+        await send(
+          chatId,
+          dictationSavedText(result.chapterTitle, result.addedWords),
+          mainMenuKeyboard(),
+        );
+        return;
+      case "pending-saved":
+        await showPendingSelection(author, chatId, result);
+        return;
+      case "busy":
+        await send(chatId, DICTATION_BUSY, mainMenuKeyboard());
+        return;
+      case "asr-failed":
+        await send(chatId, transcriptionFailedText(result.ttlHours), mainMenuKeyboard());
+        return;
+      case "audio-unavailable":
+        await send(chatId, AUDIO_UNAVAILABLE, mainMenuKeyboard());
+        return;
+      case "llm-failed":
+        await send(chatId, FORMATTING_FAILED, mainMenuKeyboard());
+        return;
+      case "empty-result":
+        await send(chatId, DICTATION_EMPTY, mainMenuKeyboard());
+        return;
+      case "text-empty":
+        await send(chatId, TEXT_EMPTY, mainMenuKeyboard());
+        return;
+      case "voice-rejected": {
+        const reason = result.reason;
+        switch (reason.kind) {
+          case "voice-too-long":
+            await send(chatId, voiceTooLongText(reason.durationSec), mainMenuKeyboard());
+            return;
+          case "voice-missing-file":
+            await send(chatId, VOICE_MISSING_FILE, mainMenuKeyboard());
+            return;
+          case "voice-too-large":
+            await send(chatId, VOICE_TOO_LARGE, mainMenuKeyboard());
+            return;
+          case "voice-download-failed":
+            await send(chatId, VOICE_DOWNLOAD_FAILED, mainMenuKeyboard());
+            return;
+          case "voice-not-stored":
+            await send(chatId, VOICE_NOT_STORED, mainMenuKeyboard());
+            return;
+        }
+        return;
+      }
+    }
+  }
+
+  /**
+   * Обычный текст (не команда). Сначала проверяем, не название ли это книги —
+   * так работает переключение текстом; иначе текст нормализует LLM и дописывает
+   * в конец активной главы владельца. Без активной главы текст откладывается
+   * в `pending_dictations` до выбора книги и главы (T-019).
+   */
   async function handleText(
     author: Author,
     event: IncomingEvent,
     text: string,
   ): Promise<void> {
     const list = await books.listBooks(author.id);
-    if (list.books.length === 0) {
-      await send(event.chatId, BOOKS_EMPTY, mainMenuKeyboard());
-      return;
+    if (list.books.length > 0) {
+      const match = resolveBook(list.books, text);
+      if (match.kind === "one") {
+        await switchTo(author, event.chatId, match.book.id);
+        return;
+      }
+      if (match.kind === "many") {
+        await send(
+          event.chatId,
+          AMBIGUOUS_BOOK_TITLE,
+          booksKeyboard({ books: match.books, activeBookId: list.activeBookId }),
+        );
+        return;
+      }
     }
-    const match = resolveBook(list.books, text);
-    if (match.kind === "one") {
-      await switchTo(author, event.chatId, match.book.id);
-      return;
-    }
-    if (match.kind === "many") {
-      await send(
-        event.chatId,
-        AMBIGUOUS_BOOK_TITLE,
-        booksKeyboard({ books: match.books, activeBookId: list.activeBookId }),
-      );
-      return;
-    }
-    await send(event.chatId, BOOK_NOT_FOUND, mainMenuKeyboard());
+    await sendDictationResult(
+      author,
+      event.chatId,
+      await dictation.handleText(author, text),
+    );
+  }
+
+  /**
+   * Голосовое: ASR и форматирование выполняет сценарий диктовки, роутер только
+   * переводит результат в русский ответ. Аудио остаётся в хранилище до TTL и
+   * автору не отправляется.
+   */
+  async function handleVoice(
+    author: Author,
+    event: IncomingEvent,
+    voice: NonNullable<IncomingEvent["voice"]>,
+  ): Promise<void> {
+    await sendDictationResult(
+      author,
+      event.chatId,
+      await dictation.handleVoice(author, voice),
+    );
   }
 
   async function handleMenu(
@@ -551,7 +781,7 @@ export function createRouter(deps: RouterDeps): Router {
       return;
     }
     const chapter = await chapters.setActiveChapter(author.id, target.id);
-    await showChapters(author.id, chatId, chapterSelectedText(chapter.title));
+    await applyPendingAfterSelection(author, chatId, chapter);
     // В ответе на callback только «часики»: название главы может быть длинным,
     // а лимит текста callback — 200 символов.
     await messaging.answerCallback(callbackId);
@@ -690,7 +920,7 @@ export function createRouter(deps: RouterDeps): Router {
           return;
         }
         if (event.voice !== null) {
-          await send(event.chatId, VOICE_NOT_SUPPORTED, mainMenuKeyboard());
+          await handleVoice(author, event, event.voice);
         }
       } catch (error) {
         await reportError(event, error);
