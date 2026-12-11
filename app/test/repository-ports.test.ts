@@ -52,6 +52,17 @@ describe("порты репозиториев", () => {
     }
   });
 
+  it("у правок ownerId — первый аргумент каждого метода", () => {
+    const methods = interfaceMethods("EditRepository");
+    expect(methods.length).toBeGreaterThan(0);
+    for (const { method, firstParameter } of methods) {
+      expect(
+        firstParameter,
+        `EditRepository.${method}: первым аргументом должен быть ownerId`,
+      ).toMatch(/^ownerId: string/);
+    }
+  });
+
   it("у отложенных расшифровок ownerId — первый аргумент каждого метода", () => {
     const methods = interfaceMethods("PendingDictationRepository");
     expect(methods.length).toBeGreaterThan(0);

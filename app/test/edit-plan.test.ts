@@ -5,6 +5,7 @@ import {
   buildEditPlan,
   chapterHash,
   parseModelEditPlan,
+  parseStoredEditPlan,
   splitParagraphs,
 } from "../src/domain/edit-plan.js";
 import type { EditPlan } from "../src/ports/llm.js";
@@ -103,6 +104,22 @@ describe("EditPlan: детерминированное применение", ()
     }
   });
 
+  it("parseStoredEditPlan принимает только план с baseHash и previewText приложения", () => {
+    const base = { summary: "Убрать последний абзац", operations: [{ type: "delete_last" as const }] };
+
+    expect(parseStoredEditPlan(base)).toBeNull();
+    expect(
+      parseStoredEditPlan({ ...base, previewText: "Первый.", baseHash: "не-хеш" }),
+    ).toBeNull();
+    const stored = parseStoredEditPlan({
+      ...base,
+      previewText: "Первый абзац.\n\nВторой абзац.",
+      baseHash: chapterHash(CHAPTER),
+    });
+    expect(stored?.baseHash).toBe(chapterHash(CHAPTER));
+    expect(stored?.operations).toEqual(base.operations);
+  });
+
   it("buildEditPlan считает baseHash и previewText сам", () => {
     // Тип плана приходит из порта LLM: сервис правок (T-010) не зависит от адаптера.
     const plan: EditPlan = buildEditPlan({
@@ -114,6 +131,33 @@ describe("EditPlan: детерминированное применение", ()
     expect(plan.previewText).toBe(["Первый абзац.", "Второй абзац."].join("\n\n"));
     expect(plan.baseHash).toBe(chapterHash(CHAPTER));
     expect(plan.baseHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("shorten_paragraph раскладывает многоабзацную замену и сохраняет индексы", () => {
+    // Регресс из ревью: замена с пустой строкой не должна оставлять «слипшийся»
+    // абзац, иначе индексы следующих операций расходятся с итоговым текстом.
+    const result = applyEditOperations(CHAPTER, [
+      { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый.\n\nВторой новый." },
+      { type: "delete_last" },
+    ]);
+
+    expect(result).toBe(
+      ["Первый.", "Второй новый.", "Второй абзац."].join("\n\n"),
+    );
+  });
+
+  it.each([
+    [{ type: "shorten_paragraph", paragraphIndex: -1, text: "x" }, "paragraph-out-of-range"],
+    [{ type: "move_block", from: -1, to: 0 }, "block-out-of-range"],
+    [{ type: "move_block", from: 0, to: -1 }, "block-out-of-range"],
+  ] as const)("отрицательный индекс в операции %o не применяется", (operation, reason) => {
+    try {
+      applyEditOperations(CHAPTER, [operation]);
+      throw new Error("ожидалась ошибка применения плана");
+    } catch (error) {
+      expect(error).toBeInstanceOf(EditPlanApplicationError);
+      expect((error as EditPlanApplicationError).reason).toBe(reason);
+    }
   });
 
   it("splitParagraphs отбрасывает пустые блоки", () => {

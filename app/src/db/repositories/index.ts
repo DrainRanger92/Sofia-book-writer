@@ -4,6 +4,7 @@ import type {
   BookRepository,
   ChapterRepository,
   DictationRunRepository,
+  EditRepository,
   FragmentRepository,
   PendingDictationRepository,
   RetentionRepository,
@@ -16,6 +17,7 @@ import {
 import { createAuthorRepository } from "./authors.js";
 import { createBookRepository } from "./books.js";
 import { createChapterRepository } from "./chapters.js";
+import { createEditRepository } from "./edits.js";
 import {
   createDictationRunRepository,
   createFragmentRepository,
@@ -30,6 +32,7 @@ export interface Repositories {
   fragments: FragmentRepository;
   dictationRuns: DictationRunRepository;
   pendingDictations: PendingDictationRepository;
+  edits: EditRepository;
   retention: RetentionRepository;
 }
 
@@ -43,6 +46,7 @@ export function createRepositories(db: Queryable): Repositories {
     fragments: createFragmentRepository(db),
     dictationRuns: createDictationRunRepository(db),
     pendingDictations: createPendingDictationRepository(db),
+    edits: createEditRepository(db),
     retention: createRetentionRepository(db),
   };
 }

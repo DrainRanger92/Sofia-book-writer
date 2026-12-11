@@ -2,7 +2,9 @@
  * Тексты интерфейса бота. Все сообщения — на русском и собраны в одном модуле,
  * чтобы UI не расползался по сценариям. Модуль не импортирует grammY.
  */
-import type { BookList, BookStructure } from "../../domain/types.js";
+import { splitParagraphs } from "../../domain/edit-plan.js";
+import type { PlanningFailureReason } from "../../domain/errors.js";
+import type { BookList, BookStructure, EditPlan, EditStatus } from "../../domain/types.js";
 
 export const BOOK_NOT_FOUND = "Книга не найдена.";
 
@@ -111,15 +113,19 @@ export const HELP_TEXT = [
   "/chapter_rename Новое название — переименовать активную главу",
   "/chapter_up и /chapter_down — переставить активную главу выше или ниже",
   "/structure — книга, главы по порядку и общий объём",
+  "/edit Инструкция — правка активной главы: план покажу до применения",
+  "/edit без текста — следующее голосовое станет инструкцией правки",
   "",
   "Кнопки под сообщением:",
   "«📚 Мои книги» — список ваших книг и переключение активной",
   "«📖 Главы» — главы активной книги, выбор и перестановка",
   "«➕ Новая книга» и «➕ Новая глава» — подсказки, как создать",
   "«📊 Структура» — структура активной книги с объёмом",
+  "«✏️ Правка голосом» — следующее голосовое станет инструкцией правки",
   "«❓ Помощь» — эта справка",
   "",
   "Название книги можно отправить и текстом — я сделаю её активной.",
+  "Правку активной главы показываю планом: текст меняется только после «Подтвердить».",
   "Голосовое до 10 минут и текст добавляю в конец активной главы; аудио храню сутки.",
   "Пока обрабатываю диктовку, следующее сообщение попросит дождаться окончания.",
 ].join("\n");
@@ -330,3 +336,173 @@ export const DICTATION_BUSY =
 export const DICTATION_EMPTY =
   "Из сообщения не получилось текста. Глава не изменилась — попробуйте ещё раз.";
 
+
+/** Лимит текста одного сообщения Telegram, символы. */
+export const TELEGRAM_MESSAGE_MAX_CHARS = 4096;
+
+/** Длина фрагмента в предпросмотре: видно суть, но сообщение остаётся коротким. */
+const PREVIEW_FRAGMENT_MAX = 240;
+
+/** Обрезка длинного фрагмента для предпросмотра; многоточие показывает пропуск. */
+export function truncateForMessage(text: string, limit = PREVIEW_FRAGMENT_MAX): string {
+  const characters = [...text.trim()];
+  if (characters.length <= limit) {
+    return characters.join("");
+  }
+  return `${characters.slice(0, Math.max(1, limit - 1)).join("")}…`;
+}
+
+/**
+ * `EDIT_VOICE_PROMPT` — ответ на `/edit` без аргумента и кнопку «Правка
+ * голосом»: следующее голосовое будет инструкцией, а не диктовкой.
+ */
+export const EDIT_VOICE_PROMPT = [
+  "Режим правки включён: отправьте голосовое с инструкцией.",
+  "Например: «сократи второй абзац», «переставь абзацы», «удали последнее».",
+  "Режим ждёт 5 минут и сбрасывается после обработки; обычная диктовка вернётся сразу.",
+].join(" ");
+
+export const EDIT_INSTRUCTION_EMPTY =
+  "Инструкция пустая. Отправьте /edit и голосовое или /edit текст инструкции.";
+
+/** Модель не смогла построить применимый план: глава не меняется. */
+export const EDIT_PLAN_INAPPLICABLE = [
+  "Не удалось построить применимый план правки.",
+  "Глава не изменилась — переформулируйте инструкцию и попробуйте ещё раз.",
+].join(" ");
+
+/** Сервис планирования недоступен (таймаут, провайдер, нет ключа). */
+export const EDIT_PLAN_UNAVAILABLE = [
+  "Сервис планирования правки недоступен.",
+  "Глава не изменилась — попробуйте ещё раз позже.",
+].join(" ");
+
+/** Ответ по причине `PlanningError`: автору важен не провайдер, а что делать. */
+export function editPlanningFailedText(reason: PlanningFailureReason): string {
+  switch (reason) {
+    case "empty-response":
+    case "invalid-json":
+    case "invalid-schema":
+    case "inapplicable-plan":
+      return EDIT_PLAN_INAPPLICABLE;
+    case "timeout":
+    case "provider-unavailable":
+    case "no-api-key":
+      return EDIT_PLAN_UNAVAILABLE;
+  }
+}
+
+/** Чужой и несуществующий `editId` дают один и тот же ответ без деталей. */
+export const EDIT_NOT_FOUND = "Правка не найдена.";
+
+/** Глава изменилась после построения плана: устаревший план не применяется. */
+export const EDIT_STALE = [
+  "Глава изменилась после построения плана, поэтому правка не применена.",
+  "Повторите правку — я построю новый план по текущему тексту.",
+].join(" ");
+
+/** План из хранилища не применим к текущему тексту: текст не меняется. */
+export const EDIT_INVALID_PLAN = [
+  "План правки не применим к текущей главе, поэтому текст не изменён.",
+  "Повторите правку — я построю новый план.",
+].join(" ");
+
+/** Правка относится к неактивной главе: переносить её на другую нельзя. */
+export const EDIT_NOT_ACTIVE_CHAPTER =
+  "Эта правка относится к другой главе. Выберите нужную главу и повторите правку.";
+
+/** Отказ автора: план не применяется, текст остаётся прежним. */
+export const EDIT_REJECTED = "Правка отменена. Текст главы не изменился.";
+
+/** Подтверждение уже применённой/отменённой правки не меняет текст. */
+export function editAlreadyDecidedText(status: EditStatus): string {
+  switch (status) {
+    case "applied":
+      return "Правка уже применена.";
+    case "rejected":
+    case "undone":
+      return "Правка уже отменена.";
+    case "proposed":
+      return "Правка ещё ждёт решения.";
+  }
+}
+
+/**
+ * Строки предпросмотра по операциям плана: автор видит затронутый абзац или
+ * порядок, а не всю главу. Длинные фрагменты обрезаются.
+ */
+export function editPreviewLines(plan: EditPlan, beforeText: string): string[] {
+  const paragraphs = splitParagraphs(beforeText);
+  return plan.operations.map((operation) => {
+    switch (operation.type) {
+      case "shorten_paragraph": {
+        const current = paragraphs[operation.paragraphIndex];
+        const before =
+          current === undefined
+            ? ""
+            : `«${truncateForMessage(current, 120)}» → `;
+        return `Абзац ${operation.paragraphIndex + 1}: ${before}«${truncateForMessage(operation.text)}»`;
+      }
+      case "move_block":
+        return `Порядок: абзац ${operation.from + 1} → место ${operation.to + 1}`;
+      case "delete_last": {
+        const last = paragraphs.at(-1);
+        return last === undefined
+          ? "Последний абзац будет удалён."
+          : `Последний абзац будет удалён: «${truncateForMessage(last, 120)}»`;
+      }
+      case "replace_text":
+        return operation.replace.trim() === ""
+          ? `Удаление: «${truncateForMessage(operation.find, 120)}»`
+          : `Замена: «${truncateForMessage(operation.find, 120)}» → «${truncateForMessage(operation.replace)}»`;
+    }
+  });
+}
+
+/**
+ * Собирает сообщение с планом: `summary`, предпросмотр затронутого фрагмента и
+ * кнопки решения. Сообщение всегда укладывается в лимит Telegram: сначала
+ * сокращается список операций, а не заголовок и подсказка.
+ */
+export function editProposedText(input: {
+  chapterTitle: string;
+  summary: string;
+  previewLines: readonly string[];
+}): string {
+  const header = [
+    `✏️ План правки главы «${input.chapterTitle}»:`,
+    "",
+    input.summary,
+    "",
+    "Что изменится:",
+  ].join("\n");
+  const footer = "До подтверждения текст главы не меняется.";
+  const previewBudget =
+    TELEGRAM_MESSAGE_MAX_CHARS - header.length - footer.length - 8;
+
+  const preview: string[] = [];
+  let used = 0;
+  for (const line of input.previewLines) {
+    const rendered = `• ${line}`;
+    if (used + rendered.length + 1 > previewBudget) {
+      preview.push("• …");
+      break;
+    }
+    preview.push(rendered);
+    used += rendered.length + 1;
+  }
+
+  const message = [header, ...preview, "", footer].join("\n");
+  return message.length <= TELEGRAM_MESSAGE_MAX_CHARS
+    ? message
+    : `${message.slice(0, TELEGRAM_MESSAGE_MAX_CHARS - 1)}…`;
+}
+
+/** Подтверждённая правка применена: видно главу и новый объём. */
+export function editAppliedText(
+  chapterTitle: string,
+  beforeWords: number,
+  afterWords: number,
+): string {
+  return `Правка применена к главе «${chapterTitle}»: ${wordsLabel(beforeWords)} → ${wordsLabel(afterWords)}.`;
+}

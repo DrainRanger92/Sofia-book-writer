@@ -31,6 +31,11 @@ export interface ChapterService {
    */
   appendToChapter(ownerId: string, chapterId: string, addition: string): Promise<Chapter>;
   /**
+   * Заменяет текст главы целиком — так применяется подтверждённая правка.
+   * `NotFoundError` — глава чужая или исчезла: текст не меняется.
+   */
+  setChapterText(ownerId: string, chapterId: string, text: string): Promise<Chapter>;
+  /**
    * Переставляет главу на позицию выше/ниже и нормализует позиции. На границе
    * списка это no-op: возвращается текущий порядок без исключения.
    */
@@ -132,6 +137,14 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
 
     async appendToChapter(ownerId, chapterId, addition) {
       const updated = await chapters.appendText(ownerId, chapterId, addition);
+      if (updated === null) {
+        throw new NotFoundError("chapter", chapterId);
+      }
+      return updated;
+    },
+
+    async setChapterText(ownerId, chapterId, text) {
+      const updated = await chapters.replaceText(ownerId, chapterId, text);
       if (updated === null) {
         throw new NotFoundError("chapter", chapterId);
       }

@@ -4,12 +4,15 @@ import {
   MENU_BOOKS,
   MENU_CHAPTER_NEW,
   MENU_CHAPTERS,
+  MENU_EDIT,
   MENU_HELP,
   MENU_NEW,
   MENU_STRUCTURE,
   bookSwitchCallback,
   chapterMoveCallback,
   chapterSelectCallback,
+  editCancelCallback,
+  editConfirmCallback,
 } from "./callback-data.js";
 
 /** Длинные названия обрезаются, чтобы кнопка оставалась читаемой. */
@@ -33,6 +36,21 @@ export function mainMenuKeyboard(): InlineKeyboard {
     [button("📚 Мои книги", MENU_BOOKS), button("📖 Главы", MENU_CHAPTERS)],
     [button("➕ Новая книга", MENU_NEW), button("➕ Новая глава", MENU_CHAPTER_NEW)],
     [button("📊 Структура", MENU_STRUCTURE), button("❓ Помощь", MENU_HELP)],
+    [button("✏️ Правка голосом", MENU_EDIT)],
+  ];
+}
+
+/**
+ * Кнопки решения по предложенному плану правки. В callback-данных только
+ * `editId`: владелец берётся из update, а план применяется после проверки
+ * статуса, активной главы и `baseHash`.
+ */
+export function editDecisionKeyboard(editId: string): InlineKeyboard {
+  return [
+    [
+      button("✅ Подтвердить", editConfirmCallback(editId)),
+      button("❌ Отмена", editCancelCallback(editId)),
+    ],
   ];
 }
 

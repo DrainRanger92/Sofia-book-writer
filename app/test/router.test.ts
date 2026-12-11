@@ -21,6 +21,7 @@ import {
   createSilentLogger,
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
+import { createFakeEditService } from "./helpers/edits.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 900_001;
@@ -62,6 +63,7 @@ function buildRouter(
     books: app.books,
     chapters: app.chapters,
     dictation: dictation.service,
+    edits: createFakeEditService(),
     messaging,
     logger,
   });

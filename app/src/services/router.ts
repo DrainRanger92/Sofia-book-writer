@@ -25,7 +25,12 @@ import {
   parseCallbackData,
   type CallbackAction,
 } from "../adapters/telegram/callback-data.js";
-import { booksKeyboard, chaptersKeyboard, mainMenuKeyboard } from "../adapters/telegram/keyboards.js";
+import {
+  booksKeyboard,
+  chaptersKeyboard,
+  editDecisionKeyboard,
+  mainMenuKeyboard,
+} from "../adapters/telegram/keyboards.js";
 import {
   AMBIGUOUS_BOOK_TITLE,
   AMBIGUOUS_CHAPTER_TITLE,
@@ -42,6 +47,13 @@ import {
   CHAPTER_SWITCH_USAGE,
   DICTATION_BUSY,
   DICTATION_EMPTY,
+  EDIT_INSTRUCTION_EMPTY,
+  EDIT_INVALID_PLAN,
+  EDIT_NOT_ACTIVE_CHAPTER,
+  EDIT_NOT_FOUND,
+  EDIT_REJECTED,
+  EDIT_STALE,
+  EDIT_VOICE_PROMPT,
   FORMATTING_FAILED,
   HELP_TEXT,
   INTERNAL_ERROR,
@@ -64,6 +76,11 @@ import {
   chapterSelectedText,
   chaptersText,
   dictationSavedText,
+  editAlreadyDecidedText,
+  editAppliedText,
+  editPlanningFailedText,
+  editPreviewLines,
+  editProposedText,
   invalidTitleText,
   pendingAppliedText,
   pendingEmptyBookText,
@@ -77,7 +94,12 @@ import {
 import type { AuthorService } from "./authors.js";
 import type { BookService } from "./books.js";
 import type { ChapterService } from "./chapters.js";
-import type { DictationResult, DictationService } from "./dictation.js";
+import type {
+  DictationResult,
+  DictationService,
+  VoiceIntakeRejection,
+} from "./dictation.js";
+import type { EditProposeResult, EditService } from "./edits.js";
 
 export interface RouterDeps {
   authors: AuthorService;
@@ -85,6 +107,8 @@ export interface RouterDeps {
   chapters: ChapterService;
   /** Сквозной сценарий диктовки: ASR/LLM → конец активной главы. */
   dictation: DictationService;
+  /** Правки голосом и текстом: план → подтверждение/отказ. */
+  edits: EditService;
   messaging: MessagingPort;
   logger: Logger;
 }
@@ -218,7 +242,7 @@ export function resolveChapter(
 }
 
 export function createRouter(deps: RouterDeps): Router {
-  const { authors, books, chapters, dictation, messaging, logger } = deps;
+  const { authors, books, chapters, dictation, edits, messaging, logger } = deps;
 
   async function send(
     chatId: number,
@@ -541,6 +565,24 @@ export function createRouter(deps: RouterDeps): Router {
     await applyPendingAfterSelection(author, chatId, chapter);
   }
 
+  /**
+   * `/edit` без текста включает режим инструкции для следующего голосового,
+   * `/edit <текст>` сразу строит план. Явный текст снимает ожидание голосовой
+   * инструкции — режим не «срабатывает» повторно на следующую диктовку.
+   */
+  async function startEdit(
+    author: Author,
+    chatId: number,
+    rawInstruction: string,
+  ): Promise<void> {
+    if (rawInstruction.trim() === "") {
+      edits.awaitVoiceInstruction(author.id);
+      await send(chatId, EDIT_VOICE_PROMPT, mainMenuKeyboard());
+      return;
+    }
+    await sendEditProposal(chatId, await edits.handleTextInstruction(author, rawInstruction));
+  }
+
   async function handleCommand(
     author: Author,
     event: IncomingEvent,
@@ -595,8 +637,80 @@ export function createRouter(deps: RouterDeps): Router {
       case "chapter_down":
         await moveActiveChapter(author, event.chatId, "down");
         return;
+      case "edit":
+        await startEdit(author, event.chatId, command.args);
+        return;
       default:
         await send(event.chatId, UNKNOWN_COMMAND, mainMenuKeyboard());
+        return;
+    }
+  }
+
+  /**
+   * Отказ входного слоя для голосового: одинаковые сообщения для диктовки и
+   * правки, чтобы автор не различал внутренние причины.
+   */
+  async function sendVoiceRejection(
+    chatId: number,
+    reason: VoiceIntakeRejection,
+  ): Promise<void> {
+    switch (reason.kind) {
+      case "voice-too-long":
+        await send(chatId, voiceTooLongText(reason.durationSec), mainMenuKeyboard());
+        return;
+      case "voice-missing-file":
+        await send(chatId, VOICE_MISSING_FILE, mainMenuKeyboard());
+        return;
+      case "voice-too-large":
+        await send(chatId, VOICE_TOO_LARGE, mainMenuKeyboard());
+        return;
+      case "voice-download-failed":
+        await send(chatId, VOICE_DOWNLOAD_FAILED, mainMenuKeyboard());
+        return;
+      case "voice-not-stored":
+        await send(chatId, VOICE_NOT_STORED, mainMenuKeyboard());
+        return;
+    }
+  }
+
+  /**
+   * Показывает план правки до применения: `summary`, предпросмотр затронутого
+   * фрагмента и кнопки «Подтвердить»/«Отмена». `chapters.text` не меняется —
+   * правка применится только после явного подтверждения.
+   */
+  async function sendEditProposal(
+    chatId: number,
+    result: EditProposeResult,
+  ): Promise<void> {
+    switch (result.kind) {
+      case "proposed":
+        await send(
+          chatId,
+          editProposedText({
+            chapterTitle: result.chapterTitle,
+            summary: result.summary,
+            previewLines: editPreviewLines(result.plan, result.beforeText),
+          }),
+          editDecisionKeyboard(result.editId),
+        );
+        return;
+      case "no-active-chapter":
+        await send(chatId, NO_ACTIVE_CHAPTER, mainMenuKeyboard());
+        return;
+      case "instruction-empty":
+        await send(chatId, EDIT_INSTRUCTION_EMPTY, mainMenuKeyboard());
+        return;
+      case "planning-failed":
+        await send(chatId, editPlanningFailedText(result.reason), mainMenuKeyboard());
+        return;
+      case "asr-failed":
+        await send(chatId, transcriptionFailedText(result.ttlHours), mainMenuKeyboard());
+        return;
+      case "audio-unavailable":
+        await send(chatId, AUDIO_UNAVAILABLE, mainMenuKeyboard());
+        return;
+      case "voice-rejected":
+        await sendVoiceRejection(chatId, result.reason);
         return;
     }
   }
@@ -641,27 +755,9 @@ export function createRouter(deps: RouterDeps): Router {
       case "text-empty":
         await send(chatId, TEXT_EMPTY, mainMenuKeyboard());
         return;
-      case "voice-rejected": {
-        const reason = result.reason;
-        switch (reason.kind) {
-          case "voice-too-long":
-            await send(chatId, voiceTooLongText(reason.durationSec), mainMenuKeyboard());
-            return;
-          case "voice-missing-file":
-            await send(chatId, VOICE_MISSING_FILE, mainMenuKeyboard());
-            return;
-          case "voice-too-large":
-            await send(chatId, VOICE_TOO_LARGE, mainMenuKeyboard());
-            return;
-          case "voice-download-failed":
-            await send(chatId, VOICE_DOWNLOAD_FAILED, mainMenuKeyboard());
-            return;
-          case "voice-not-stored":
-            await send(chatId, VOICE_NOT_STORED, mainMenuKeyboard());
-            return;
-        }
+      case "voice-rejected":
+        await sendVoiceRejection(chatId, result.reason);
         return;
-      }
     }
   }
 
@@ -709,6 +805,15 @@ export function createRouter(deps: RouterDeps): Router {
     event: IncomingEvent,
     voice: NonNullable<IncomingEvent["voice"]>,
   ): Promise<void> {
+    // После `/edit` следующее голосовое — инструкция, а не диктовка. Режим
+    // забирается до обработки: ошибка ASR не оставит его включённым.
+    if (edits.consumeVoiceInstruction(author.id)) {
+      await sendEditProposal(
+        event.chatId,
+        await edits.handleVoiceInstruction(author, voice),
+      );
+      return;
+    }
     await sendDictationResult(
       author,
       event.chatId,
@@ -739,6 +844,9 @@ export function createRouter(deps: RouterDeps): Router {
         return;
       case "chapter-new":
         await send(event.chatId, CHAPTER_NEW_USAGE, mainMenuKeyboard());
+        return;
+      case "edit":
+        await startEdit(author, event.chatId, "");
         return;
     }
   }
@@ -804,6 +912,64 @@ export function createRouter(deps: RouterDeps): Router {
     await messaging.answerCallback(callbackId);
   }
 
+  /**
+   * Подтверждение правки кнопкой. План применяется только к активной главе и
+   * только если её текст совпадает с `baseHash`; иначе автор видит, почему
+   * правка не применена, и может повторить её.
+   */
+  async function confirmEditByCallback(
+    author: Author,
+    chatId: number,
+    callbackId: string,
+    editId: string,
+  ): Promise<void> {
+    const result = await edits.confirm(author.id, editId);
+    let text = INTERNAL_ERROR;
+    switch (result.kind) {
+      case "applied":
+        text = editAppliedText(result.chapterTitle, result.beforeWords, result.afterWords);
+        break;
+      case "stale":
+        text = EDIT_STALE;
+        break;
+      case "invalid-plan":
+        text = EDIT_INVALID_PLAN;
+        break;
+      case "no-active-chapter":
+        text = NO_ACTIVE_CHAPTER;
+        break;
+      case "not-active-chapter":
+        text = EDIT_NOT_ACTIVE_CHAPTER;
+        break;
+      case "not-found":
+        text = EDIT_NOT_FOUND;
+        break;
+      case "already-decided":
+        text = editAlreadyDecidedText(result.status);
+        break;
+    }
+    await messaging.answerCallback(callbackId);
+    await send(chatId, text);
+  }
+
+  /** Отказ кнопкой: статус `rejected`, текст главы остаётся прежним. */
+  async function cancelEditByCallback(
+    author: Author,
+    chatId: number,
+    callbackId: string,
+    editId: string,
+  ): Promise<void> {
+    const result = await edits.reject(author.id, editId);
+    const text =
+      result.kind === "rejected"
+        ? EDIT_REJECTED
+        : result.kind === "not-found"
+          ? EDIT_NOT_FOUND
+          : editAlreadyDecidedText(result.status);
+    await messaging.answerCallback(callbackId);
+    await send(chatId, text);
+  }
+
   async function handleCallback(
     author: Author,
     event: IncomingEvent,
@@ -844,6 +1010,12 @@ export function createRouter(deps: RouterDeps): Router {
             action.chapterId,
             action.direction,
           );
+          return;
+        case "edit-confirm":
+          await confirmEditByCallback(author, event.chatId, callback.id, action.editId);
+          return;
+        case "edit-cancel":
+          await cancelEditByCallback(author, event.chatId, callback.id, action.editId);
           return;
       }
     } catch (error) {

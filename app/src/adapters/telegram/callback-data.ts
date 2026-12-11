@@ -12,6 +12,8 @@ export const MENU_NEW = "menu:new";
 export const MENU_CHAPTERS = "menu:chapters";
 export const MENU_STRUCTURE = "menu:structure";
 export const MENU_CHAPTER_NEW = "menu:chapter_new";
+/** Кнопка «Правка голосом»: следующее голосовое станет инструкцией. */
+export const MENU_EDIT = "menu:edit";
 
 /** Ограничение Bot API на `callback_data`, байты. */
 export const CALLBACK_DATA_MAX_BYTES = 64;
@@ -21,6 +23,9 @@ const BOOK_SWITCH_PREFIX = "book:switch:";
 const CHAPTER_SELECT_PREFIX = "ch:sel:";
 const CHAPTER_UP_PREFIX = "ch:up:";
 const CHAPTER_DOWN_PREFIX = "ch:dn:";
+/** Решение по правке: подтвердить или отменить предложенный план. */
+const EDIT_CONFIRM_PREFIX = "edit:confirm:";
+const EDIT_CANCEL_PREFIX = "edit:cancel:";
 
 /** UUID в каноническом виде; версия не важна — неизвестный id обработает сервис. */
 const UUID_PATTERN =
@@ -29,11 +34,20 @@ const UUID_PATTERN =
 export type CallbackAction =
   | {
       kind: "menu";
-      target: "books" | "help" | "new" | "chapters" | "structure" | "chapter-new";
+      target:
+        | "books"
+        | "help"
+        | "new"
+        | "chapters"
+        | "structure"
+        | "chapter-new"
+        | "edit";
     }
   | { kind: "book-switch"; bookId: string }
   | { kind: "chapter-select"; chapterId: string }
-  | { kind: "chapter-move"; chapterId: string; direction: "up" | "down" };
+  | { kind: "chapter-move"; chapterId: string; direction: "up" | "down" }
+  | { kind: "edit-confirm"; editId: string }
+  | { kind: "edit-cancel"; editId: string };
 
 /** Собирает callback-данные переключения книги. */
 export function bookSwitchCallback(bookId: string): string {
@@ -43,6 +57,16 @@ export function bookSwitchCallback(bookId: string): string {
 /** Собирает callback-данные выбора активной главы. */
 export function chapterSelectCallback(chapterId: string): string {
   return `${CHAPTER_SELECT_PREFIX}${chapterId.toLowerCase()}`;
+}
+
+/** Собирает callback-данные подтверждения правки. */
+export function editConfirmCallback(editId: string): string {
+  return `${EDIT_CONFIRM_PREFIX}${editId.toLowerCase()}`;
+}
+
+/** Собирает callback-данные отмены правки. */
+export function editCancelCallback(editId: string): string {
+  return `${EDIT_CANCEL_PREFIX}${editId.toLowerCase()}`;
 }
 
 /** Собирает callback-данные перестановки главы выше/ниже. */
@@ -75,6 +99,9 @@ export function parseCallbackData(data: string): CallbackAction | null {
   if (value === MENU_CHAPTER_NEW) {
     return { kind: "menu", target: "chapter-new" };
   }
+  if (value === MENU_EDIT) {
+    return { kind: "menu", target: "edit" };
+  }
 
   if (value.startsWith(BOOK_SWITCH_PREFIX)) {
     const bookId = value.slice(BOOK_SWITCH_PREFIX.length);
@@ -82,6 +109,20 @@ export function parseCallbackData(data: string): CallbackAction | null {
       return null;
     }
     return { kind: "book-switch", bookId: bookId.toLowerCase() };
+  }
+
+  for (const [prefix, kind] of [
+    [EDIT_CONFIRM_PREFIX, "edit-confirm"],
+    [EDIT_CANCEL_PREFIX, "edit-cancel"],
+  ] as const) {
+    if (!value.startsWith(prefix)) {
+      continue;
+    }
+    const editId = value.slice(prefix.length);
+    if (!UUID_PATTERN.test(editId)) {
+      return null;
+    }
+    return { kind, editId: editId.toLowerCase() };
   }
 
   for (const [prefix, direction] of [

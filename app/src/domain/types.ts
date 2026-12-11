@@ -155,3 +155,32 @@ export interface AddChapterInput {
   /** Книга; `null`/отсутствие — активная книга автора. */
   bookId?: string | null;
 }
+
+/**
+ * Статус правки в `edits` (specs/002-mvp/plan.md §4). `proposed` — план показан
+ * автору и ждёт решения, `applied` — применён, `rejected` — автор отказался,
+ * `undone` — отменён после применения (T-011).
+ */
+export type EditStatus = "proposed" | "applied" | "rejected" | "undone";
+
+/**
+ * Правка главы: снимок текста до применения, план и привязка к версии рукописи.
+ * `baseHash` — SHA-256 `beforeText`, по нему подтверждение понимает, что глава
+ * изменилась после построения плана, и не применяет устаревший план.
+ */
+export interface Edit {
+  id: string;
+  chapterId: string;
+  authorId: string;
+  /** Инструкция автора (голосом или текстом); в логи не попадает. */
+  instruction: string;
+  plan: EditPlan;
+  status: EditStatus;
+  beforeText: string;
+  /** Текст после применения; `null`, пока правка не применена. */
+  afterText: string | null;
+  baseHash: string;
+  createdAt: Date;
+  appliedAt: Date | null;
+  undoneAt: Date | null;
+}

@@ -23,6 +23,7 @@ import {
   createFakeMessagingPort,
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
+import { createFakeEditService } from "./helpers/edits.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 930_001;
@@ -115,6 +116,7 @@ describe("сценарий диктовки (T-009)", () => {
       books: app.books,
       chapters: app.chapters,
       dictation: dictation.service,
+      edits: createFakeEditService(),
       messaging,
       logger,
     });
@@ -327,6 +329,7 @@ describe("сценарий диктовки (T-009)", () => {
       books: app.books,
       chapters: app.chapters,
       dictation: dictation.service,
+      edits: createFakeEditService(),
       messaging,
       logger,
     });

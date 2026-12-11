@@ -10,7 +10,7 @@ import type { EditPlan } from "../../src/domain/types.js";
 import type { Logger } from "../../src/logging.js";
 import type { AsrPort, TranscribeInput, Transcript } from "../../src/ports/asr.js";
 import type { AudioStoragePort } from "../../src/ports/audio.js";
-import type { LlmPort } from "../../src/ports/llm.js";
+import type { LlmPort, PlanEditInput } from "../../src/ports/llm.js";
 import type { AudioFileRepository } from "../../src/ports/repositories.js";
 import type { MessagingPort } from "../../src/ports/messaging.js";
 import { createAudioService, type AudioService } from "../../src/services/audio.js";
@@ -44,21 +44,32 @@ export function createFakeAsr(
 export interface FakeLlm extends LlmPort {
   /** Входы форматирования: проверяем, что LLM получил расшифровку или текст. */
   formatted: string[];
+  /** Входы планирования правки: инструкция и текст главы. */
+  plans: PlanEditInput[];
 }
 
-/** Фейковый LLM: форматирование отдаёт заданную строку, планы правок — ошибка. */
+/**
+ * Фейковый LLM: форматирование отдаёт заданную строку; план правки по
+ * умолчанию — ошибка, чтобы тест явно задавал нужный сценарий (T-010).
+ */
 export function createFakeLlm(
   handler: (rawText: string) => Promise<string> = async (rawText) => rawText.trim(),
+  planHandler: (input: PlanEditInput) => Promise<EditPlan> = async () => {
+    throw new PlanningError("invalid-schema");
+  },
 ): FakeLlm {
   const formatted: string[] = [];
+  const plans: PlanEditInput[] = [];
   return {
     formatted,
+    plans,
     async formatTranscript(rawText) {
       formatted.push(rawText);
       return handler(rawText);
     },
-    async planEdit(): Promise<EditPlan> {
-      throw new PlanningError("invalid-schema");
+    async planEdit(input): Promise<EditPlan> {
+      plans.push(input);
+      return planHandler(input);
     },
   };
 }

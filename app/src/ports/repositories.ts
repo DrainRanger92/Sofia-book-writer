@@ -20,7 +20,7 @@ import type {
   NewPendingDictation,
   PendingDictation,
 } from "../domain/dictation.js";
-import type { Author, AuthorProfile, Book, Chapter } from "../domain/types.js";
+import type { Author, AuthorProfile, Book, Chapter, Edit, EditPlan } from "../domain/types.js";
 
 export interface AuthorRepository {
   /** Идемпотентный upsert по `telegram_id`: создаёт автора или обновляет профиль. */
@@ -106,6 +106,11 @@ export interface ChapterRepository {
    */
   appendText(ownerId: string, chapterId: string, addition: string): Promise<Chapter | null>;
   /**
+   * Заменяет текст главы целиком (применение подтверждённой правки). `null` —
+   * глава не найдена или чужая: данные не меняются.
+   */
+  replaceText(ownerId: string, chapterId: string, text: string): Promise<Chapter | null>;
+  /**
    * Переписывает позиции глав в заданном порядке (0…n-1). `null` — набор id не
    * совпадает с главами книги (устаревший список в UI) или книга чужая.
    */
@@ -135,6 +140,44 @@ export interface FragmentRepository {
    * журнал не пополняется, данные автора не меняются.
    */
   create(ownerId: string, input: NewFragment): Promise<Fragment | null>;
+}
+
+export interface NewEdit {
+  chapterId: string;
+  /** Инструкция автора; хранится для истории правок. */
+  instruction: string;
+  /** План с предпросмотром и хешем версии главы. */
+  plan: EditPlan;
+  /** Текст главы до правки: снимок для отказа, отмены (T-011) и аудита. */
+  beforeText: string;
+  /** SHA-256 `beforeText`: подтверждение проверяет, что глава не изменилась. */
+  baseHash: string;
+}
+
+/**
+ * Правки глав. Владелец — `ownerId` первым аргументом: правка находится только
+ * через `chapters.book_id` своей книги, поэтому чужой `editId` неотличим от
+ * несуществующего. Статус меняют только методы `markApplied`/`markRejected`, и
+ * только из `proposed`: повторное нажатие не перезаписывает решение.
+ */
+export interface EditRepository {
+  /** Создаёт правку в статусе `proposed`; `null` — глава чужая или исчезла. */
+  create(ownerId: string, input: NewEdit): Promise<Edit | null>;
+  /** Правка владельца; `null` — не найдена или чужая, без деталей. */
+  findById(ownerId: string, editId: string): Promise<Edit | null>;
+  /**
+   * Переводит `proposed` → `applied`, сохраняя итоговый текст и время. `null` —
+   * правка не найдена, чужая или уже решена: повторное подтверждение не меняет
+   * данные.
+   */
+  markApplied(
+    ownerId: string,
+    editId: string,
+    afterText: string,
+    appliedAt: Date,
+  ): Promise<Edit | null>;
+  /** Переводит `proposed` → `rejected`; `null` — уже решена или чужая. */
+  markRejected(ownerId: string, editId: string): Promise<Edit | null>;
 }
 
 export interface DictationRunRepository {

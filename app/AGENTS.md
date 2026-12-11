@@ -2,9 +2,9 @@
 
 Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). Сейчас в приложении есть
 каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
-командами книг и глав (T-001…T-005). Диктовка, аудио и отложенная расшифровка
-уже в коде (T-006…T-009, T-018, T-019); правки и экспорт — следующие задачи
-(T-010…T-017).
+командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка и
+правки с подтверждением уже в коде (T-006…T-010, T-018, T-019); отмена правки и
+экспорт — следующие задачи (T-011…T-017).
 
 ## Стек
 
@@ -37,9 +37,9 @@ src/
   db/migrations/*.sql # схема: один файл = одна версия
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
   db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
-                      # (+ retention), dictation (fragments, runs),
+                      # (+ retention), dictation (fragments, runs), edits,
                       # pending-dictations, index
-  domain/types.ts     # Author, Book, Chapter, IncomingEvent, структура и пустые состояния
+  domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
   domain/dictation.ts # склейка фрагментов, статусы прогонов, pending и TTL
@@ -58,6 +58,7 @@ src/
   services/retention.ts # часовая очистка аудио по TTL: cleanup и планировщик
   services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
   services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
+  services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
   adapters/audio/
@@ -77,15 +78,15 @@ src/
     update.ts         # update grammY → IncomingEvent, без сети
     messaging.ts      # MessagingPort поверх Bot API (send/edit/callback/file)
     texts.ts          # все русские тексты интерфейса
-    keyboards.ts      # главное меню, кнопки книг и глав (выбор, выше/ниже)
-    callback-data.ts  # book:switch:<uuid>, ch:sel|up|dn:<uuid>, menu:*; лимит 64 байта
+    keyboards.ts      # главное меню, кнопки книг, глав и решения по правке
+    callback-data.ts  # book:switch, ch:sel|up|dn, edit:confirm|cancel, menu:*; 64 байта
 scripts/
   migrate.ts          # npm run migrate
   copy-migrations.mjs # копирует SQL в dist при сборке
 ```
 
-Дальше по плану (T-010…T-017): `adapters/` (export),
-`services/` (edits, export), `scripts/latency-report.ts`.
+Дальше по плану (T-011…T-017): `adapters/` (export), `services/` (undo,
+export), `scripts/latency-report.ts`.
 Тесты — в `test/` (`*.test.ts`).
 
 ## Команды
@@ -113,6 +114,12 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   `/chapter_up`, `/chapter_down`; выбор главы и перестановка «выше/ниже» —
   кнопками. Без активной книги или главы команды отвечают подсказкой, а не
   ошибкой.
+- Правка активной главы: `/edit` без аргумента (или кнопка «✏️ Правка голосом»)
+  переводит следующее голосовое в режим инструкции, `/edit <текст>` обрабатывает
+  текстовую инструкцию сразу, обычное голосовое остаётся диктовкой. Ожидание
+  режима живёт в памяти процесса 5 минут и сбрасывается после обработки.
+  Бот показывает `summary`, предпросмотр затронутого абзаца/порядка и кнопки
+  «✅ Подтвердить»/«❌ Отмена»; текст главы меняется только после подтверждения.
 - Голосовое ≤ 600 с скачивается через `MessagingPort.downloadFile`, сохраняется
   в `AUDIO_DIR` (по умолчанию `./data/audio`) с правами 0600 и регистрируется в
   `audio_files` с `expires_at = получение + AUDIO_TTL_HOURS` (24 ч). Голосовое
@@ -154,6 +161,18 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   ещё и принадлежностью активной книге; чужой/устаревший и несуществующий UUID
   дают одинаковое «Книга не найдена.» / «Глава не найдена.» без названий и id.
   В логи не попадают токен, текст сообщения и содержимое callback.
+- Правки (T-010): `edits` связывает главу и автора, хранит `instruction`,
+  `plan` (jsonb), `before_text`, `base_hash` и статус. План создаёт
+  `LlmPort.planEdit`, а `previewText`/`baseHash` пересчитывает сервис правок:
+  доверять можно только операциям, прошедшим `zod`-схему. Подтверждение
+  проверяет статус `proposed`, активную главу и SHA-256 текста: при
+  несовпадении `base_hash` план не применяется, автор просит повторить правку.
+  Отказ переводит правку в `rejected` и текст не меняет; применение
+  переписывает `chapters.text` и ставит `applied` с `after_text`/`applied_at`.
+  `EditRepository` ищет правку только через `books.owner_id`, поэтому чужой
+  `edit_id` неотличим от несуществующего; callback `edit:confirm|cancel:<uuid>`
+  не содержит владельца. Предпросмотр режется по операциям и укладывается в
+  4096 символов Telegram; в логи идут только статусы, число операций и объёмы.
 
 ## Правила
 

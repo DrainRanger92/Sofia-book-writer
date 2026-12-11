@@ -48,6 +48,36 @@ export const modelEditPlanSchema = z.object({
 
 export type ModelEditPlan = z.output<typeof modelEditPlanSchema>;
 
+/**
+ * План, сохранённый в `edits.plan`: к операциям модели приложение добавило
+ * `previewText` и `baseHash`. Нужен для чтения из БД: подделанная или
+ * повреждённая запись не должна превращаться в план, который можно применить.
+ */
+export const storedEditPlanSchema = modelEditPlanSchema.extend({
+  previewText: z.string().min(1),
+  baseHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export type StoredEditPlan = z.output<typeof storedEditPlanSchema>;
+
+/** Разбирает сохранённый план; `null` — запись не соответствует контракту. */
+export function parseStoredEditPlan(value: unknown): StoredEditPlan | null {
+  const payload = typeof value === "string" ? safeJsonParse(value) : value;
+  if (payload === undefined) {
+    return null;
+  }
+  const parsed = storedEditPlanSchema.safeParse(payload);
+  return parsed.success ? parsed.data : null;
+}
+
+function safeJsonParse(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
 export type ParsedModelEditPlan =
   | { kind: "ok"; plan: ModelEditPlan }
   | { kind: "empty" }
@@ -133,18 +163,31 @@ export function applyEditOperations(
   for (const operation of operations) {
     switch (operation.type) {
       case "shorten_paragraph": {
-        if (operation.paragraphIndex >= paragraphs.length) {
+        if (
+          !Number.isInteger(operation.paragraphIndex) ||
+          operation.paragraphIndex < 0 ||
+          operation.paragraphIndex >= paragraphs.length
+        ) {
           throw new EditPlanApplicationError("paragraph-out-of-range");
         }
-        const replacement = operation.text.trim();
-        if (replacement === "") {
+        // Замена может содержать несколько абзацев: раскладываем её по массиву,
+        // чтобы индексы следующих операций совпадали с итоговым текстом.
+        const replacement = splitParagraphs(operation.text);
+        if (replacement.length === 0) {
           throw new EditPlanApplicationError("empty-paragraph");
         }
-        paragraphs[operation.paragraphIndex] = replacement;
+        paragraphs.splice(operation.paragraphIndex, 1, ...replacement);
         break;
       }
       case "move_block": {
-        if (operation.from >= paragraphs.length || operation.to >= paragraphs.length) {
+        if (
+          !Number.isInteger(operation.from) ||
+          !Number.isInteger(operation.to) ||
+          operation.from < 0 ||
+          operation.to < 0 ||
+          operation.from >= paragraphs.length ||
+          operation.to >= paragraphs.length
+        ) {
           throw new EditPlanApplicationError("block-out-of-range");
         }
         const [block] = paragraphs.splice(operation.from, 1);

@@ -140,6 +140,23 @@ export function createChapterRepository(db: Queryable): ChapterRepository {
       return row === undefined ? null : toChapter(row);
     },
 
+    async replaceText(ownerId, chapterId, text) {
+      // Владелец проверяется до изменения: чужой id не переписывает текст.
+      const chapter = await findById(ownerId, chapterId);
+      if (chapter === null) {
+        return null;
+      }
+      const result = await db.query<ChapterRow>(
+        `update chapters
+         set text = $1, updated_at = now()
+         where id = $2 and book_id = $3
+         returning id, book_id, title, position, text, created_at, updated_at`,
+        [text, chapter.id, chapter.bookId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toChapter(row);
+    },
+
     async reorder(ownerId, bookId, orderedChapterIds) {
       const current = await listByBook(ownerId, bookId);
       if (current.length !== orderedChapterIds.length) {

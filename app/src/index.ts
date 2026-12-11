@@ -16,6 +16,7 @@ import { createAudioService } from "./services/audio.js";
 import { createBookService } from "./services/books.js";
 import { createChapterService } from "./services/chapters.js";
 import { createDictationService } from "./services/dictation.js";
+import { createEditService } from "./services/edits.js";
 import { createIntakeService } from "./services/intake.js";
 import {
   createRetentionService,
@@ -140,13 +141,16 @@ export async function main(): Promise<void> {
           logger,
           audioTtlHours: config.audioTtlHours,
         });
+        // Один слой доступности аудио для диктовки и правок: TTL проверяется
+        // до ASR в обоих сценариях.
+        const audio = createAudioService({ audioFiles: repositories.audioFiles });
         return createRouter({
           authors: createAuthorService(repositories.authors),
           books: createBookService(repositories.books),
           chapters,
           dictation: createDictationService({
             intake,
-            audio: createAudioService({ audioFiles: repositories.audioFiles }),
+            audio,
             asr,
             llm,
             chapters,
@@ -154,6 +158,15 @@ export async function main(): Promise<void> {
             runs: repositories.dictationRuns,
             pending: repositories.pendingDictations,
             pendingTtlMinutes: config.pendingTtlMinutes,
+            logger,
+          }),
+          edits: createEditService({
+            intake,
+            audio,
+            asr,
+            llm,
+            chapters,
+            edits: repositories.edits,
             logger,
           }),
           messaging,

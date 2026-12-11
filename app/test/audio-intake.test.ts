@@ -48,6 +48,7 @@ import {
   createFakeMessagingPort,
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
+import { createFakeEditService } from "./helpers/edits.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 920_001;
@@ -144,6 +145,7 @@ describe("вход голоса и текста (T-006)", () => {
       books: app.books,
       chapters: app.chapters,
       dictation: dictation.service,
+      edits: createFakeEditService(),
       messaging: port,
       logger,
     });

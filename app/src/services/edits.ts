@@ -1,0 +1,437 @@
+/**
+ * Правки голосом и текстом с подтверждением (specs/002-mvp/plan.md §5.3, T-010).
+ *
+ * Сценарий: автор включает режим правки (`/edit` без аргумента или кнопка
+ * «Правка голосом»), диктует инструкцию или присылает её текстом (`/edit …`).
+ * Голос проходит ASR, инструкция уходит в `LlmPort.planEdit`, а приложение само
+ * считает `previewText` и `baseHash`. План сохраняется в `edits` со статусом
+ * `proposed`; `chapters.text` до подтверждения не меняется, поэтому случайная
+ * или неверно понятая команда не портит рукопись.
+ *
+ * Инварианты:
+ * - план строится только для активной главы активной книги владельца; без неё
+ *   сервис отвечает `no-active-chapter`, а не создаёт правку;
+ * - подтверждение проверяет статус, принадлежность активной главе и `baseHash`:
+ *   если глава изменилась после построения плана, правка не применяется;
+ * - отказ переводит правку в `rejected` и не трогает текст;
+ * - чужой `editId` даёт тот же ответ, что и несуществующий: репозиторий ищет
+ *   правку только через книгу владельца;
+ * - режим правки живёт в памяти процесса (MVP — один процесс) с TTL 5 минут и
+ *   сбрасывается после обработки инструкции;
+ * - в логи не попадают текст главы, инструкция и расшифровка — только статусы,
+ *   число операций и объёмы.
+ */
+import {
+  EditPlanApplicationError,
+  applyEditOperations,
+  chapterHash,
+  modelEditPlanSchema,
+} from "../domain/edit-plan.js";
+import { NotFoundError, PlanningError, type PlanningFailureReason } from "../domain/errors.js";
+import type { Author, EditPlan, EditStatus, IncomingVoice } from "../domain/types.js";
+import { countWords } from "../domain/word-count.js";
+import type { Logger } from "../logging.js";
+import type { AsrPort } from "../ports/asr.js";
+import type { LlmPort } from "../ports/llm.js";
+import type { EditRepository } from "../ports/repositories.js";
+import type { AudioUnavailableReason, AudioService } from "./audio.js";
+import type { ChapterService } from "./chapters.js";
+import type { IntakeService, VoiceIntakeResult } from "./intake.js";
+
+/** Сколько ждём голосовую инструкцию после `/edit`: 5 минут (plan §5.3). */
+export const EDIT_MODE_TTL_MS = 5 * 60_000;
+
+/** Отказ входного слоя для голосовой инструкции: лимит, файл, скачивание. */
+export type EditVoiceRejection = Exclude<VoiceIntakeResult, { kind: "voice-saved" }>;
+
+/**
+ * Результат построения плана. Ошибки распознавания и планирования — явные
+ * варианты: правка не создаётся, глава не меняется, автор видит русский текст.
+ */
+export type EditProposeResult =
+  | {
+      kind: "proposed";
+      editId: string;
+      chapterTitle: string;
+      summary: string;
+      plan: EditPlan;
+      /** Текст главы до правки: предпросмотр показывает затронутый фрагмент. */
+      beforeText: string;
+    }
+  | { kind: "no-active-chapter" }
+  | { kind: "instruction-empty" }
+  | { kind: "planning-failed"; reason: PlanningFailureReason }
+  | { kind: "asr-failed"; ttlHours: number }
+  | { kind: "audio-unavailable"; reason: AudioUnavailableReason }
+  | { kind: "voice-rejected"; reason: EditVoiceRejection };
+
+/** Итог подтверждения: применяется ровно то, что автор видел в предпросмотре. */
+export type EditConfirmResult =
+  | { kind: "applied"; chapterTitle: string; beforeWords: number; afterWords: number }
+  | { kind: "stale" }
+  | { kind: "invalid-plan" }
+  | { kind: "no-active-chapter" }
+  | { kind: "not-active-chapter" }
+  | { kind: "not-found" }
+  | { kind: "already-decided"; status: EditStatus };
+
+/** Итог отказа: текст главы не меняется. */
+export type EditRejectResult =
+  | { kind: "rejected" }
+  | { kind: "not-found" }
+  | { kind: "already-decided"; status: EditStatus };
+
+export interface EditServiceDeps {
+  /** Приём голоса: лимиты, скачивание, запись аудио с TTL. */
+  intake: IntakeService;
+  /** Доступность аудио для ASR по TTL и `deleted_at`. */
+  audio: AudioService;
+  asr: AsrPort;
+  llm: LlmPort;
+  chapters: ChapterService;
+  edits: EditRepository;
+  logger: Logger;
+  /** Настенные часы для `applied_at`; в тестах — фейковые. */
+  now?: () => Date;
+  /** Монотонные миллисекунды TTL режима правки; в тестах — управляемые. */
+  clockMs?: () => number;
+  /** TTL ожидания голосовой инструкции; по умолчанию 5 минут. */
+  modeTtlMs?: number;
+}
+
+export interface EditService {
+  /** Включает режим правки: следующее голосовое — инструкция, а не диктовка. */
+  awaitVoiceInstruction(authorId: string): void;
+  /** Включён ли режим правки и не истёк ли он по TTL. */
+  isAwaitingInstruction(authorId: string): boolean;
+  /**
+   * Забирает режим правки для одного голосового: `true` — это инструкция.
+   * Ожидание сбрасывается до обработки, поэтому ошибка ASR не оставляет режим
+   * включённым на следующее сообщение.
+   */
+  consumeVoiceInstruction(authorId: string): boolean;
+  /** `/edit <текст>`: текстовую инструкцию обрабатывает сразу. */
+  handleTextInstruction(author: Author, instruction: string): Promise<EditProposeResult>;
+  /** Голосовое в режиме правки: ASR → план для активной главы. */
+  handleVoiceInstruction(author: Author, voice: IncomingVoice): Promise<EditProposeResult>;
+  /** Подтверждение: применяет план, если глава не изменилась с момента плана. */
+  confirm(authorId: string, editId: string): Promise<EditConfirmResult>;
+  /** Отказ: правка становится `rejected`, текст остаётся прежним. */
+  reject(authorId: string, editId: string): Promise<EditRejectResult>;
+}
+
+function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : "UnknownError";
+}
+
+export function createEditService(deps: EditServiceDeps): EditService {
+  const { intake, audio, asr, llm, chapters, edits, logger } = deps;
+  const now = deps.now ?? (() => new Date());
+  const clock = deps.clockMs ?? (() => Date.now());
+  const modeTtlMs = deps.modeTtlMs ?? EDIT_MODE_TTL_MS;
+
+  /**
+   * Авторы, у которых включён режим правки. Хранится в памяти процесса: MVP —
+   * один процесс бота, а режим всё равно живёт минуты, а не перезапуски.
+   */
+  const awaitingVoice = new Map<string, number>();
+
+  function isAwaitingInstruction(authorId: string): boolean {
+    const expiresAt = awaitingVoice.get(authorId);
+    if (expiresAt === undefined) {
+      return false;
+    }
+    if (clock() >= expiresAt) {
+      awaitingVoice.delete(authorId);
+      return false;
+    }
+    return true;
+  }
+
+  function awaitVoiceInstruction(authorId: string): void {
+    awaitingVoice.set(authorId, clock() + modeTtlMs);
+  }
+
+  function consumeVoiceInstruction(authorId: string): boolean {
+    if (!isAwaitingInstruction(authorId)) {
+      return false;
+    }
+    awaitingVoice.delete(authorId);
+    return true;
+  }
+
+  /**
+   * Строит план только для активной главы и сохраняет его как `proposed`.
+   * `previewText` и `baseHash` пересчитываются здесь, а не берутся у модели или
+   * адаптера: доверять можно лишь операциям, проверенным схемой.
+   */
+  async function propose(authorId: string, rawInstruction: string): Promise<EditProposeResult> {
+    const instruction = rawInstruction.trim();
+    if (instruction === "") {
+      return { kind: "instruction-empty" };
+    }
+
+    const chapter = await chapters.getActiveChapter(authorId);
+    if (chapter === null) {
+      logger.debug("правка отклонена: нет активной главы", { status: "no-active-chapter" });
+      return { kind: "no-active-chapter" };
+    }
+
+    let candidate: EditPlan;
+    try {
+      candidate = await llm.planEdit({ instruction, chapterText: chapter.text });
+    } catch (error) {
+      if (error instanceof PlanningError) {
+        logger.warn("правка: план не построен", {
+          status: "planning-failed",
+          reason: error.reason,
+          chapterChars: chapter.text.length,
+          instructionChars: instruction.length,
+        });
+        return { kind: "planning-failed", reason: error.reason };
+      }
+      throw error;
+    }
+
+    // Схема проверяется ещё раз: порт может быть заменён фейком или адаптером,
+    // который вернул план в обход валидации.
+    const checked = modelEditPlanSchema.safeParse({
+      summary: candidate.summary,
+      operations: candidate.operations,
+    });
+    if (!checked.success) {
+      logger.warn("правка: план не прошёл схему", {
+        status: "planning-failed",
+        reason: "invalid-schema",
+        chapterChars: chapter.text.length,
+      });
+      return { kind: "planning-failed", reason: "invalid-schema" };
+    }
+
+    let previewText: string;
+    try {
+      previewText = applyEditOperations(chapter.text, checked.data.operations);
+    } catch (error) {
+      if (error instanceof EditPlanApplicationError) {
+        logger.warn("правка: план не применим к главе", {
+          status: "planning-failed",
+          reason: "inapplicable-plan",
+          detail: error.reason,
+          chapterChars: chapter.text.length,
+        });
+        return { kind: "planning-failed", reason: "inapplicable-plan" };
+      }
+      throw error;
+    }
+
+    const plan: EditPlan = {
+      summary: checked.data.summary,
+      operations: [...checked.data.operations],
+      previewText,
+      baseHash: chapterHash(chapter.text),
+    };
+
+    const edit = await edits.create(authorId, {
+      chapterId: chapter.id,
+      instruction,
+      plan,
+      beforeText: chapter.text,
+      baseHash: plan.baseHash,
+    });
+    if (edit === null) {
+      // Главу удалили или сменили владельца, пока строился план.
+      throw new NotFoundError("chapter", chapter.id);
+    }
+
+    logger.info("правка предложена", {
+      status: "proposed",
+      editId: edit.id,
+      operations: plan.operations.length,
+      chapterChars: chapter.text.length,
+      previewChars: plan.previewText.length,
+      instructionChars: instruction.length,
+    });
+
+    return {
+      kind: "proposed",
+      editId: edit.id,
+      chapterTitle: chapter.title,
+      summary: plan.summary,
+      plan,
+      beforeText: chapter.text,
+    };
+  }
+
+  async function handleTextInstruction(
+    author: Author,
+    instruction: string,
+  ): Promise<EditProposeResult> {
+    // Явная текстовая инструкция отменяет ожидание голосовой: автор уже сделал
+    // выбор формой сообщения.
+    awaitingVoice.delete(author.id);
+    return propose(author.id, instruction);
+  }
+
+  async function handleVoiceInstruction(
+    author: Author,
+    voice: IncomingVoice,
+  ): Promise<EditProposeResult> {
+    // Без активной главы инструкцию некуда применить: не тратим скачивание и
+    // ASR, сразу просим выбрать главу.
+    const chapter = await chapters.getActiveChapter(author.id);
+    if (chapter === null) {
+      logger.debug("голосовая правка отклонена: нет активной главы", {
+        status: "no-active-chapter",
+      });
+      return { kind: "no-active-chapter" };
+    }
+
+    const received = await intake.handleVoice(author, voice);
+    if (received.kind !== "voice-saved") {
+      return { kind: "voice-rejected", reason: received };
+    }
+
+    const { audioFile, ttlHours } = received;
+    const lookup = await audio.getForTranscription(author.id, audioFile.id);
+    if (lookup.kind === "unavailable") {
+      logger.warn("голосовая правка: аудио недоступно для ASR", {
+        status: "audio-unavailable",
+        reason: lookup.reason,
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+      });
+      return { kind: "audio-unavailable", reason: lookup.reason };
+    }
+
+    let transcript;
+    try {
+      transcript = await asr.transcribe({
+        data: received.data,
+        mimeType: audioFile.mimeType ?? "audio/ogg",
+        durationSec: audioFile.durationSec,
+      });
+    } catch (error) {
+      logger.warn("голосовая правка: ASR не удался", {
+        status: "asr-error",
+        reason: errorName(error),
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+      });
+      return { kind: "asr-failed", ttlHours };
+    }
+
+    if (transcript.text.trim() === "") {
+      return { kind: "instruction-empty" };
+    }
+    return propose(author.id, transcript.text);
+  }
+
+  async function confirm(authorId: string, editId: string): Promise<EditConfirmResult> {
+    const edit = await edits.findById(authorId, editId);
+    if (edit === null) {
+      return { kind: "not-found" };
+    }
+    if (edit.status !== "proposed") {
+      return { kind: "already-decided", status: edit.status };
+    }
+
+    const active = await chapters.getActiveChapter(authorId);
+    if (active === null) {
+      return { kind: "no-active-chapter" };
+    }
+    if (active.id !== edit.chapterId) {
+      // Правка для другой главы: не переносим её на активную.
+      return { kind: "not-active-chapter" };
+    }
+    if (chapterHash(active.text) !== edit.baseHash) {
+      logger.warn("подтверждение правки отклонено: глава изменилась", {
+        status: "stale",
+        editId: edit.id,
+      });
+      return { kind: "stale" };
+    }
+
+    let afterText: string;
+    try {
+      afterText = applyEditOperations(active.text, edit.plan.operations);
+    } catch (error) {
+      if (error instanceof EditPlanApplicationError) {
+        logger.warn("подтверждение правки отклонено: план не применим", {
+          status: "invalid-plan",
+          editId: edit.id,
+          detail: error.reason,
+        });
+        return { kind: "invalid-plan" };
+      }
+      throw error;
+    }
+    if (afterText !== edit.plan.previewText) {
+      // Между построением плана и подтверждением план повреждён или подменён:
+      // применяем только тот результат, который был показан автору.
+      logger.warn("подтверждение правки отклонено: предпросмотр не совпал", {
+        status: "invalid-plan",
+        editId: edit.id,
+      });
+      return { kind: "invalid-plan" };
+    }
+
+    const updated = await chapters.setChapterText(authorId, edit.chapterId, afterText);
+    const marked = await edits.markApplied(authorId, edit.id, afterText, now());
+    if (marked === null) {
+      // Текст уже изменён; повторное нажатие не должно применить план ещё раз.
+      logger.warn("правка применена, но статус не сохранился", {
+        status: "applied-unmarked",
+        editId: edit.id,
+      });
+    }
+
+    const beforeWords = countWords(edit.beforeText);
+    const afterWords = countWords(afterText);
+    logger.info("правка применена", {
+      status: "applied",
+      editId: edit.id,
+      beforeWords,
+      afterWords,
+    });
+    return {
+      kind: "applied",
+      chapterTitle: updated.title,
+      beforeWords,
+      afterWords,
+    };
+  }
+
+  async function reject(authorId: string, editId: string): Promise<EditRejectResult> {
+    const edit = await edits.findById(authorId, editId);
+    if (edit === null) {
+      return { kind: "not-found" };
+    }
+    if (edit.status !== "proposed") {
+      return { kind: "already-decided", status: edit.status };
+    }
+
+    const rejected = await edits.markRejected(authorId, edit.id);
+    if (rejected === null) {
+      const current = await edits.findById(authorId, edit.id);
+      return current === null
+        ? { kind: "not-found" }
+        : { kind: "already-decided", status: current.status };
+    }
+
+    logger.info("правка отклонена автором", {
+      status: "rejected",
+      editId: edit.id,
+    });
+    return { kind: "rejected" };
+  }
+
+  return {
+    awaitVoiceInstruction,
+    isAwaitingInstruction,
+    consumeVoiceInstruction,
+    handleTextInstruction,
+    handleVoiceInstruction,
+    confirm,
+    reject,
+  };
+}

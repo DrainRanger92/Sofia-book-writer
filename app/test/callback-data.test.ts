@@ -5,12 +5,15 @@ import {
   MENU_BOOKS,
   MENU_CHAPTERS,
   MENU_CHAPTER_NEW,
+  MENU_EDIT,
   MENU_HELP,
   MENU_NEW,
   MENU_STRUCTURE,
   bookSwitchCallback,
   chapterMoveCallback,
   chapterSelectCallback,
+  editCancelCallback,
+  editConfirmCallback,
   isCallbackDataValid,
   parseCallbackData,
 } from "../src/adapters/telegram/callback-data.js";
@@ -31,6 +34,24 @@ describe("callback-данные", () => {
     expect(parseCallbackData(MENU_CHAPTER_NEW)).toEqual({
       kind: "menu",
       target: "chapter-new",
+    });
+    expect(parseCallbackData(MENU_EDIT)).toEqual({ kind: "menu", target: "edit" });
+  });
+
+  it("разбирает решение по правке и нормализует UUID", () => {
+    const editId = randomUUID();
+
+    expect(parseCallbackData(editConfirmCallback(editId))).toEqual({
+      kind: "edit-confirm",
+      editId,
+    });
+    expect(parseCallbackData(editCancelCallback(editId))).toEqual({
+      kind: "edit-cancel",
+      editId,
+    });
+    expect(parseCallbackData(`edit:confirm:${editId.toUpperCase()}`)).toEqual({
+      kind: "edit-confirm",
+      editId,
     });
   });
 
@@ -82,6 +103,12 @@ describe("callback-данные", () => {
       "ch:sel:not-a-uuid",
       `ch:sel:${randomUUID()}:extra`,
       "ch:xx:00000000-0000-0000-0000-000000000000",
+      "edit:confirm",
+      "edit:confirm:",
+      "edit:confirm:not-a-uuid",
+      "edit:cancel:not-a-uuid",
+      `edit:confirm:${randomUUID()}:extra`,
+      "edit:unknown:00000000-0000-0000-0000-000000000000",
       "../../etc/passwd",
     ]) {
       expect(parseCallbackData(data), data).toBeNull();
@@ -102,6 +129,7 @@ describe("callback-данные", () => {
       MENU_CHAPTERS,
       MENU_STRUCTURE,
       MENU_CHAPTER_NEW,
+      MENU_EDIT,
     ]) {
       expect(isCallbackDataValid(menu)).toBe(true);
     }
@@ -115,7 +143,17 @@ describe("callback-данные", () => {
       );
       expect(isCallbackDataValid(chapterData)).toBe(true);
     }
+    for (const editData of [
+      editConfirmCallback(randomUUID()),
+      editCancelCallback(randomUUID()),
+    ]) {
+      expect(Buffer.byteLength(editData, "utf8")).toBeLessThanOrEqual(
+        CALLBACK_DATA_MAX_BYTES,
+      );
+      expect(isCallbackDataValid(editData)).toBe(true);
+    }
     expect(isCallbackDataValid("book:switch:not-a-uuid")).toBe(false);
     expect(isCallbackDataValid("ch:sel:not-a-uuid")).toBe(false);
+    expect(isCallbackDataValid("edit:confirm:not-a-uuid")).toBe(false);
   });
 });
