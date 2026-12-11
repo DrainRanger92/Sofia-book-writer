@@ -21,6 +21,14 @@ env -u GIT_CONFIG_COUNT -u GIT_CONFIG_VALUE_0 git -C /workspace status --short
 или в bash-сессии: `unset GIT_CONFIG_COUNT GIT_CONFIG_VALUE_0`. После этого
 developer успешно выполнил status/diff (шаги 7, 9, 12, 16).
 
+**Повторение (цикл 3, инкремент MVP).** Несмотря на скил `git-sandbox`, T-003 и
+T-004 снова начали с обычного `git -C /workspace status --short` и получили тот
+же exit 128; ревьюер в read-only упал ещё и на `filesystem boundary`. Вывод:
+скил не предотвращает первый неудачный вызов — в этом окружении любой git-вызов
+надо сразу писать как
+`env -u GIT_CONFIG_COUNT -u GIT_CONFIG_VALUE_0 git …`, а в read-only сессии git
+не запускать вообще.
+
 **Границы.** Оркестратор запускает git из своего процесса и проблему не
 воспроизводит (bootstrap-коммит 6285e2f сделан им); ломается только git внутри
 DSH-сессии агента. Чинить нужно в защищённых путях (обёртка / `dsh/`) задачей

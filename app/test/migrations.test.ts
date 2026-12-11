@@ -1,0 +1,432 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  defaultMigrationsDir,
+  loadMigrations,
+  MigrationError,
+  runMigrations,
+} from "../src/db/migrator.js";
+import { createTestDatabase, type TestDatabase } from "./helpers/pg-mem.js";
+
+const TABLES = [
+  "audio_files",
+  "author_settings",
+  "authors",
+  "book_settings",
+  "books",
+  "chapters",
+  "dictation_runs",
+  "edits",
+  "fragments",
+  "pending_dictations",
+  "schema_migrations",
+] as const;
+
+const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
+  authors: ["id", "telegram_id", "username", "first_name", "created_at", "updated_at"],
+  books: ["id", "owner_id", "title", "created_at", "updated_at"],
+  chapters: ["id", "book_id", "title", "position", "text", "created_at", "updated_at"],
+  author_settings: ["author_id", "active_book_id"],
+  book_settings: ["book_id", "active_chapter_id"],
+  fragments: [
+    "id",
+    "chapter_id",
+    "source",
+    "text",
+    "asr_model",
+    "audio_file_id",
+    "created_at",
+  ],
+  audio_files: [
+    "id",
+    "author_id",
+    "telegram_file_id",
+    "path",
+    "mime_type",
+    "duration_sec",
+    "size_bytes",
+    "created_at",
+    "expires_at",
+    "deleted_at",
+  ],
+  edits: [
+    "id",
+    "chapter_id",
+    "author_id",
+    "instruction",
+    "plan",
+    "status",
+    "before_text",
+    "after_text",
+    "base_hash",
+    "created_at",
+    "applied_at",
+    "undone_at",
+  ],
+  pending_dictations: [
+    "id",
+    "author_id",
+    "text",
+    "created_at",
+    "expires_at",
+    "consumed_at",
+  ],
+  dictation_runs: [
+    "id",
+    "author_id",
+    "audio_file_id",
+    "asr_ms",
+    "llm_ms",
+    "total_ms",
+    "status",
+    "created_at",
+  ],
+  schema_migrations: ["version", "applied_at"],
+};
+
+async function insertAuthor(
+  pool: TestDatabase["pool"],
+  telegramId: number,
+): Promise<string> {
+  const id = randomUUID();
+  await pool.query(
+    "insert into authors (id, telegram_id, username) values ($1, $2, $3)",
+    [id, telegramId, "sofia_author"],
+  );
+  return id;
+}
+
+async function insertBook(
+  pool: TestDatabase["pool"],
+  ownerId: string,
+  title = "Книга",
+): Promise<string> {
+  const id = randomUUID();
+  await pool.query("insert into books (id, owner_id, title) values ($1, $2, $3)", [
+    id,
+    ownerId,
+    title,
+  ]);
+  return id;
+}
+
+async function insertChapter(
+  pool: TestDatabase["pool"],
+  bookId: string,
+  position = 0,
+): Promise<string> {
+  const id = randomUUID();
+  await pool.query(
+    "insert into chapters (id, book_id, title, position) values ($1, $2, $3, $4)",
+    [id, bookId, "Глава", position],
+  );
+  return id;
+}
+
+describe("миграции", () => {
+  let database: TestDatabase | undefined;
+  const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    database = createTestDatabase();
+  });
+
+  afterEach(async () => {
+    // Пул каждого теста закрывается: гейт не оставляет открытых соединений.
+    await database?.close();
+    database = undefined;
+    for (const dir of tempDirs.splice(0)) {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("001_init применяется и записывает версию", async () => {
+    const pool = database!.pool;
+
+    const result = await runMigrations(pool);
+
+    expect(result.applied).toEqual(["001_init"]);
+    expect(result.skipped).toEqual([]);
+    const versions = await pool.query<{ version: string }>(
+      "select version from schema_migrations order by version",
+    );
+    expect(versions.rows.map((row) => row.version)).toEqual(["001_init"]);
+  });
+
+  it("повторный запуск идемпотентен и не дублирует версию", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+
+    const second = await runMigrations(pool);
+
+    expect(second.applied).toEqual([]);
+    expect(second.skipped).toEqual(["001_init"]);
+    const count = await pool.query<{ n: number }>(
+      "select count(*)::int as n from schema_migrations",
+    );
+    expect(count.rows[0]?.n).toBe(1);
+  });
+
+  it("создаёт все обязательные таблицы", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+
+    const result = await pool.query<{ table_name: string }>(
+      "select table_name from information_schema.tables where table_schema = 'public'",
+    );
+    const names = result.rows.map((row) => row.table_name).sort();
+
+    expect(names).toEqual([...TABLES].sort());
+  });
+
+  it("в каждой таблице есть поля из plan.md", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+
+    for (const table of TABLES) {
+      const result = await pool.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_name = $1",
+        [table],
+      );
+      const names = result.rows.map((row) => row.column_name).sort();
+      expect(names, `поля таблицы ${table}`).toEqual([...COLUMNS[table]].sort());
+    }
+  });
+
+  it("authors.telegram_id уникален", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    await insertAuthor(pool, 100_000_001);
+
+    await expect(insertAuthor(pool, 100_000_001)).rejects.toThrow();
+    await expect(insertAuthor(pool, 100_000_002)).resolves.toEqual(expect.any(String));
+  });
+
+  it("books.owner_id обязателен и ссылается на authors", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 200_000_001);
+
+    await expect(
+      pool.query("insert into books (id, title) values ($1, $2)", [randomUUID(), "Без автора"]),
+    ).rejects.toThrow();
+    await expect(
+      pool.query("insert into books (id, owner_id, title) values ($1, $2, $3)", [
+        randomUUID(),
+        randomUUID(),
+        "Чужой автор",
+      ]),
+    ).rejects.toThrow();
+
+    await expect(insertBook(pool, ownerId)).resolves.toEqual(expect.any(String));
+  });
+
+  it("главы, фрагменты и правки связаны с владельцем через книгу и главу", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 300_000_001);
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+
+    const fragmentId = randomUUID();
+    await pool.query(
+      "insert into fragments (id, chapter_id, source, text) values ($1, $2, 'voice', $3)",
+      [fragmentId, chapterId, "текст"],
+    );
+    const editId = randomUUID();
+    await pool.query(
+      `insert into edits (id, chapter_id, author_id, instruction, plan, status, before_text, base_hash)
+       values ($1, $2, $3, 'сократи', '{}', 'proposed', 'до', 'hash')`,
+      [editId, chapterId, ownerId],
+    );
+
+    await pool.query("delete from authors where id = $1", [ownerId]);
+
+    for (const table of ["books", "chapters", "fragments", "edits"] as const) {
+      const count = await pool.query<{ n: number }>(
+        `select count(*)::int as n from ${table}`,
+      );
+      expect(count.rows[0]?.n, `каскад автора для ${table}`).toBe(0);
+    }
+  });
+
+  it("аудио и метрики диктовок привязаны к author_id и удаляются с автором", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 400_000_001);
+    const audioId = randomUUID();
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+
+    await pool.query(
+      `insert into audio_files (id, author_id, path, duration_sec, expires_at)
+       values ($1, $2, $3, 30, now() + interval '24 hours')`,
+      [audioId, ownerId, "data/audio/test.ogg"],
+    );
+    await pool.query(
+      `insert into dictation_runs (id, author_id, audio_file_id, asr_ms, llm_ms, total_ms, status)
+       values ($1, $2, $3, 100, 50, 150, 'ok')`,
+      [randomUUID(), ownerId, audioId],
+    );
+    await pool.query(
+      `insert into pending_dictations (id, author_id, text, expires_at)
+       values ($1, $2, $3, now() + interval '1 hour')`,
+      [randomUUID(), ownerId, "расшифровка"],
+    );
+
+    await pool.query("delete from authors where id = $1", [ownerId]);
+
+    for (const table of ["audio_files", "dictation_runs", "pending_dictations"] as const) {
+      const count = await pool.query<{ n: number }>(
+        `select count(*)::int as n from ${table}`,
+      );
+      expect(count.rows[0]?.n, `каскад автора для ${table}`).toBe(0);
+    }
+  });
+
+  it("удаление книги сбрасывает активную книгу, не удаляя автора", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 500_000_001);
+    const bookId = await insertBook(pool, ownerId);
+    await pool.query("insert into author_settings (author_id, active_book_id) values ($1, $2)", [
+      ownerId,
+      bookId,
+    ]);
+
+    await pool.query("delete from books where id = $1", [bookId]);
+
+    const settings = await pool.query<{ active_book_id: string | null }>(
+      "select active_book_id from author_settings where author_id = $1",
+      [ownerId],
+    );
+    expect(settings.rows[0]?.active_book_id).toBeNull();
+  });
+
+  it("удаление главы сбрасывает активную главу книги", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 500_000_002);
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+    await pool.query(
+      "insert into book_settings (book_id, active_chapter_id) values ($1, $2)",
+      [bookId, chapterId],
+    );
+
+    await pool.query("delete from chapters where id = $1", [chapterId]);
+
+    const settings = await pool.query<{ active_chapter_id: string | null }>(
+      "select active_chapter_id from book_settings where book_id = $1",
+      [bookId],
+    );
+    expect(settings.rows[0]?.active_chapter_id).toBeNull();
+  });
+
+  it("внешние ключи не дают сослаться на несуществующую запись", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 600_000_001);
+
+    await expect(
+      pool.query(
+        "insert into chapters (id, book_id, title, position) values ($1, $2, $3, 0)",
+        [randomUUID(), randomUUID(), "Глава"],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        "insert into fragments (id, chapter_id, source, text) values ($1, $2, 'voice', $3)",
+        [randomUUID(), randomUUID(), "текст"],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        `insert into audio_files (id, author_id, path, duration_sec, expires_at)
+         values ($1, $2, $3, 10, now())`,
+        [randomUUID(), randomUUID(), "data/audio/x.ogg"],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        `insert into dictation_runs (id, author_id, status) values ($1, $2, 'ok')`,
+        [randomUUID(), randomUUID()],
+      ),
+    ).rejects.toThrow();
+    expect(ownerId).toEqual(expect.any(String));
+  });
+
+  it("CHECK-ограничения отклоняют недопустимые значения", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 700_000_001);
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+
+    await expect(
+      pool.query("insert into books (id, owner_id, title) values ($1, $2, $3)", [
+        randomUUID(),
+        ownerId,
+        "",
+      ]),
+    ).rejects.toThrow();
+    await expect(
+      pool.query("insert into books (id, owner_id, title) values ($1, $2, $3)", [
+        randomUUID(),
+        ownerId,
+        "x".repeat(201),
+      ]),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        "insert into fragments (id, chapter_id, source, text) values ($1, $2, 'video', $3)",
+        [randomUUID(), chapterId, "текст"],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        `insert into audio_files (id, author_id, path, duration_sec, expires_at)
+         values ($1, $2, $3, 601, now())`,
+        [randomUUID(), ownerId, "data/audio/long.ogg"],
+      ),
+    ).rejects.toThrow();
+    await expect(
+      pool.query(
+        `insert into edits (id, chapter_id, author_id, instruction, plan, status, before_text, base_hash)
+         values ($1, $2, $3, 'i', '{}', 'unknown', 'b', 'h')`,
+        [randomUUID(), chapterId, ownerId],
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("падающая миграция не записывает версию", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sofia-migrations-"));
+    tempDirs.push(dir);
+    await writeFile(join(dir, "001_broken.sql"), "create table broken (id int);\nselect * from missing_table;\n");
+
+    await expect(runMigrations(database!.pool, { migrationsDir: dir })).rejects.toBeInstanceOf(
+      MigrationError,
+    );
+
+    const versions = await database!.pool.query<{ version: string }>(
+      "select version from schema_migrations",
+    );
+    expect(versions.rows).toEqual([]);
+  });
+
+  it("каталог миграций содержит только безопасные SQL-файлы", async () => {
+    const migrations = await loadMigrations(defaultMigrationsDir());
+
+    expect(migrations.map((migration) => migration.version)).toEqual(["001_init"]);
+    const sql = migrations[0]?.sql ?? "";
+    for (const table of TABLES) {
+      expect(sql).toContain(`create table if not exists ${table}`);
+    }
+    expect(sql).toMatch(/owner_id uuid not null references authors \(id\) on delete cascade/);
+    expect(sql).not.toMatch(/postgres(?:ql)?:\/\//);
+    expect(sql).not.toMatch(/password|secret|token/i);
+  });
+});

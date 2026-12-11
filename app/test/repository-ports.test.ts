@@ -1,0 +1,58 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Структурная проверка контракта: изоляция по владельцу держится не только на
+ * SQL в реализации, но и на API портов. Метода «прочитать книгу/главу по
+ * одному id» в контракте быть не должно — иначе его однажды вызовут из сервиса.
+ */
+const SOURCE = readFileSync(
+  fileURLToPath(new URL("../src/ports/repositories.ts", import.meta.url)),
+  "utf8",
+);
+
+interface MethodSignature {
+  method: string;
+  firstParameter: string;
+}
+
+function interfaceMethods(name: string): MethodSignature[] {
+  const start = SOURCE.indexOf(`export interface ${name} {`);
+  expect(start, `интерфейс ${name} найден`).toBeGreaterThanOrEqual(0);
+  const end = SOURCE.indexOf("\n}", start);
+  expect(end, `интерфейс ${name} закрыт`).toBeGreaterThan(start);
+  const body = SOURCE.slice(start, end);
+
+  const methods: MethodSignature[] = [];
+  const pattern = /^\s{2}(\w+)\(([\s\S]*?)\):/gm;
+  for (const match of body.matchAll(pattern)) {
+    const method = match[1] ?? "";
+    const firstParameter = (match[2] ?? "").split(",")[0]?.trim() ?? "";
+    methods.push({ method, firstParameter });
+  }
+  return methods;
+}
+
+describe("порты репозиториев", () => {
+  it("каждый метод книг и глав принимает ownerId первым аргументом", () => {
+    for (const name of ["BookRepository", "ChapterRepository"] as const) {
+      const methods = interfaceMethods(name);
+      expect(methods.length, `${name}: методы найдены`).toBeGreaterThan(0);
+      for (const { method, firstParameter } of methods) {
+        expect(
+          firstParameter,
+          `${name}.${method}: первым аргументом должен быть ownerId`,
+        ).toMatch(/^ownerId: string/);
+      }
+    }
+  });
+
+  it("у автора нет методов чтения по произвольному id", () => {
+    const methods = interfaceMethods("AuthorRepository").map((entry) => entry.method);
+
+    expect(methods).toEqual(expect.arrayContaining(["ensureByTelegramId", "findByTelegramId"]));
+    expect(methods).not.toContain("findById");
+    expect(methods).not.toContain("getById");
+  });
+});
