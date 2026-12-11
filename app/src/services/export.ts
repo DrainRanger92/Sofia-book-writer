@@ -9,21 +9,34 @@
  * не нужен пустой документ. Чужая или несуществующая книга/глава даёт
  * `NotFoundError` до чтения содержимого и до создания файла.
  */
-import { sanitizeHeading } from "../adapters/export/common.js";
+import { sanitizeHeading, type ExportScope } from "../adapters/export/common.js";
 import {
   EXPORT_RENDERERS,
+  isExportFormat,
   type ExportFormat,
   type ExportRenderer,
 } from "../adapters/export/renderers.js";
 import { exportEmptyBookText } from "../adapters/telegram/texts.js";
-import { NotFoundError } from "../domain/errors.js";
+import { NotFoundError, ValidationError } from "../domain/errors.js";
 import type { Logger } from "../logging.js";
 import type { ExportStoragePort } from "../ports/export.js";
 import type { MessagingPort } from "../ports/messaging.js";
 import type { BookRepository, ChapterRepository } from "../ports/repositories.js";
 
-/** Формат экспорта по умолчанию: меню форматов появится в T-014. */
+/** Формат экспорта по умолчанию, если сегодняшнее меню его не передало. */
 export const DEFAULT_EXPORT_FORMAT: ExportFormat = "markdown";
+
+/**
+ * Формат приходит из недоверенного callback (T-014), поэтому реестр
+ * индексируется только после проверки: неизвестное значение — `ValidationError`,
+ * а не `undefined`-рендерер и невнятный `TypeError`.
+ */
+function resolveRenderer(format: string): ExportRenderer {
+  if (!isExportFormat(format)) {
+    throw new ValidationError("неизвестный формат экспорта");
+  }
+  return EXPORT_RENDERERS[format];
+}
 
 /** Результат экспорта: файл отправлен либо книга пуста и файл не создавался. */
 export type ExportResult =
@@ -47,7 +60,7 @@ export interface ExportServiceDeps {
   now?: () => Date;
 }
 
-export type ExportScope = "book" | "chapter";
+export type { ExportScope };
 
 export interface ExportService {
   /** Экспортирует всю книгу владельца в порядке `position`. */
@@ -126,13 +139,13 @@ export function createExportService({
         return { kind: "empty-book", bookTitle };
       }
 
-      const renderer = EXPORT_RENDERERS[format];
+      const renderer = resolveRenderer(format);
       const data = await renderer.renderBook(book.title, bookChapters);
       const filename = renderer.fileName(book.title, now(), "book");
       await sendExport(renderer, chatId, "book", filename, data, bookChapters.length);
       return {
         kind: "sent",
-        format,
+        format: renderer.format,
         filename,
         mimeType: renderer.mimeType,
         data,
@@ -145,13 +158,13 @@ export function createExportService({
         throw new NotFoundError("chapter", chapterId);
       }
 
-      const renderer = EXPORT_RENDERERS[format];
+      const renderer = resolveRenderer(format);
       const data = await renderer.renderChapter(chapter);
       const filename = renderer.fileName(chapter.title, now(), "chapter");
       await sendExport(renderer, chatId, "chapter", filename, data, 1);
       return {
         kind: "sent",
-        format,
+        format: renderer.format,
         filename,
         mimeType: renderer.mimeType,
         data,

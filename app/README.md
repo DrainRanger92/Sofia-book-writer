@@ -40,8 +40,9 @@ well-formed XML, заголовки и текст. Открытие в LibreOffi
 пилота, потому что предупреждение о повреждении зависит от версии Writer и
 операционной системы.
 
-Пока меню `/export` не подключено к боту (T-014), файл для проверки собирается
-рендерером напрямую — без базы, токена и сети:
+Меню `/export` в боте (T-014) собирает DOCX из актуального текста книги или
+главы. Для проверки рендерера без базы, токена и сети файл можно собрать
+напрямую:
 
 ```sh
 npx tsx -e "import { writeFile } from 'node:fs/promises'; import { renderBookDocx } from './src/adapters/export/docx.ts'; void (async () => { const data = await renderBookDocx('Пилотная книга', [{ title: 'Глава 1', position: 0, text: 'Проверка кириллицы: ёжик, «София», Йошкар-Ола.' }, { title: 'Глава 2', position: 1, text: 'Второй абзац.' }]); await writeFile('/tmp/sofia-pilot.docx', data); })();"
@@ -65,7 +66,7 @@ npx tsx -e "import { writeFile } from 'node:fs/promises'; import { renderBookDoc
 - [ ] DOCX всей книги открывается в LibreOffice Writer без предупреждения о
       повреждении; заголовок книги, главы и кириллический текст на месте.
 - [ ] DOCX одной главы открывается так же и не содержит остальных глав книги.
-- [ ] Файл, отправленный ботом после подключения меню экспорта (T-014),
+- [ ] Файл, полученный через `/export` (книга → «вся книга» → DOCX),
       называется `<слаг>-YYYY-MM-DD.docx`, тип —
       `application/vnd.openxmlformats-officedocument.wordprocessingml.document`.
 - [ ] После отправки в `EXPORT_DIR` (`./data/exports`) не остаётся временных

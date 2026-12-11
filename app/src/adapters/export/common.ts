@@ -55,8 +55,15 @@ const TRANSLITERATION: Record<string, string> = {
 /** Глава в объёме, который нужен рендерерам; текст уже канонический. */
 export type RenderableChapter = Pick<Chapter, "title" | "position" | "text">;
 
+/**
+ * Что экспортируем: всю книгу или одну главу. Один тип на меню (T-014),
+ * рендереры (имя файла) и сервис экспорта, чтобы «book»/«chapter» не
+ * дублировались в трёх местах.
+ */
+export type ExportScope = "book" | "chapter";
+
 /** Куда падает имя файла, если в названии нет ни букв, ни цифр. */
-export type FileNameFallback = "book" | "chapter";
+export type FileNameFallback = ExportScope;
 
 /**
  * Приводит заголовок к одной строке: переводы строк и повторные пробелы

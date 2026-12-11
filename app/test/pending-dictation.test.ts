@@ -31,6 +31,7 @@ import {
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
 import { createFakeEditService } from "./helpers/edits.js";
+import { createFakeExportService } from "./helpers/export.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 940_001;
@@ -130,6 +131,7 @@ describe("отложенная расшифровка (T-019)", () => {
       chapters: app.chapters,
       dictation: dictation.service,
       edits: createFakeEditService(),
+      exporter: createFakeExportService(),
       messaging,
       logger,
     });

@@ -5,6 +5,7 @@
 import { splitParagraphs } from "../../domain/edit-plan.js";
 import type { PlanningFailureReason } from "../../domain/errors.js";
 import type { BookList, BookStructure, EditPlan, EditStatus } from "../../domain/types.js";
+import type { ExportScope } from "../export/common.js";
 
 export const BOOK_NOT_FOUND = "Книга не найдена.";
 
@@ -116,12 +117,14 @@ export const HELP_TEXT = [
   "/edit Инструкция — правка активной главы: план покажу до применения",
   "/edit без текста — следующее голосовое станет инструкцией правки",
   "/undo — отменить последнюю применённую правку активной главы",
+  "/export — экспорт книги или главы в Markdown или DOCX",
   "",
   "Кнопки под сообщением:",
   "«📚 Мои книги» — список ваших книг и переключение активной",
   "«📖 Главы» — главы активной книги, выбор и перестановка",
   "«➕ Новая книга» и «➕ Новая глава» — подсказки, как создать",
   "«📊 Структура» — структура активной книги с объёмом",
+  "«📤 Экспорт» — выбрать книгу, всю книгу или главу и формат файла",
   "«✏️ Правка голосом» — следующее голосовое станет инструкцией правки",
   "«❓ Помощь» — эта справка",
   "",
@@ -540,3 +543,30 @@ export function exportEmptyBookText(bookTitle: string): string {
     "Добавьте главу: /chapter_new Название",
   ].join(" ");
 }
+
+/** Книг нет вовсе: меню экспорта показывает подсказку, а не пустую клавиатуру. */
+export const EXPORT_NO_BOOKS =
+  "У вас пока нет книг — экспортировать нечего. Создайте книгу: /book_new Название";
+
+/** Первый шаг `/export`: выбор книги владельца. */
+export const EXPORT_CHOOSE_BOOK =
+  "📤 Что экспортировать? Выберите книгу кнопкой ниже.";
+
+/** Второй шаг: вся книга или одна глава. */
+export function exportChooseScopeText(bookTitle: string): string {
+  return `📤 Книга «${bookTitle}». Экспортировать всю книгу или одну главу?`;
+}
+
+/** Третий шаг для главы: только главы выбранной книги. */
+export function exportChooseChapterText(bookTitle: string): string {
+  return `📤 Глава книги «${bookTitle}». Выберите главу кнопкой ниже.`;
+}
+
+/** Третий шаг: формат файла для книги или главы. */
+export function exportChooseFormatText(title: string, scope: ExportScope): string {
+  const what = scope === "book" ? "книги" : "главы";
+  return `📤 Формат для ${what} «${title}»: Markdown (.md) или DOCX (.docx).`;
+}
+
+/** «Отмена» завершает сценарий: выбор ни на что не влияет, данные не меняются. */
+export const EXPORT_CANCELLED = "Экспорт отменён. Данные не изменены.";

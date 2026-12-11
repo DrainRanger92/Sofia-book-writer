@@ -62,6 +62,11 @@ export interface ChapterService {
   /** Активная глава; `null` — нет активной книги или выбранной главы. */
   getActiveChapter(ownerId: string): Promise<Chapter | null>;
   /**
+   * Глава владельца по id — нужна меню экспорта (T-014), где глава выбирается
+   * кнопкой, а не через активную книгу. `NotFoundError` — чужая или исчезла.
+   */
+  getChapter(ownerId: string, chapterId: string): Promise<Chapter>;
+  /**
    * Структура книги: главы в порядке `position`, слова по каждой и итог.
    * `bookId` не задан — берётся активная книга; `null` — активной книги нет.
    */
@@ -216,6 +221,10 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
         return null;
       }
       return chapter;
+    },
+
+    async getChapter(ownerId, chapterId) {
+      return findChapter(ownerId, chapterId);
     },
 
     async getStructure(ownerId, bookId = null) {

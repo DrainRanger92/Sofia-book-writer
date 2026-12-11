@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { createTelegramBot, type TelegramBotHandle } from "./adapters/telegram/bot.js";
 import { createAsrAdapter } from "./adapters/asr.js";
 import { createFileAudioStorage } from "./adapters/audio/store.js";
+import { createFileExportStorage } from "./adapters/export/store.js";
 import { createLlmAdapter } from "./adapters/llm.js";
 import { ConfigError, describeConfig, loadConfig, type Config } from "./config.js";
 import { closePool, createPool } from "./db/pool.js";
@@ -18,6 +19,7 @@ import { createBookService } from "./services/books.js";
 import { createChapterService } from "./services/chapters.js";
 import { createDictationService } from "./services/dictation.js";
 import { createEditService } from "./services/edits.js";
+import { createExportService } from "./services/export.js";
 import { createIntakeService } from "./services/intake.js";
 import {
   createRetentionService,
@@ -177,6 +179,14 @@ export async function main(): Promise<void> {
             chapters,
             edits: repositories.edits,
             transactions,
+            logger,
+          }),
+          // Экспорт (T-014): временный файл в EXPORT_DIR удаляется после отправки.
+          exporter: createExportService({
+            books: repositories.books,
+            chapters: repositories.chapters,
+            storage: createFileExportStorage(config.exportDir),
+            messaging,
             logger,
           }),
           messaging,

@@ -17,7 +17,8 @@ import {
   EXPORT_FILE_MODE,
   type ExportStorageFs,
 } from "../src/adapters/export/store.js";
-import { NotFoundError } from "../src/domain/errors.js";
+import { NotFoundError, ValidationError } from "../src/domain/errors.js";
+import type { ExportFormat } from "../src/adapters/export/renderers.js";
 import type { Author, Book, Chapter } from "../src/domain/types.js";
 import { createExportService, type ExportService } from "../src/services/export.js";
 import {
@@ -328,6 +329,22 @@ describe("ExportService (T-012)", () => {
     await expect(
       service.exportBook(author.id, CHAT_ID, "00000000-0000-4000-8000-000000000000"),
     ).rejects.toBeInstanceOf(NotFoundError);
+
+    expect(messaging.documents).toHaveLength(0);
+    expect(messaging.sent).toHaveLength(0);
+    await expect(readdir(directory)).resolves.toEqual([]);
+  });
+
+  it("неизвестный формат из callback не доходит до реестра рендереров", async () => {
+    const { book } = await createBookWithChapters("Книга", [
+      { title: "Глава", text: "Текст." },
+    ]);
+
+    // Формат приходит из недоверенного callback (T-014): неизвестное значение —
+    // ошибка валидации, а не undefined-рендерер и невнятный TypeError.
+    await expect(
+      service.exportBook(author.id, CHAT_ID, book.id, "pdf" as ExportFormat),
+    ).rejects.toBeInstanceOf(ValidationError);
 
     expect(messaging.documents).toHaveLength(0);
     expect(messaging.sent).toHaveLength(0);

@@ -1,10 +1,14 @@
-import type { Book, BookList, BookStructure } from "../../domain/types.js";
+import type { Book, BookList, BookStructure, ChapterSummary } from "../../domain/types.js";
+import type { ExportScope } from "../export/common.js";
+import type { ExportFormat } from "../export/renderers.js";
 import type { InlineButton, InlineKeyboard } from "../../ports/messaging.js";
 import {
+  EXPORT_CANCEL,
   MENU_BOOKS,
   MENU_CHAPTER_NEW,
   MENU_CHAPTERS,
   MENU_EDIT,
+  MENU_EXPORT,
   MENU_HELP,
   MENU_NEW,
   MENU_STRUCTURE,
@@ -13,6 +17,11 @@ import {
   chapterSelectCallback,
   editCancelCallback,
   editConfirmCallback,
+  exportBookCallback,
+  exportChapterCallback,
+  exportChapterListCallback,
+  exportFormatCallback,
+  exportWholeBookCallback,
 } from "./callback-data.js";
 
 /** Длинные названия обрезаются, чтобы кнопка оставалась читаемой. */
@@ -35,8 +44,8 @@ export function mainMenuKeyboard(): InlineKeyboard {
   return [
     [button("📚 Мои книги", MENU_BOOKS), button("📖 Главы", MENU_CHAPTERS)],
     [button("➕ Новая книга", MENU_NEW), button("➕ Новая глава", MENU_CHAPTER_NEW)],
-    [button("📊 Структура", MENU_STRUCTURE), button("❓ Помощь", MENU_HELP)],
-    [button("✏️ Правка голосом", MENU_EDIT)],
+    [button("📊 Структура", MENU_STRUCTURE), button("📤 Экспорт", MENU_EXPORT)],
+    [button("✏️ Правка голосом", MENU_EDIT), button("❓ Помощь", MENU_HELP)],
   ];
 }
 
@@ -105,4 +114,71 @@ export function chaptersKeyboard(structure: BookStructure): InlineKeyboard {
     button("📊 Структура", MENU_STRUCTURE),
   ]);
   return rows;
+}
+
+/** Ряд «❌ Отмена» есть на каждом шаге экспорта: сценарий завершается в меню. */
+function exportCancelRow(): InlineButton[] {
+  return [button("❌ Отмена", EXPORT_CANCEL)];
+}
+
+/** Шаг без выбора (например, в книге нет глав): остаётся только отмена. */
+export function exportCancelKeyboard(): InlineKeyboard {
+  return [exportCancelRow()];
+}
+
+/**
+ * Шаг 1 меню экспорта: книги автора без отметки активной — экспорт не зависит
+ * от активной книги, важен только выбор. Callback-данные содержат id книги.
+ */
+export function exportBooksKeyboard(books: readonly Book[]): InlineKeyboard {
+  return [
+    ...books.map((book) => [button(truncateTitle(book.title), exportBookCallback(book.id))]),
+    exportCancelRow(),
+  ];
+}
+
+/** Шаг 2: всю книгу или одну главу выбранной книги. */
+export function exportScopeKeyboard(bookId: string): InlineKeyboard {
+  return [
+    [
+      button("📘 Вся книга", exportWholeBookCallback(bookId)),
+      button("📄 Только глава", exportChapterListCallback(bookId)),
+    ],
+    exportCancelRow(),
+  ];
+}
+
+/**
+ * Шаг 3 для главы: только главы выбранной книги. Кнопки не отмечают активную
+ * главу — экспорт её не требует.
+ */
+export function exportChaptersKeyboard(
+  chapters: readonly ChapterSummary[],
+): InlineKeyboard {
+  return [
+    ...chapters.map((chapter, index) => [
+      button(
+        truncateTitle(`${index + 1}. ${chapter.title}`),
+        exportChapterCallback(chapter.id),
+      ),
+    ]),
+    exportCancelRow(),
+  ];
+}
+
+/** Шаг 3: формат файла. `targetId` — книга или глава, выбранная на шагах выше. */
+export function exportFormatKeyboard(
+  scope: ExportScope,
+  targetId: string,
+): InlineKeyboard {
+  const formats: readonly [ExportFormat, string][] = [
+    ["markdown", "📝 Markdown"],
+    ["docx", "📄 DOCX"],
+  ];
+  return [
+    formats.map(([format, label]) =>
+      button(label, exportFormatCallback(scope, targetId, format)),
+    ),
+    exportCancelRow(),
+  ];
 }

@@ -39,6 +39,7 @@ import {
   createTestDictation,
 } from "./helpers/dictation.js";
 import { createTestEditService } from "./helpers/edits.js";
+import { createFakeExportService } from "./helpers/export.js";
 import {
   createCapturingLogger,
   createFakeMessagingPort,
@@ -139,6 +140,7 @@ describe("роутер: правки голосом и текстом (T-010)", 
       chapters: app.chapters,
       dictation: dictation.service,
       edits: edits.service,
+      exporter: createFakeExportService(),
       messaging,
       logger,
     });

@@ -29,6 +29,11 @@ import {
   booksKeyboard,
   chaptersKeyboard,
   editDecisionKeyboard,
+  exportBooksKeyboard,
+  exportCancelKeyboard,
+  exportChaptersKeyboard,
+  exportFormatKeyboard,
+  exportScopeKeyboard,
   mainMenuKeyboard,
 } from "../adapters/telegram/keyboards.js";
 import {
@@ -56,6 +61,9 @@ import {
   EDIT_STALE,
   EDIT_UNDO_CHAPTER_CHANGED,
   EDIT_VOICE_PROMPT,
+  EXPORT_CANCELLED,
+  EXPORT_CHOOSE_BOOK,
+  EXPORT_NO_BOOKS,
   FORMATTING_FAILED,
   HELP_TEXT,
   INTERNAL_ERROR,
@@ -84,6 +92,10 @@ import {
   editPreviewLines,
   editProposedText,
   editUndoneText,
+  exportChooseChapterText,
+  exportChooseFormatText,
+  exportChooseScopeText,
+  exportEmptyBookText,
   invalidTitleText,
   pendingAppliedText,
   pendingEmptyBookText,
@@ -103,6 +115,8 @@ import type {
   VoiceIntakeRejection,
 } from "./dictation.js";
 import type { EditProposeResult, EditService } from "./edits.js";
+import type { ExportScope, ExportService } from "./export.js";
+import type { ExportFormat } from "../adapters/export/renderers.js";
 
 export interface RouterDeps {
   authors: AuthorService;
@@ -112,6 +126,8 @@ export interface RouterDeps {
   dictation: DictationService;
   /** Правки голосом и текстом: план → подтверждение/отказ. */
   edits: EditService;
+  /** Экспорт книги/главы в Markdown/DOCX: файл уходит в чат (T-014). */
+  exporter: ExportService;
   messaging: MessagingPort;
   logger: Logger;
 }
@@ -245,7 +261,7 @@ export function resolveChapter(
 }
 
 export function createRouter(deps: RouterDeps): Router {
-  const { authors, books, chapters, dictation, edits, messaging, logger } = deps;
+  const { authors, books, chapters, dictation, edits, exporter, messaging, logger } = deps;
 
   async function send(
     chatId: number,
@@ -452,6 +468,111 @@ export function createRouter(deps: RouterDeps): Router {
     await send(chatId, structureText(structure), chaptersKeyboard(structure));
   }
 
+  /**
+   * Меню экспорта (T-014). Шаг 1: только книги владельца. Активная книга и
+   * глава не нужны — выбор целиком задаётся кнопками.
+   */
+  async function showExportBooks(author: Author, chatId: number): Promise<void> {
+    const list = await books.listBooks(author.id);
+    if (list.books.length === 0) {
+      await send(chatId, EXPORT_NO_BOOKS, mainMenuKeyboard());
+      return;
+    }
+    await send(chatId, EXPORT_CHOOSE_BOOK, exportBooksKeyboard(list.books));
+  }
+
+  /**
+   * Шаг 2: всю книгу или одну главу. Книга читается с `ownerId`, поэтому
+   * чужой/устаревший id даёт `NotFoundError` → «Книга не найдена.» без названий.
+   */
+  async function showExportScope(
+    author: Author,
+    chatId: number,
+    bookId: string,
+  ): Promise<void> {
+    const structure = await chapters.getStructure(author.id, bookId);
+    if (structure === null) {
+      await send(chatId, BOOK_NOT_FOUND, mainMenuKeyboard());
+      return;
+    }
+    await send(
+      chatId,
+      exportChooseScopeText(structure.book.title),
+      exportScopeKeyboard(bookId),
+    );
+  }
+
+  /** Шаг 3 для главы: только главы выбранной книги владельца. */
+  async function showExportChapters(
+    author: Author,
+    chatId: number,
+    bookId: string,
+  ): Promise<void> {
+    const structure = await chapters.getStructure(author.id, bookId);
+    if (structure === null) {
+      await send(chatId, BOOK_NOT_FOUND, mainMenuKeyboard());
+      return;
+    }
+    if (structure.chapters.length === 0) {
+      await send(chatId, exportEmptyBookText(structure.book.title), exportCancelKeyboard());
+      return;
+    }
+    await send(
+      chatId,
+      exportChooseChapterText(structure.book.title),
+      exportChaptersKeyboard(structure.chapters),
+    );
+  }
+
+  /**
+   * Шаг 3 для формата: перед показом кнопок проверяем владельца выбранной книги
+   * или главы. Подделанный callback не раскрывает данные — только «не найдено».
+   */
+  async function showExportFormat(
+    author: Author,
+    chatId: number,
+    scope: ExportScope,
+    targetId: string,
+  ): Promise<void> {
+    if (scope === "book") {
+      const structure = await chapters.getStructure(author.id, targetId);
+      if (structure === null) {
+        await send(chatId, BOOK_NOT_FOUND, mainMenuKeyboard());
+        return;
+      }
+      await send(
+        chatId,
+        exportChooseFormatText(structure.book.title, "book"),
+        exportFormatKeyboard("book", targetId),
+      );
+      return;
+    }
+    const chapter = await chapters.getChapter(author.id, targetId);
+    await send(
+      chatId,
+      exportChooseFormatText(chapter.title, "chapter"),
+      exportFormatKeyboard("chapter", targetId),
+    );
+  }
+
+  /**
+   * Шаг 4: сервис экспорта сам читает книгу/главу с `ownerId`, рендерит формат и
+   * удаляет временный файл после `sendDocument`. Чужой id даёт `NotFoundError`.
+   */
+  async function exportByCallback(
+    author: Author,
+    chatId: number,
+    scope: ExportScope,
+    targetId: string,
+    format: ExportFormat,
+  ): Promise<void> {
+    if (scope === "book") {
+      await exporter.exportBook(author.id, chatId, targetId, format);
+      return;
+    }
+    await exporter.exportChapter(author.id, chatId, targetId, format);
+  }
+
   async function createChapter(
     author: Author,
     chatId: number,
@@ -645,6 +766,9 @@ export function createRouter(deps: RouterDeps): Router {
         return;
       case "undo":
         await undoLastEdit(author, event.chatId);
+        return;
+      case "export":
+        await showExportBooks(author, event.chatId);
         return;
       default:
         await send(event.chatId, UNKNOWN_COMMAND, mainMenuKeyboard());
@@ -881,6 +1005,9 @@ export function createRouter(deps: RouterDeps): Router {
       case "edit":
         await startEdit(author, event.chatId, "");
         return;
+      case "export":
+        await showExportBooks(author, event.chatId);
+        return;
     }
   }
 
@@ -1049,6 +1176,38 @@ export function createRouter(deps: RouterDeps): Router {
           return;
         case "edit-cancel":
           await cancelEditByCallback(author, event.chatId, callback.id, action.editId);
+          return;
+        case "export-book":
+          await showExportScope(author, event.chatId, action.bookId);
+          await messaging.answerCallback(callback.id);
+          return;
+        case "export-whole-book":
+          await showExportFormat(author, event.chatId, "book", action.bookId);
+          await messaging.answerCallback(callback.id);
+          return;
+        case "export-chapter-list":
+          await showExportChapters(author, event.chatId, action.bookId);
+          await messaging.answerCallback(callback.id);
+          return;
+        case "export-chapter":
+          await showExportFormat(author, event.chatId, "chapter", action.chapterId);
+          await messaging.answerCallback(callback.id);
+          return;
+        case "export-format":
+          // Файл отправляет сервис экспорта; ответ на callback — после отправки,
+          // чтобы ошибка «не найдено» ушла автором из общего обработчика.
+          await exportByCallback(
+            author,
+            event.chatId,
+            action.scope,
+            action.targetId,
+            action.format,
+          );
+          await messaging.answerCallback(callback.id);
+          return;
+        case "export-cancel":
+          await messaging.answerCallback(callback.id);
+          await send(event.chatId, EXPORT_CANCELLED, mainMenuKeyboard());
           return;
       }
     } catch (error) {

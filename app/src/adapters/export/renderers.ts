@@ -6,7 +6,7 @@
  * файла. Markdown отдаёт UTF-8 строку, DOCX — OOXML-архив; оба варианта
  * асинхронные, потому что `Packer.toBuffer` у `docx` асинхронный.
  */
-import type { RenderableChapter } from "./common.js";
+import type { ExportScope, RenderableChapter } from "./common.js";
 import {
   DOCX_EXTENSION,
   DOCX_MIME_TYPE,
@@ -33,7 +33,7 @@ export interface ExportRenderer {
   readonly extension: string;
   renderBook(bookTitle: string, chapters: readonly RenderableChapter[]): Promise<Uint8Array>;
   renderChapter(chapter: RenderableChapter): Promise<Uint8Array>;
-  fileName(title: string, date: Date, fallback: "book" | "chapter"): string;
+  fileName(title: string, date: Date, fallback: ExportScope): string;
 }
 
 const encoder = new TextEncoder();
@@ -66,7 +66,11 @@ export const EXPORT_RENDERERS: Readonly<Record<ExportFormat, ExportRenderer>> = 
   docx: docxRenderer,
 };
 
-/** Проверка значения из callback/меню: всё, кроме `docx`, — Markdown. */
+/**
+ * Проверка формата из недоверенного источника (callback меню экспорта, T-014).
+ * Формат приходит из update, поэтому реестр индексируется только после этой
+ * проверки; сюда попадают ровно `markdown` и `docx`.
+ */
 export function isExportFormat(value: string): value is ExportFormat {
   return value === "markdown" || value === "docx";
 }
