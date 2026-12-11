@@ -4,7 +4,8 @@
 каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
 командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка,
 правки с подтверждением и отмена последней правки уже в коде (T-006…T-011,
-T-018, T-019); экспорт — следующие задачи (T-012…T-017).
+T-018, T-019); экспорт Markdown книги и главы с отправкой файла в чат — в коде
+(T-012), дальше DOCX и меню форматов (T-013…T-017).
 
 ## Стек
 
@@ -53,6 +54,7 @@ src/
   ports/audio.ts      # AudioStoragePort: сохранить/удалить исходное аудио
   ports/asr.ts        # AsrPort: аудио + MIME → текст расшифровки; ASR_LANGUAGE
   ports/llm.ts        # LlmPort: formatTranscript и planEdit → EditPlan; переэкспорт типов
+  ports/export.ts     # ExportStoragePort: временный файл экспорта
   services/authors.ts # ensureAuthor по telegram_id, обновление профиля
   services/books.ts   # создание/список/переключение/удаление книг
   services/chapters.ts# главы, перестановка, активная глава, структура с объёмом
@@ -61,10 +63,14 @@ src/
   services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
   services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
   services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ, /undo
+  services/export.ts  # экспорт книги/главы в Markdown: рендер, файл, sendDocument, очистка
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
   adapters/audio/
     store.ts          # AUDIO_DIR, имена UUID, файлы 0600, каталог 0700
+  adapters/export/
+    markdown.ts       # чистый рендерер Markdown: `# Книга`/`## Глава`, слаг, имя файла
+    store.ts          # EXPORT_DIR, временный файл 0600, каталог 0700, удаление
   adapters/asr.ts     # ASR: Gemini + один повтор по бюджету p95 + fallback Groq
   adapters/asr-http.ts # ASR-исходы попытки поверх общих HTTP-хелперов
   adapters/http.ts    # общие для ASR/LLM: fetch с таймаутом, классификация 429/5xx, JSON
@@ -87,7 +93,7 @@ scripts/
   copy-migrations.mjs # копирует SQL в dist при сборке
 ```
 
-Дальше по плану (T-012…T-017): `adapters/` (export), `services/` (export),
+Дальше по плану (T-013…T-017): `adapters/export/docx.ts`, меню экспорта,
 `scripts/latency-report.ts`.
 Тесты — в `test/` (`*.test.ts`).
 
@@ -195,6 +201,21 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   блокировки по-настоящему, поэтому базовые сценарии проверяются на нём, а
   поведение транзакций на живом Postgres — opt-in тестом
   `test/edit-transaction-live.test.ts` (`TEST_DATABASE_URL`).
+- Экспорт (T-012): `ExportService` читает книгу/главу только по `ownerId`;
+  Markdown собирает чистый рендерер `adapters/export/markdown.ts` —
+  `# Книга`, `## Глава`, текст в порядке `position` (для одной главы —
+  `# Глава` и текст). Заголовки книги и глав схлопываются в одну строку, чтобы
+  перевод строки в названии не создал поддельный заголовок. Имя файла —
+  транслит-слаг названия и дата UTC (`moya-kniga-2026-02-14.md`), содержимое —
+  UTF-8, MIME — `text/markdown`; отправка идёт через
+  `MessagingPort.sendDocument`. Временный файл пишется в `EXPORT_DIR`
+  (`./data/exports`, файл 0600, каталог 0700) и удаляется в `finally` после
+  отправки и при её ошибке, поэтому мусора в каталоге не остаётся. Пустая книга
+  (нет глав) даёт понятное сообщение без файла; чужая/неизвестная книга или
+  глава — `NotFoundError` до создания файла и без раскрытия данных. В логах
+  только тип экспорта, число глав и объём, без названий и текста рукописи.
+  Тесты — `test/export.test.ts` на `pg-mem`, фейковом `MessagingPort` и
+  временном каталоге, без сети и токенов.
 
 ## Правила
 

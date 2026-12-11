@@ -528,3 +528,15 @@ export function editAppliedText(
 export function editUndoneText(chapterTitle: string, restoredWords: number): string {
   return `Правка отменена: глава «${chapterTitle}» восстановлена — ${wordsLabel(restoredWords)}.`;
 }
+
+/**
+ * Пустая книга: глав нет, поэтому файл не создаётся — автору не нужен пустой
+ * документ. Сообщение объясняет, что экспортировать нечего и что сделать.
+ */
+export function exportEmptyBookText(bookTitle: string): string {
+  const title = bookTitle.trim().replace(/\s+/gu, " ");
+  return [
+    `В книге «${title}» пока нет глав — экспортировать нечего.`,
+    "Добавьте главу: /chapter_new Название",
+  ].join(" ");
+}
