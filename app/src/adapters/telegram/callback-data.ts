@@ -40,11 +40,17 @@ const EXPORT_FORMAT_PREFIX = "exp:f:";
 /** Отмена сценария: данные не меняются, автор возвращается в меню. */
 export const EXPORT_CANCEL = "exp:x";
 
-/** Короткие метки формата в callback: `exp:f:b:<uuid>:md` укладывается в 64 байта. */
-const FORMAT_MARKERS: Readonly<Record<string, ExportFormat>> = {
-  md: "markdown",
-  docx: "docx",
-};
+/**
+ * Короткие метки формата в callback: `exp:f:b:<uuid>:md` укладывается в 64 байта.
+ *
+ * `Map`, а не объект: метка приходит из недоверенного payload, и `constructor`,
+ * `__proto__` или `toString` из прототипа не должны выглядеть известным форматом
+ * (T-015 — аудит изоляции и недоверенных callback).
+ */
+const FORMAT_MARKERS: ReadonlyMap<string, ExportFormat> = new Map([
+  ["md", "markdown"],
+  ["docx", "docx"],
+]);
 
 const FORMAT_TO_MARKER: Readonly<Record<ExportFormat, string>> = {
   markdown: "md",
@@ -215,7 +221,7 @@ export function parseCallbackData(data: string): CallbackAction | null {
       return null;
     }
     const targetId = rawTargetId === undefined ? null : uuidOrNull(rawTargetId);
-    const format = formatMarker === undefined ? undefined : FORMAT_MARKERS[formatMarker];
+    const format = formatMarker === undefined ? undefined : FORMAT_MARKERS.get(formatMarker);
     if (targetId === null || format === undefined) {
       return null;
     }
