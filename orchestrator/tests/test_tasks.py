@@ -270,3 +270,160 @@ def test_lint_ignores_commented_task_example(repo):
     )
     assert lint(repo) == []
     assert load_tasks(repo) == []
+
+
+# --- T-024: полные ID, неоднозначность и пустой каскад ---------------------
+
+
+def test_lint_allows_same_ids_in_different_specs(dup_repo):
+    assert lint(dup_repo) == []
+
+
+def test_parse_ref_forms():
+    import pytest
+
+    from aidevteam.tasks import parse_ref
+
+    assert parse_ref("T-006") == (None, "T-006")
+    assert parse_ref("003-tma/T-006") == ("003-tma", "T-006")
+    with pytest.raises(ValueError, match="неверный ID"):
+        parse_ref("003-tma")
+    with pytest.raises(ValueError, match="неверный ID"):
+        parse_ref("specs/003-tma/tasks.md")
+
+
+def test_resolve_full_id_uses_spec(dup_repo):
+    from aidevteam.tasks import resolve_task
+
+    task = resolve_task(dup_repo, "003-tma/T-006")
+    assert (task.spec, task.id) == ("003-tma", "T-006")
+    assert resolve_task(dup_repo, "001-mvp/T-006").status == "done"
+
+
+def test_resolve_short_id_ambiguous_lists_candidates(dup_repo):
+    import pytest
+
+    from aidevteam.tasks import resolve_task
+
+    with pytest.raises(ValueError) as err:
+        resolve_task(dup_repo, "T-001")
+    message = str(err.value)
+    assert "001-mvp/T-001" in message and "003-tma/T-001" in message
+    assert "уточните спеку" in message
+
+
+def test_resolve_unknown_spec_and_task(dup_repo):
+    import pytest
+
+    from aidevteam.tasks import resolve_task
+
+    with pytest.raises(ValueError, match="009-nope"):
+        resolve_task(dup_repo, "009-nope/T-001")
+    with pytest.raises(ValueError, match="T-099"):
+        resolve_task(dup_repo, "003-tma/T-099")
+
+
+def test_move_full_id_does_not_touch_other_spec(dup_repo):
+    from aidevteam.tasks import move_task
+
+    other = dup_repo / "specs" / "001-mvp" / "tasks.md"
+    before = other.read_text(encoding="utf-8")
+    moved = move_task(dup_repo, "003-tma/T-006", "current")
+    assert [(t.spec, t.id) for t in moved] == [("003-tma", "T-006")]
+    assert other.read_text(encoding="utf-8") == before
+    tma = {t.id: t for t in load_tasks(dup_repo) if t.spec == "003-tma"}
+    assert tma["T-006"].bucket == "current"
+    assert lint(dup_repo) == []
+
+
+def test_move_full_id_to_backlog_cascades(dup_repo):
+    from aidevteam.tasks import move_task
+
+    moved = move_task(dup_repo, "003-tma/T-001", "backlog")
+    assert [(t.spec, t.id) for t in moved] == [
+        ("003-tma", "T-001"),
+        ("003-tma", "T-005"),
+    ]
+    assert [t.id for t in load_tasks(dup_repo) if t.spec == "003-tma"] == [
+        "T-001", "T-005", "T-006",
+    ]
+    assert lint(dup_repo) == []
+
+
+def test_move_unique_short_id_still_works(dup_repo):
+    from aidevteam.tasks import move_task
+
+    moved = move_task(dup_repo, "T-005", "backlog")
+    assert [(t.spec, t.id) for t in moved] == [("003-tma", "T-005")]
+    assert lint(dup_repo) == []
+
+
+def test_move_ambiguous_short_id_changes_nothing(dup_repo):
+    import pytest
+
+    from aidevteam.tasks import move_task
+
+    files = sorted((dup_repo / "specs").glob("*/tasks.md"))
+    before = {p: p.read_text(encoding="utf-8") for p in files}
+    with pytest.raises(ValueError, match="уточните спеку"):
+        move_task(dup_repo, "T-001", "backlog")
+    assert {p: p.read_text(encoding="utf-8") for p in files} == before
+
+
+def test_move_empty_cascade_does_not_write(dup_repo):
+    from aidevteam.tasks import move_task, resolve_task
+
+    mark_done(resolve_task(dup_repo, "003-tma/T-005"))
+    path = dup_repo / "specs" / "003-tma" / "tasks.md"
+    before = path.read_text(encoding="utf-8")
+    assert move_task(dup_repo, "003-tma/T-005", "backlog") == []
+    assert path.read_text(encoding="utf-8") == before
+
+
+def test_reorder_before_with_full_ids(dup_repo):
+    from aidevteam.tasks import reorder_task
+
+    moved = reorder_task(dup_repo, "003-tma/T-006", "before", "003-tma/T-005")
+    assert (moved.spec, moved.id, moved.bucket) == ("003-tma", "T-006", "current")
+    assert [t.id for t in load_tasks(dup_repo) if t.spec == "003-tma"] == [
+        "T-001", "T-006", "T-005",
+    ]
+
+
+def test_reorder_after_with_full_ids(dup_repo):
+    from aidevteam.tasks import reorder_task
+
+    moved = reorder_task(dup_repo, "003-tma/T-006", "after", "003-tma/T-001")
+    assert (moved.spec, moved.id) == ("003-tma", "T-006")
+    assert [t.id for t in load_tasks(dup_repo) if t.spec == "003-tma"] == [
+        "T-001", "T-006", "T-005",
+    ]
+
+
+def test_reorder_requires_one_spec(dup_repo):
+    import pytest
+
+    from aidevteam.tasks import reorder_task
+
+    with pytest.raises(ValueError, match="одной спеки"):
+        reorder_task(dup_repo, "003-tma/T-006", "before", "001-mvp/T-003")
+
+
+def test_pull_from_backlog_with_duplicate_ids(dup_repo):
+    from aidevteam.tasks import pull_from_backlog, resolve_task
+
+    finished = {
+        ("001-mvp", "T-001"), ("001-mvp", "T-002"), ("001-mvp", "T-003"),
+        ("003-tma", "T-001"), ("003-tma", "T-005"),
+    }
+    for spec, tid in finished:
+        mark_done(resolve_task(dup_repo, f"{spec}/{tid}"))
+    assert pending_current(load_tasks(dup_repo)) == []
+    pulled = pull_from_backlog(dup_repo)
+    # короткий T-006 здесь указывает на done-задачу 001-mvp: нужен полный ID
+    assert pulled is not None
+    assert (pulled.spec, pulled.id, pulled.bucket) == ("003-tma", "T-006", "current")
+    assert lint(dup_repo) == []
+    assert [t.id for t in load_tasks(dup_repo) if t.spec == "003-tma"] == [
+        "T-001", "T-005", "T-006",
+    ]

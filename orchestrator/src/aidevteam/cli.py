@@ -16,7 +16,10 @@ COMMANDS: dict[str, str] = {
     "init": "явный bootstrap окружения",
     "list": "просмотр артефактов: tasks | specs | skills | memory",
     "show": "карточка артефакта: show task <ID>",
-    "move": "move T-007 current|backlog | move T-007 before|after T-006",
+    "move": (
+        "move <spec>/T-ID current|backlog | "
+        "move <spec>/T-ID before|after <spec>/T-ID"
+    ),
     "add": 'intake: add | add task "…" | add story "Как <роль>, я хочу…"',
     "refine": "диалог с аналитиком по черновику: refine <ID>",
     "plan": "оформить черновики в задачи: plan [D-ID] (без цикла)",
@@ -59,7 +62,9 @@ def print_help() -> None:
     print("Использование: aidevteam <команда> [опции]\n")
     for name, desc in COMMANDS.items():
         print(f"  {name:<10} {desc}")
-    print("\nКоды выхода: 0 — успех, 1 — preflight/гейт, 2 — авария цикла")
+    print("\nID задач: T-NNN уникален только внутри спеки — при дублях укажите"
+          " полный ID <spec>/T-NNN, например 003-tma/T-006.")
+    print("Коды выхода: 0 — успех, 1 — preflight/гейт, 2 — авария цикла")
 
 
 def suggest(cmd: str) -> None:

@@ -329,37 +329,89 @@ def cmd_log(root: Path, args: list[str], ui: UI) -> int:
     return 0
 
 
+def _restore_tasks_file(
+    root: Path, path: Path, snapshot: str, unstage: bool = False
+) -> None:
+    """Вернуть `tasks.md` к снимку и (при необходимости) снять индексацию.
+
+    Восстанавливаем содержимое записью, а не `git checkout`: незакоммиченные
+    изменения пользователя, бывшие до команды, должны остаться. `git reset`
+    нужен только если коммит уже начался (`git add` мог поставить файл в
+    индекс) — staged-изменений после сбоя быть не должно.
+    """
+    try:
+        path.write_text(snapshot, encoding="utf-8")
+    except OSError as exc:
+        print(f"  ⚠ не удалось восстановить {path}: {exc}")
+    if not unstage:
+        return
+    try:
+        rel = str(path.relative_to(root))
+    except ValueError:
+        return
+    gitops.run_git(root, "reset", "-q", "--", rel, check=False)
+
+
 def cmd_move(root: Path, args: list[str], ui: UI) -> int:
     from aidevteam.tasks import BUCKET_TITLES
 
     positional = len(args) >= 3 and args[1] in ("before", "after")
     if not positional and (len(args) < 2 or args[1] not in BUCKET_TITLES):
-        print("  Использование: aidevteam move <T-ID> current|backlog")
-        print("                 aidevteam move <T-ID> before|after <T-ID>")
+        print("  Использование: aidevteam move <spec>/<T-ID> current|backlog")
+        print("                 aidevteam move <spec>/<T-ID> before|after <spec>/<T-ID>")
+        print("  <spec>/<T-ID> — полный ID, например 003-tma/T-006; короткий T-ID")
+        print("  допустим, только если он уникален среди всех спек.")
         return 1
+    # цель (и якорь) разрешаем до записи: неоднозначность и опечатки не должны
+    # оставлять служебную правку в tasks.md
+    try:
+        target = taskmod.resolve_task(root, args[0])
+        if positional:
+            anchor = taskmod.resolve_task(root, args[2], kind="якорь")
+            if anchor.spec != target.spec:
+                raise ValueError(
+                    "переупорядочивание возможно только внутри одной спеки: "
+                    f"{target.spec}/{target.id} и {anchor.spec}/{anchor.id}"
+                )
+    except ValueError as exc:
+        print(f"  ✘ {exc}")
+        return 1
+    path = target.path
+    snapshot = path.read_text(encoding="utf-8")
     try:
         if positional:
             moved = [taskmod.reorder_task(root, args[0], args[1], args[2])]
         else:
             moved = taskmod.move_task(root, args[0], args[1])
-    except ValueError as exc:
+        if not moved:
+            # move_task при пустом каскаде файл не пишет; страхуемся содержимым
+            # (индекс не трогаем — коммита ещё не было)
+            path.write_text(snapshot, encoding="utf-8")
+            print("  ✘ нечего переносить: каскад не выбрал ни одной pending-задачи")
+            return 1
+        problems = taskmod.lint(root)
+        if problems:
+            _restore_tasks_file(root, path, snapshot)
+            print("  ✘ перенос нарушает зависимости — откачено:")
+            for p in problems[:3]:
+                print(f"    {p}")
+            return 1
+        ids = ", ".join(f"{t.spec}/{t.id}" for t in moved)
+        dest = f"{args[1]} {args[2]}" if positional else f"→ {BUCKET_TITLES[args[1]]}"
+        name, email = gitops.user_identity(root)
+        gitops.commit_paths(
+            root, [str(path.relative_to(root))],
+            f"docs(specs): {ids} {dest}", name, email,
+        )
+    except ValueError as exc:  # пользовательская ошибка — код 1
+        _restore_tasks_file(root, path, snapshot)
         print(f"  ✘ {exc}")
         return 1
-    path = moved[0].path
-    problems = taskmod.lint(root)
-    if problems:
-        gitops.run_git(root, "checkout", "--", str(path.relative_to(root)), check=False)
-        print("  ✘ перенос нарушает зависимости — откачено:")
-        for p in problems[:3]:
-            print(f"    {p}")
-        return 1
-    ids = ", ".join(t.id for t in moved)
-    dest = f"{args[1]} {args[2]}" if positional else f"→ {BUCKET_TITLES[args[1]]}"
-    name, email = gitops.user_identity(root)
-    gitops.commit_paths(
-        root, [str(path.relative_to(root))],
-        f"docs(specs): {ids} {dest}", name, email,
-    )
+    except Exception as exc:  # сбой после записи — откат, код 2, без трассировки
+        _restore_tasks_file(root, path, snapshot, unstage=True)
+        print(f"  ✘ перенос отменён: {exc}")
+        print("    tasks.md восстановлен, индекс очищен — повторите или проверьте git")
+        return 2
     ui.plain(f"  ✔ {ids} {dest}")
     if len(moved) > 1:
         ui.plain("    (каскад: вместе с задачами, связанными порядком выполнения)")

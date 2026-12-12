@@ -20,3 +20,12 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+# Стабильный набор ruff по умолчанию (pycodestyle E4/E7/E9 + pyflakes F):
+# без явного select новые версии ruff включают другие правила, и гейт падает
+# на чужом коде, который в этой задаче не меняется.
+select = ["E4", "E7", "E9", "F"]

@@ -36,6 +36,8 @@ _SECTION_RE = re.compile(
 _TASK_RE = re.compile(r"^### (T-\d+): (.+)$")
 _META_RE = re.compile(r"^- (тип|статус|зависит|размер): (.+)$")
 _ACC_RE = re.compile(r"^- \[[ x]\] (.+)$")
+# ссылка на задачу: T-NNN или <spec>/T-NNN (спека — один сегмент пути)
+_REF_RE = re.compile(r"^(?:(?P<spec>[A-Za-z0-9][A-Za-z0-9._-]*)/)?(?P<id>T-\d+)$")
 
 
 @dataclass
@@ -102,6 +104,62 @@ def load_tasks(root: Path) -> list[Task]:
                 elif section == "desc" and line.strip():
                     cur.description += line.strip() + " "
     return tasks
+
+
+def parse_ref(ref: str) -> tuple[str | None, str]:
+    """Разобрать ссылку на задачу: `T-NNN` или `<spec>/T-NNN`.
+
+    Возвращает (спека|None, id). Формат `<spec>/T-NNN` — единственный способ
+    снять неоднозначность, когда ID повторяется между спеками.
+    """
+    m = _REF_RE.match(ref.strip())
+    if m is None:
+        raise ValueError(
+            f"неверный ID {ref!r}: ожидается T-NNN или <spec>/T-NNN "
+            f"(например, 003-tma/T-006)"
+        )
+    return m.group("spec"), m.group("id")
+
+
+def _not_found(spec: str | None, task_id: str, kind: str) -> ValueError:
+    tail = "не найдена" if kind == "задача" else "не найден"
+    where = (
+        "среди задач specs/*/tasks.md"
+        if spec is None
+        else f"в спеке {spec} (specs/{spec}/tasks.md)"
+    )
+    return ValueError(f"{kind} {task_id} {tail} {where}")
+
+
+def resolve_task(
+    root: Path, ref: str, tasks: list[Task] | None = None, kind: str = "задача"
+) -> Task:
+    """Найти задачу по короткому (уникальному) или полному `<spec>/T-NNN` ID.
+
+    Короткий ID, встречающийся в нескольких спеках, — ошибка со списком
+    кандидатов: выбирать первую задачу наугад нельзя. Ошибка возникает до
+    любой записи в `tasks.md`.
+    """
+    spec, task_id = parse_ref(ref)
+    if tasks is None:
+        tasks = load_tasks(root)
+    matches = [
+        t for t in tasks if t.id == task_id and (spec is None or t.spec == spec)
+    ]
+    if not matches:
+        raise _not_found(spec, task_id, kind)
+    if len(matches) > 1:
+        if spec is not None:
+            raise ValueError(
+                f"{kind} {spec}/{task_id} встречается в файле несколько раз — "
+                f"исправьте дубли в specs/{spec}/tasks.md"
+            )
+        candidates = ", ".join(sorted({f"{t.spec}/{t.id}" for t in matches}))
+        raise ValueError(
+            f"ID {task_id} встречается в нескольких спеках: {candidates} — "
+            f"уточните спеку: aidevteam move <spec>/{task_id} …"
+        )
+    return matches[0]
 
 
 def lint(root: Path) -> list[str]:
@@ -215,7 +273,7 @@ def _parse_file(lines: list[str]) -> tuple[list[str], list[_Section]]:
 
 
 def _serialize(prelude: list[str], sections: list[_Section]) -> str:
-    out: list[str] = [l for l in prelude]
+    out: list[str] = [line for line in prelude]
     while out and not out[-1].strip():
         out.pop()
     for s in sections:
@@ -230,20 +288,21 @@ def _serialize(prelude: list[str], sections: list[_Section]) -> str:
 def move_task(root: Path, task_id: str, bucket: str) -> list[Task]:
     """Каскадный перенос: двигает «ватерлинию» между current и backlog.
 
-    → backlog: задача и все pending-задачи ПОСЛЕ неё в current уходят в
-      начало backlog. → current: задача и все pending-задачи ДО неё в
-      backlog уходят в конец current. Выполненные задачи не перемещаются.
+    `task_id` — короткий `T-NNN` (если он уникален среди всех спек) или полный
+    `<spec>/T-NNN`. → backlog: задача и все pending-задачи ПОСЛЕ неё в current
+    уходят в начало backlog. → current: задача и все pending-задачи ДО неё в
+    backlog уходят в конец current. Выполненные задачи не перемещаются.
+    Пустой каскад не пишет файл и возвращает [].
     Возвращает список перенесённых задач.
     """
     if bucket not in BUCKET_TITLES:
         raise ValueError(f"секция '{bucket}' неизвестна (current|backlog)")
     tasks = load_tasks(root)
-    task = next((t for t in tasks if t.id == task_id), None)
-    if task is None:
-        raise ValueError(f"задача {task_id} не найдена")
+    task = resolve_task(root, task_id, tasks)
     if task.bucket == bucket:
         raise ValueError(
-            f"{task_id} уже в секции «{BUCKET_TITLES[bucket]}» — переносить нечего"
+            f"{task.spec}/{task.id} уже в секции «{BUCKET_TITLES[bucket]}» — "
+            f"переносить нечего"
         )
     status = {t.id: t.status for t in tasks if t.spec == task.spec}
     lines = task.path.read_text(encoding="utf-8").splitlines()
@@ -255,11 +314,18 @@ def move_task(root: Path, task_id: str, bucket: str) -> list[Task]:
         missing = BUCKET_TITLES[bucket if dst is None else src_name]
         raise ValueError(f"в {task.spec}/tasks.md нет секции «{missing}»")
     ids = [bid for bid, _ in src.blocks]
-    pos = ids.index(task_id)
+    if task.id not in ids:
+        raise ValueError(
+            f"{task.spec}/{task.id} не найдена в файле задач спеки {task.spec}"
+        )
+    pos = ids.index(task.id)
     if bucket == "backlog":  # задача и pending-задачи после неё
         chosen = [bid for bid in ids[pos:] if status.get(bid) == "pending"]
     else:  # pending-задачи до неё включительно
         chosen = [bid for bid in ids[: pos + 1] if status.get(bid) == "pending"]
+    if not chosen:
+        # нечего переносить — файл не трогаем (иначе остаётся служебная правка)
+        return []
     moved_blocks = [b for b in src.blocks if b[0] in chosen]
     src.blocks = [b for b in src.blocks if b[0] not in chosen]
     if bucket == "backlog":
@@ -267,45 +333,64 @@ def move_task(root: Path, task_id: str, bucket: str) -> list[Task]:
     else:
         dst.blocks = dst.blocks + moved_blocks
     task.path.write_text(_serialize(prelude, sections), encoding="utf-8")
-    after = {t.id: t for t in load_tasks(root)}
-    return [after[bid] for bid in chosen]
+    after = {(t.spec, t.id): t for t in load_tasks(root)}
+    return [after[(task.spec, bid)] for bid in chosen]
 
 
 def reorder_task(root: Path, task_id: str, where: str, anchor_id: str) -> Task:
-    """Поставить задачу before/after другой. Корзина наследуется от якоря."""
+    """Поставить задачу before/after другой. Корзина наследуется от якоря.
+
+    `task_id` и `anchor_id` — короткие (уникальные) или полные `<spec>/T-NNN`;
+    задача и якорь обязаны быть из одной спеки.
+    """
     if where not in ("before", "after"):
         raise ValueError("позиция должна быть before или after")
     if task_id == anchor_id:
         raise ValueError("задача и якорь совпадают")
     tasks = load_tasks(root)
-    task = next((t for t in tasks if t.id == task_id), None)
-    anchor = next((t for t in tasks if t.id == anchor_id), None)
-    if task is None:
-        raise ValueError(f"задача {task_id} не найдена")
-    if anchor is None:
-        raise ValueError(f"якорь {anchor_id} не найден")
-    if anchor.spec != task.spec:
-        raise ValueError("переупорядочивание возможно только внутри одной спеки")
+    task = resolve_task(root, task_id, tasks)
+    anchor = resolve_task(root, anchor_id, tasks, kind="якорь")
+    if task.spec != anchor.spec:
+        raise ValueError(
+            "переупорядочивание возможно только внутри одной спеки: "
+            f"{task.spec}/{task.id} и {anchor.spec}/{anchor.id}"
+        )
+    if task.id == anchor.id:
+        raise ValueError("задача и якорь совпадают")
     lines = task.path.read_text(encoding="utf-8").splitlines()
     prelude, sections = _parse_file(lines)
     block = None
     for s in sections:
         for b in s.blocks:
-            if b[0] == task_id:
+            if b[0] == task.id:
                 block = b
-        s.blocks = [b for b in s.blocks if b[0] != task_id]
+        s.blocks = [b for b in s.blocks if b[0] != task.id]
+    if block is None:
+        raise ValueError(
+            f"{task.spec}/{task.id} не найдена в файле задач спеки {task.spec}"
+        )
     for s in sections:
         ids = [bid for bid, _ in s.blocks]
-        if anchor_id in ids:
-            pos = ids.index(anchor_id) + (1 if where == "after" else 0)
+        if anchor.id in ids:
+            pos = ids.index(anchor.id) + (1 if where == "after" else 0)
             s.blocks.insert(pos, block)
             break
+    else:
+        raise ValueError(
+            f"якорь {anchor.spec}/{anchor.id} не найден в файле задач спеки "
+            f"{anchor.spec}"
+        )
     task.path.write_text(_serialize(prelude, sections), encoding="utf-8")
-    return next(t for t in load_tasks(root) if t.id == task_id)
+    after = {(t.spec, t.id): t for t in load_tasks(root)}
+    return after[(task.spec, task.id)]
 
 
 def pull_from_backlog(root: Path) -> Task | None:
-    """Взять из свободных заданий первую задачу с выполненными зависимостями."""
+    """Взять из свободных заданий первую задачу с выполненными зависимостями.
+
+    Перенос идёт по полному ID `<spec>/T-NNN`: короткий ID мог бы совпасть с
+    задачей другой спеки и перенести не ту (или упасть на «уже в секции»).
+    """
     tasks = load_tasks(root)
     if pending_current(tasks):
         return None
@@ -317,8 +402,10 @@ def pull_from_backlog(root: Path) -> Task | None:
             (dep := by_id.get((t.spec, d))) is not None and dep.status == "done"
             for d in t.depends
         )
-        if deps_done:
-            return move_task(root, t.id, "current")[0]
+        if not deps_done:
+            continue
+        if moved := move_task(root, f"{t.spec}/{t.id}", "current"):
+            return moved[0]
     return None
 
 

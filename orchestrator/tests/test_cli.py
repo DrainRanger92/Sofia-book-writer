@@ -11,8 +11,12 @@ def test_version(capsys):
 def test_help_lists_commands(capsys):
     assert main(["help"]) == 0
     out = capsys.readouterr().out
-    for cmd in ("run", "next", "status", "list", "add", "refine", "watch", "log", "app"):
+    for cmd in (
+        "run", "next", "status", "list", "add", "refine", "watch", "log", "app", "move"
+    ):
         assert cmd in out
+    # T-024: справка показывает полный ID спеки и предупреждает о дублях
+    assert "<spec>/T-ID" in out and "003-tma/T-006" in out
 
 
 def test_unknown_command_suggests(capsys):

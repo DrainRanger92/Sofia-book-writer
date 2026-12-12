@@ -142,3 +142,165 @@ def test_run_rejects_unknown_backend(repo):
     code, out = run(repo, "run")
     assert code == 1
     assert "opencode или dsh" in out
+
+
+# --- T-024: move с полными ID, неоднозначностью, пустым каскадом и откатом --
+
+
+def _snapshot(repo):
+    return {
+        p: p.read_text(encoding="utf-8")
+        for p in sorted((repo / "specs").glob("*/tasks.md"))
+    }
+
+
+def test_move_full_id_commits_only_target_spec(dup_repo):
+    from aidevteam import gitops
+
+    before = _snapshot(dup_repo)
+    code, out = run(dup_repo, "move", "003-tma/T-006", "current")
+    assert code == 0, out
+    assert "003-tma/T-006" in out
+    subject = gitops.run_git(dup_repo, "log", "-1", "--format=%s").strip()
+    assert subject.startswith("docs(specs):")
+    assert "003-tma/T-006" in subject
+    files = gitops.run_git(
+        dup_repo, "show", "--name-only", "--format=", "HEAD"
+    ).split()
+    assert files == ["specs/003-tma/tasks.md"]
+    assert gitops.run_git(dup_repo, "status", "--porcelain") == ""
+    # одноимённая задача другой спеки не тронута
+    assert (dup_repo / "specs" / "001-mvp" / "tasks.md").read_text(
+        encoding="utf-8"
+    ) == before[dup_repo / "specs" / "001-mvp" / "tasks.md"]
+
+
+def test_move_ambiguous_short_id_lists_candidates(dup_repo):
+    from aidevteam import gitops
+
+    before = _snapshot(dup_repo)
+    head = gitops.head_sha(dup_repo)
+    code, out = run(dup_repo, "move", "T-001", "backlog")
+    assert code == 1
+    assert "001-mvp/T-001" in out and "003-tma/T-001" in out
+    assert "уточните спеку" in out
+    assert head == gitops.head_sha(dup_repo)
+    assert gitops.run_git(dup_repo, "status", "--porcelain") == ""
+    assert _snapshot(dup_repo) == before
+
+
+def test_move_unknown_full_id_changes_nothing(dup_repo):
+    from aidevteam import gitops
+
+    before = _snapshot(dup_repo)
+    head = gitops.head_sha(dup_repo)
+    code, out = run(dup_repo, "move", "009-nope/T-001", "current")
+    assert code == 1 and "009-nope" in out and "не найдена" in out
+    code, out = run(dup_repo, "move", "003-tma/T-099", "backlog")
+    assert code == 1 and "T-099" in out
+    assert gitops.head_sha(dup_repo) == head
+    assert _snapshot(dup_repo) == before
+
+
+def test_move_empty_cascade_returns_one(dup_repo):
+    from aidevteam import gitops
+    from aidevteam.tasks import mark_done, resolve_task
+
+    mark_done(resolve_task(dup_repo, "003-tma/T-005"))
+    path = dup_repo / "specs" / "003-tma" / "tasks.md"
+    before = path.read_text(encoding="utf-8")
+    dirty = gitops.dirty_paths(dup_repo)
+    head = gitops.head_sha(dup_repo)
+    code, out = run(dup_repo, "move", "003-tma/T-005", "backlog")
+    assert code == 1
+    assert "нечего переносить" in out
+    assert path.read_text(encoding="utf-8") == before
+    assert gitops.dirty_paths(dup_repo) == dirty
+    assert gitops.head_sha(dup_repo) == head
+
+
+def test_move_usage_mentions_full_id(repo):
+    code, out = run(repo, "move")
+    assert code == 1
+    assert "<spec>/<T-ID>" in out and "уникален" in out
+
+
+def test_move_rollback_on_lint(repo):
+    from aidevteam import gitops
+
+    path = repo / "specs" / "001-mvp" / "tasks.md"
+    before = path.read_text(encoding="utf-8")
+    head = gitops.head_sha(repo)
+    # T-003 зависит от T-002, а after T-001 ставит его раньше — линт против
+    code, out = run(repo, "move", "T-003", "after", "T-001")
+    assert code == 1, out
+    assert "откачено" in out
+    assert path.read_text(encoding="utf-8") == before
+    assert gitops.run_git(repo, "status", "--porcelain") == ""
+    assert gitops.head_sha(repo) == head
+
+
+def test_move_rollback_on_commit_error(repo, monkeypatch):
+    from aidevteam import gitops
+
+    path = repo / "specs" / "001-mvp" / "tasks.md"
+    before = path.read_text(encoding="utf-8")
+    head = gitops.head_sha(repo)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("git commit: тестовая ошибка")
+
+    monkeypatch.setattr(gitops, "_commit", boom)
+    code, out = run(repo, "move", "T-003", "current")
+    assert code == 2, out
+    assert "перенос отменён" in out and "Traceback" not in out
+    assert path.read_text(encoding="utf-8") == before
+    # staged-изменений после отката нет, ветка не двигалась
+    assert gitops.run_git(repo, "status", "--porcelain") == ""
+    assert gitops.head_sha(repo) == head
+
+
+def test_move_rollback_on_unexpected_error(repo, monkeypatch):
+    from aidevteam import gitops, tasks as taskmod
+
+    path = repo / "specs" / "001-mvp" / "tasks.md"
+    before = path.read_text(encoding="utf-8")
+
+    def boom(root, ref, bucket):
+        path.write_text(before + "\nслужебный мусор\n", encoding="utf-8")
+        raise RuntimeError("неожиданный сбой")
+
+    monkeypatch.setattr(taskmod, "move_task", boom)
+    code, out = run(repo, "move", "T-003", "current")
+    assert code == 2, out
+    assert "перенос отменён" in out and "Traceback" not in out
+    assert path.read_text(encoding="utf-8") == before
+    assert gitops.run_git(repo, "status", "--porcelain") == ""
+
+
+def test_move_unique_short_id_still_commits(repo):
+    from aidevteam import gitops
+
+    code, out = run(repo, "move", "T-003", "current")
+    assert code == 0, out
+    assert "001-mvp/T-003" in out
+    subject = gitops.run_git(repo, "log", "-1", "--format=%s").strip()
+    assert subject.startswith("docs(specs):")
+
+
+def test_move_after_with_full_ids(dup_repo):
+    from aidevteam import gitops
+    from aidevteam.tasks import load_tasks
+
+    # T-006 переезжает из бэклога 003-tma за якорь T-005 — порядок и линт целы
+    code, out = run(dup_repo, "move", "003-tma/T-006", "after", "003-tma/T-005")
+    assert code == 0, out
+    files = gitops.run_git(
+        dup_repo, "show", "--name-only", "--format=", "HEAD"
+    ).split()
+    assert files == ["specs/003-tma/tasks.md"]
+    tma = {t.id: t for t in load_tasks(dup_repo) if t.spec == "003-tma"}
+    assert [t.id for t in load_tasks(dup_repo) if t.spec == "003-tma"] == [
+        "T-001", "T-005", "T-006",
+    ]
+    assert tma["T-006"].bucket == "current"
