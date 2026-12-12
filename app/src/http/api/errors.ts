@@ -40,6 +40,13 @@ export const EMPTY_RESULT_MESSAGE = "Не удалось получить тек
 export const AUDIO_UNAVAILABLE_MESSAGE = "Аудио недоступно. Запишите ещё раз.";
 export const AUDIO_UPLOAD_FAILED_MESSAGE = "Не удалось принять аудио.";
 
+/**
+ * Правки TMA (T-011). Тексты — часть контракта: клиент показывает их как есть.
+ * Детали модели, инструкции и текста рукописи в них не попадают.
+ */
+export const NO_ACTIVE_CHAPTER_MESSAGE = "Сначала выберите главу.";
+export const PLANNING_FAILED_MESSAGE = "Не удалось построить правку. Попробуйте ещё раз.";
+
 /** Единый конверт ошибки API: `{ error: { code, message } }`. */
 export interface ApiErrorEnvelope {
   error: {

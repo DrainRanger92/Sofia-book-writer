@@ -31,6 +31,8 @@ export function createFakeEditService(
     consumeVoiceInstruction: () => false,
     handleTextInstruction: async () => notConfigured(),
     handleVoiceInstruction: async () => notConfigured(),
+    handleAudioInstruction: async () => notConfigured(),
+    getPreview: async () => notConfigured(),
     confirm: async () => notConfigured(),
     undo: async () => notConfigured(),
     reject: async () => notConfigured(),

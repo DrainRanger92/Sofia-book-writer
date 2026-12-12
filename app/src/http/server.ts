@@ -21,6 +21,7 @@ import type { AuthorService } from "../services/authors.js";
 import type { BookService } from "../services/books.js";
 import type { ChapterService } from "../services/chapters.js";
 import type { DictationService } from "../services/dictation.js";
+import type { EditService } from "../services/edits.js";
 import type { SessionService } from "../services/session.js";
 import {
   METHOD_NOT_ALLOWED_MESSAGE,
@@ -46,6 +47,8 @@ export interface AppServerDependencies {
   chapters?: ChapterService;
   /** Диктовка для `/api/dictation/*` (T-010). */
   dictation?: DictationService;
+  /** Предпросмотр правки для `/api/edits/*` (T-011). */
+  edits?: EditService;
   /** Хранилище ключей идемпотентности; без базы отсутствует. */
   apiRequests?: ApiRequestRepository;
   /**
@@ -179,6 +182,7 @@ function toApiDependencies(deps: AppServerDependencies): {
   books?: BookService;
   chapters?: ChapterService;
   dictation?: DictationService;
+  edits?: EditService;
   apiRequests?: ApiRequestRepository;
   uploadTmpDir: string;
   audioBodyTimeoutMs?: number;
@@ -200,6 +204,7 @@ function toApiDependencies(deps: AppServerDependencies): {
     ...(deps.books === undefined ? {} : { books: deps.books }),
     ...(deps.chapters === undefined ? {} : { chapters: deps.chapters }),
     ...(deps.dictation === undefined ? {} : { dictation: deps.dictation }),
+    ...(deps.edits === undefined ? {} : { edits: deps.edits }),
     ...(deps.apiRequests === undefined ? {} : { apiRequests: deps.apiRequests }),
     uploadTmpDir: deps.uploadTmpDir ?? join(deps.config.audioDir, "incoming"),
     ...(deps.audioBodyTimeoutMs === undefined

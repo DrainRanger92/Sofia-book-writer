@@ -152,9 +152,32 @@ export async function main(): Promise<void> {
           inFlight: dictationInFlight,
           logger,
         });
+  // Правки TMA (T-011): тот же сценарий и те же порты, что у правки голосом в
+  // боте; вход — текст инструкции или сырое аудио из WebView.
+  const apiEdits =
+    repositories === undefined ||
+    audioStorage === undefined ||
+    audio === undefined ||
+    chapters === undefined ||
+    transactions === undefined
+      ? undefined
+      : createEditService({
+          intake: createIntakeService({
+            audioFiles: repositories.audioFiles,
+            storage: audioStorage,
+            logger,
+            audioTtlHours: config.audioTtlHours,
+          }),
+          audio,
+          asr,
+          llm,
+          chapters,
+          edits: repositories.edits,
+          transactions,
+          logger,
+        });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
-
   let handle: Awaited<ReturnType<typeof startAppServer>>;
   try {
     handle = await startAppServer({
@@ -166,6 +189,7 @@ export async function main(): Promise<void> {
       ...(books === undefined ? {} : { books }),
       ...(chapters === undefined ? {} : { chapters }),
       ...(apiDictation === undefined ? {} : { dictation: apiDictation }),
+      ...(apiEdits === undefined ? {} : { edits: apiEdits }),
       ...(repositories === undefined ? {} : { apiRequests: repositories.apiRequests }),
     });
   } catch (error) {

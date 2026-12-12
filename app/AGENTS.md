@@ -32,7 +32,9 @@ Postgres-схема и книги, а также Telegram-бот с команд
 повтором и возврат к главам книги — T-009. API диктовки TMA: приём загруженного
 аудио тем же аудиослоем с лимитами 600 с/20 МБ и TTL 24 ч, голос и текст через
 тот же ASR → LLM → активную главу, отложенный текст и его однократное
-применение — T-010.
+применение — T-010. API предпросмотра правки TMA: план для активной главы,
+сохранение `proposed` и детерминированный фрагмент затронутого абзаца без
+изменения текста главы — T-011.
 
 ## Стек
 
@@ -73,15 +75,18 @@ src/
   http/api/errors.ts  # ApiError, русский конверт ошибки, доменные → HTTP
   http/api/validation.ts # zod-схема → 400 validation_error с русским текстом
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
+  http/api/audio-upload.ts # заголовки и тело аудио WebView (MIME, 1…600 с, лимит)
   http/api/handlers/session.ts # GET /api/session: публичные данные автора
   http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
   http/api/handlers/chapters.ts # структура, создание, переименование, move/activate
                       # глав и полный текст главы (T-005)
   http/api/handlers/dictation.ts # голос/текст диктовки, pending: состояние и
                       # однократное применение (T-010)
+  http/api/handlers/edits.ts # предпросмотр правки: инструкция текстом/аудио и
+                      # GET /api/edits/:editId (T-011)
   http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
-  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав и диктовки,
-                      # общие для API и UI
+  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки и
+                      # правок, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
@@ -94,6 +99,8 @@ src/
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
+  domain/edit-preview.ts # предпросмотр правки: детерминированный затронутый абзац
+                      # (shorten_paragraph, move_block, delete_last, replace_text)
   domain/idempotency.ts# ключ UUID, TTL 24 ч, зависание 120 с, санитайзер ответа
   domain/dictation.ts # склейка фрагментов, статусы прогонов, pending, TTL, downloadMs
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
@@ -378,9 +385,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   время; `initData`, тело, текст рукописи и ключи не логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
-  книги (T-003), главы (T-004), текст главы (T-005) и диктовка (T-010);
-  механизм идемпотентности создающих запросов — T-002, правки и экспорт —
-  T-011, T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
+  книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010) и
+  предпросмотр правки (T-011); механизм идемпотентности создающих запросов —
+  T-002, экспорт — T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
   каталога `AUDIO_DIR/incoming`, лимит `TMA_AUDIO_MAX_BYTES`; файл удаляется до
   ответа при успехе, `413`, `408`, обрыве клиента и ошибке записи (дескриптор
   открыт заранее и закрыт раньше `unlink`, поэтому гонка «unlink раньше
@@ -491,6 +498,33 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `pending`, `502`, пустой каталог после `413`/`408`/обрыва),
   `test/api-body.test.ts` (`readAudioBody`) и `test/audio-intake.test.ts`
   (`handleAudioUpload`); сеть и токены не нужны.
+- Предпросмотр правки в API (T-011): `POST /api/edits/text` с `{ instruction }`
+  и `POST /api/edits/audio` с сырым аудио (те же заголовки и лимиты, что у
+  диктовки) строят план для активной главы тем же `EditService`, что и правка
+  голосом в боте, сохраняют его как `proposed` и возвращают
+  `{ editId, chapterTitle, summary, fragment }`, где `fragment` —
+  `{ paragraphIndex, before, after }` затронутого абзаца. Полного текста главы
+  в ответе нет, `chapters.text` до подтверждения не меняется, инструкция и
+  рукопись не логируются. `domain/edit-preview.ts` считает фрагмент
+  детерминированно по тексту и операциям плана (первый изменённый абзац:
+  `shorten_paragraph`, `move_block`, `delete_last`, `replace_text`), а при
+  отсутствии изменения отдаёт безопасный фрагмент первого абзаца без потери
+  текста. `GET /api/edits/:editId` пересчитывает тот же предпросмотр по
+  сохранённому плану, поэтому после перезагрузки страницы ответ совпадает с
+  `POST`; чужая, несуществующая и не-UUID правка дают одинаковый `404
+  not_found`. Без активной главы — `409 no_active_chapter` до ASR и без записи
+  аудио, пустая инструкция или пустая расшифровка — `400 validation_error`,
+  ошибка ASR/LLM — `502 asr_failed`/`planning_failed` без создания правки
+  (ключ идемпотентности освобождается, повтор разрешён). Оба `POST` идут под
+  `Idempotency-Key`: повтор получает ту же правку, параллельный дубль —
+  `409 busy`. Схемы — `editInstructionRequestSchema`, `editPreviewFragmentSchema`
+  (переэкспорт из домена) и `editPreviewResponseSchema` в
+  `src/api/contracts.ts`; маршруты — `http/api/handlers/edits.ts`, общее чтение
+  аудио WebView — `http/api/audio-upload.ts` (им же пользуется диктовка).
+  Тесты — `test/api-edits.test.ts` (loopback, `pg-mem`, фейковые ASR/LLM, два
+  автора, идемпотентность, `busy`, `502`, перезагрузка через новый сервис) и
+  `test/edit-preview.test.ts` (все четыре операции и безопасный фрагмент);
+  сеть и токены не нужны.
 - Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
   /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,
   `/api/edits/text|audio` и `/api/export`; без ключа или с невалидным UUID —

@@ -24,6 +24,9 @@
  * - отказ переводит правку в `rejected` и не трогает текст;
  * - чужой `editId` даёт тот же ответ, что и несуществующий: репозиторий ищет
  *   правку только через книгу владельца;
+ * - предпросмотр TMA (T-011) — детерминированный фрагмент `domain/edit-preview.ts`
+ *   по сохранённому плану и `before_text`: `GET /api/edits/:editId` после
+ *   перезагрузки страницы возвращает тот же фрагмент, что и `POST`;
  * - режим правки живёт в памяти процесса (MVP — один процесс) с TTL 5 минут и
  *   сбрасывается после обработки инструкции;
  * - в логи не попадают текст главы, инструкция и расшифровка — только статусы,
@@ -35,8 +38,10 @@ import {
   chapterHash,
   modelEditPlanSchema,
 } from "../domain/edit-plan.js";
+import { computeEditPreview, type EditPreviewFragment } from "../domain/edit-preview.js";
 import { NotFoundError, PlanningError, type PlanningFailureReason } from "../domain/errors.js";
-import type { Author, EditPlan, EditStatus, IncomingVoice } from "../domain/types.js";
+import type { AudioFile } from "../domain/audio.js";
+import type { Author, Chapter, EditPlan, EditStatus, IncomingVoice } from "../domain/types.js";
 import { countWords } from "../domain/word-count.js";
 import type { Logger } from "../logging.js";
 import type { AsrPort } from "../ports/asr.js";
@@ -45,13 +50,21 @@ import type { EditRepository } from "../ports/repositories.js";
 import type { TransactionRunner } from "../ports/transaction.js";
 import type { AudioUnavailableReason, AudioService } from "./audio.js";
 import type { ChapterService } from "./chapters.js";
-import type { IntakeService, VoiceIntakeResult } from "./intake.js";
+import type {
+  AudioUploadInput,
+  AudioUploadResult,
+  IntakeService,
+  VoiceIntakeResult,
+} from "./intake.js";
 
 /** Сколько ждём голосовую инструкцию после `/edit`: 5 минут (plan §5.3). */
 export const EDIT_MODE_TTL_MS = 5 * 60_000;
 
 /** Отказ входного слоя для голосовой инструкции: лимит, файл, скачивание. */
 export type EditVoiceRejection = Exclude<VoiceIntakeResult, { kind: "voice-saved" }>;
+
+/** Отказ входного слоя для инструкции, загруженной из TMA сырым аудио. */
+export type EditAudioRejection = Exclude<AudioUploadResult, { kind: "audio-saved" }>;
 
 /**
  * Результат построения плана. Ошибки распознавания и планирования — явные
@@ -63,6 +76,8 @@ export type EditProposeResult =
       editId: string;
       chapterTitle: string;
       summary: string;
+      /** Затронутый абзац: что было и что станет после подтверждения. */
+      fragment: EditPreviewFragment;
       plan: EditPlan;
       /** Текст главы до правки: предпросмотр показывает затронутый фрагмент. */
       beforeText: string;
@@ -73,6 +88,15 @@ export type EditProposeResult =
   | { kind: "asr-failed"; ttlHours: number }
   | { kind: "audio-unavailable"; reason: AudioUnavailableReason }
   | { kind: "voice-rejected"; reason: EditVoiceRejection };
+
+/**
+ * Итог предложения правки из TMA: к общему результату добавлен отказ приёма
+ * загруженного аудио (лимиты, MIME, пустое тело, сбой записи). Бот этот путь не
+ * использует, поэтому его результат остаётся прежним.
+ */
+export type EditUploadProposeResult =
+  | EditProposeResult
+  | { kind: "audio-rejected"; reason: EditAudioRejection };
 
 /** Итог подтверждения: применяется ровно то, что автор видел в предпросмотре. */
 export type EditConfirmResult =
@@ -99,6 +123,21 @@ export type EditUndoResult =
   | { kind: "nothing-to-undo" }
   | { kind: "chapter-changed" }
   | { kind: "no-active-chapter" };
+
+/**
+ * Предпросмотр сохранённой правки по `editId` (T-011): тот же фрагмент, что
+ * вернул `POST`, после перезагрузки страницы TMA. `not-found` — правка чужая,
+ * несуществующая или её глава уже удалена: ответ не отличается.
+ */
+export type EditPreviewLookup =
+  | {
+      kind: "found";
+      editId: string;
+      chapterTitle: string;
+      summary: string;
+      fragment: EditPreviewFragment;
+    }
+  | { kind: "not-found" };
 
 export interface EditServiceDeps {
   /** Приём голоса: лимиты, скачивание, запись аудио с TTL. */
@@ -135,6 +174,16 @@ export interface EditService {
   handleTextInstruction(author: Author, instruction: string): Promise<EditProposeResult>;
   /** Голосовое в режиме правки: ASR → план для активной главы. */
   handleVoiceInstruction(author: Author, voice: IncomingVoice): Promise<EditProposeResult>;
+  /**
+   * TMA: инструкция голосом сырым телом запроса — тот же ASR → план для
+   * активной главы, что и у голосового бота.
+   */
+  handleAudioInstruction(
+    author: Author,
+    upload: AudioUploadInput,
+  ): Promise<EditUploadProposeResult>;
+  /** Предпросмотр сохранённой правки для перезагрузки страницы TMA. */
+  getPreview(authorId: string, editId: string): Promise<EditPreviewLookup>;
   /** Подтверждение: применяет план, если глава не изменилась с момента плана. */
   confirm(authorId: string, editId: string): Promise<EditConfirmResult>;
   /** `/undo`: отменяет последнюю применённую правку активной главы. */
@@ -253,6 +302,9 @@ export function createEditService(deps: EditServiceDeps): EditService {
       previewText,
       baseHash: chapterHash(chapter.text),
     };
+    // Предпросмотр — только затронутый абзац: полный `previewText` наружу не
+    // отдаётся, а фрагмент детерминированно считается по тем же операциям.
+    const fragment = computeEditPreview(chapter.text, checked.data.operations);
 
     const edit = await edits.create(authorId, {
       chapterId: chapter.id,
@@ -270,6 +322,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
       status: "proposed",
       editId: edit.id,
       operations: plan.operations.length,
+      paragraphIndex: fragment.paragraphIndex,
       chapterChars: chapter.text.length,
       previewChars: plan.previewText.length,
       instructionChars: instruction.length,
@@ -280,6 +333,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
       editId: edit.id,
       chapterTitle: chapter.title,
       summary: plan.summary,
+      fragment,
       plan,
       beforeText: chapter.text,
     };
@@ -295,27 +349,29 @@ export function createEditService(deps: EditServiceDeps): EditService {
     return propose(author.id, instruction);
   }
 
-  async function handleVoiceInstruction(
-    author: Author,
-    voice: IncomingVoice,
+  /** Без активной главы инструкцию некуда применить: скачивание и ASR не тратим. */
+  async function hasActiveChapter(authorId: string): Promise<boolean> {
+    const chapter = await chapters.getActiveChapter(authorId);
+    if (chapter !== null) {
+      return true;
+    }
+    logger.debug("голосовая правка отклонена: нет активной главы", {
+      status: "no-active-chapter",
+    });
+    return false;
+  }
+
+  /**
+   * Общий шаг голосовой инструкции: доступность аудио по TTL → ASR → план.
+   * Одинаков у голосового бота и у загрузки из TMA, отличается только вход.
+   */
+  async function transcribeInstruction(
+    authorId: string,
+    audioFile: AudioFile,
+    data: Uint8Array,
+    ttlHours: number,
   ): Promise<EditProposeResult> {
-    // Без активной главы инструкцию некуда применить: не тратим скачивание и
-    // ASR, сразу просим выбрать главу.
-    const chapter = await chapters.getActiveChapter(author.id);
-    if (chapter === null) {
-      logger.debug("голосовая правка отклонена: нет активной главы", {
-        status: "no-active-chapter",
-      });
-      return { kind: "no-active-chapter" };
-    }
-
-    const received = await intake.handleVoice(author, voice);
-    if (received.kind !== "voice-saved") {
-      return { kind: "voice-rejected", reason: received };
-    }
-
-    const { audioFile, ttlHours } = received;
-    const lookup = await audio.getForTranscription(author.id, audioFile.id);
+    const lookup = await audio.getForTranscription(authorId, audioFile.id);
     if (lookup.kind === "unavailable") {
       logger.warn("голосовая правка: аудио недоступно для ASR", {
         status: "audio-unavailable",
@@ -329,7 +385,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
     let transcript;
     try {
       transcript = await asr.transcribe({
-        data: received.data,
+        data,
         mimeType: audioFile.mimeType ?? "audio/ogg",
         durationSec: audioFile.durationSec,
       });
@@ -343,10 +399,97 @@ export function createEditService(deps: EditServiceDeps): EditService {
       return { kind: "asr-failed", ttlHours };
     }
 
+    // Пустая расшифровка — та же пустая инструкция, что и у текста: правка не
+    // создаётся, глава не меняется.
     if (transcript.text.trim() === "") {
       return { kind: "instruction-empty" };
     }
-    return propose(author.id, transcript.text);
+    return propose(authorId, transcript.text);
+  }
+
+  async function handleVoiceInstruction(
+    author: Author,
+    voice: IncomingVoice,
+  ): Promise<EditProposeResult> {
+    if (!(await hasActiveChapter(author.id))) {
+      return { kind: "no-active-chapter" };
+    }
+
+    const received = await intake.handleVoice(author, voice);
+    if (received.kind !== "voice-saved") {
+      return { kind: "voice-rejected", reason: received };
+    }
+
+    return transcribeInstruction(
+      author.id,
+      received.audioFile,
+      received.data,
+      received.ttlHours,
+    );
+  }
+
+  /**
+   * TMA: инструкция приходит сырым аудио из WebView. Сценарий тот же, что у
+   * голосового бота (активная глава → TTL → ASR → план), вход — тело запроса.
+   */
+  async function handleAudioInstruction(
+    author: Author,
+    upload: AudioUploadInput,
+  ): Promise<EditUploadProposeResult> {
+    if (!(await hasActiveChapter(author.id))) {
+      return { kind: "no-active-chapter" };
+    }
+
+    const received = await intake.handleAudioUpload(author, upload);
+    if (received.kind !== "audio-saved") {
+      return { kind: "audio-rejected", reason: received };
+    }
+
+    return transcribeInstruction(
+      author.id,
+      received.audioFile,
+      received.data,
+      received.ttlHours,
+    );
+  }
+
+  /**
+   * Предпросмотр сохранённой правки по `editId` (T-011). Ничего не кэширует:
+   * фрагмент пересчитывается по `before_text` и операциям плана, поэтому новый
+   * запрос после перезагрузки страницы (и новый процесс) получает то же, что
+   * `POST`. Чужой `editId` репозиторий не находит, и ответ не отличается от
+   * несуществующего.
+   */
+  async function getPreview(authorId: string, editId: string): Promise<EditPreviewLookup> {
+    const edit = await edits.findById(authorId, editId);
+    if (edit === null) {
+      return { kind: "not-found" };
+    }
+
+    let chapter: Chapter;
+    try {
+      chapter = await chapters.getChapter(authorId, edit.chapterId);
+    } catch (error) {
+      // Глава удалена (каскад удаляет и правку): правка больше не существует.
+      if (error instanceof NotFoundError) {
+        return { kind: "not-found" };
+      }
+      throw error;
+    }
+
+    logger.debug("предпросмотр правки прочитан", {
+      status: edit.status,
+      editId: edit.id,
+      operations: edit.plan.operations.length,
+    });
+
+    return {
+      kind: "found",
+      editId: edit.id,
+      chapterTitle: chapter.title,
+      summary: edit.plan.summary,
+      fragment: computeEditPreview(edit.beforeText, edit.plan.operations),
+    };
   }
 
   /**
@@ -537,6 +680,8 @@ export function createEditService(deps: EditServiceDeps): EditService {
     consumeVoiceInstruction,
     handleTextInstruction,
     handleVoiceInstruction,
+    handleAudioInstruction,
+    getPreview,
     confirm,
     undo,
     reject,

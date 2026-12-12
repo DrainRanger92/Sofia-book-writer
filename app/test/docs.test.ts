@@ -240,6 +240,22 @@ describe("app/README.md: TMA, initData и /ready", () => {
     expect(AGENTS).toContain("getChapterContext");
     expect(AGENTS).toContain("test/api-chapter-text.test.ts");
   });
+
+  it("документирует предпросмотр правки и его контракт", () => {
+    // Проверяются маршруты, имена схем и файлов, а не формулировки: текст
+    // документации можно править, контракт — нет.
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("/api/edits/text");
+      expect(doc).toContain("/api/edits/audio");
+      expect(doc).toContain("/api/edits/:editId");
+      expect(doc).toContain("editPreviewResponseSchema");
+      expect(doc).toContain("no_active_chapter");
+    }
+    expect(AGENTS).toContain("handlers/edits.ts");
+    expect(AGENTS).toContain("domain/edit-preview.ts");
+    expect(AGENTS).toContain("test/api-edits.test.ts");
+    expect(AGENTS).toContain("editInstructionRequestSchema");
+  });
 });
 
 describe("app/AGENTS.md: финальный стек и правила", () => {

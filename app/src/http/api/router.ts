@@ -14,6 +14,7 @@ import type { AuthorService } from "../../services/authors.js";
 import type { BookService } from "../../services/books.js";
 import type { ChapterService } from "../../services/chapters.js";
 import type { DictationService } from "../../services/dictation.js";
+import type { EditService } from "../../services/edits.js";
 import { createIdempotencyService } from "../../services/idempotency.js";
 import type { SessionService } from "../../services/session.js";
 import {
@@ -47,6 +48,7 @@ import {
 import { createBookRoutes } from "./handlers/books.js";
 import { createChapterRoutes } from "./handlers/chapters.js";
 import { createDictationRoutes } from "./handlers/dictation.js";
+import { createEditRoutes } from "./handlers/edits.js";
 import { createSessionHandler } from "./handlers/session.js";
 import {
   handleIdempotentRequest,
@@ -78,6 +80,8 @@ export interface ApiDependencies {
   chapters?: ChapterService;
   /** Диктовка (T-010); без неё маршруты диктовки отвечают 503. */
   dictation?: DictationService;
+  /** Правки (T-011); без сервиса маршруты правок отвечают 503. */
+  edits?: EditService;
   /** Хранилище ключей; без него создающие операции отвечают 503. */
   apiRequests?: ApiRequestRepository;
   /**
@@ -141,8 +145,8 @@ type RouteMatch =
   | { kind: "none" };
 
 /**
- * Роуты API: сессия (T-001), книги (T-003), главы (T-004, текст главы — T-005)
- * и диктовка (T-010); правки и экспорт добавляются задачами T-011 и T-013.
+ * Роуты API: сессия (T-001), книги (T-003), главы (T-004, текст главы — T-005),
+ * диктовка (T-010) и предпросмотр правки (T-011); экспорт добавляется T-013.
  * Тесты подменяют таблицу целиком через `deps.routes`, чтобы проверить механизм
  * идемпотентности независимо от обработчиков.
  */
@@ -159,6 +163,7 @@ function createRoutes(deps: ApiDependencies): ApiRoute[] {
     ...createBookRoutes({ books: deps.books }),
     ...createChapterRoutes({ chapters: deps.chapters, books: deps.books }),
     ...createDictationRoutes({ dictation: deps.dictation }),
+    ...createEditRoutes({ edits: deps.edits }),
   ];
 }
 

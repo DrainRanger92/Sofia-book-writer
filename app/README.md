@@ -225,6 +225,22 @@ curl http://127.0.0.1:3000/ready
   истечении `PENDING_TTL_MINUTES` — `{ kind: "expired" }` без изменения главы,
   повторное нажатие — `{ kind: "none" }`. Чужая глава даёт `404 not_found` без
   названий и id.
+- Предпросмотр правки: `POST /api/edits/text` с `{ instruction }` и
+  `POST /api/edits/audio` с сырым аудио (те же заголовки и лимиты, что у
+  диктовки) строят план для активной главы, сохраняют его как `proposed` и
+  возвращают `{ editId, chapterTitle, summary, fragment }`, где `fragment` —
+  `{ paragraphIndex, before, after }` затронутого абзаца. Полный текст главы в
+  ответе не отдаётся, `chapters.text` до подтверждения не меняется, инструкция
+  и рукопись в логи не попадают. `GET /api/edits/:editId` возвращает тот же
+  предпросмотр после перезагрузки страницы: фрагмент заново считается по
+  сохранённому плану. Чужая, несуществующая и невалидная правка дают одинаковый
+  `404 not_found`; без активной главы — `409 no_active_chapter` (до ASR и без
+  записи аудио), пустая инструкция или пустая расшифровка — `400
+  validation_error`, ошибка ASR/LLM — `502 asr_failed`/`planning_failed` без
+  создания правки. Оба `POST` требуют `Idempotency-Key`: повтор получает ту же
+  правку, параллельный дубль — `409 busy`. Схемы запроса и ответа —
+  `editInstructionRequestSchema` и `editPreviewResponseSchema` в
+  `src/api/contracts.ts`, общие с UI.
 - Origin: `POST`/`PATCH`/`DELETE` принимаются только с `Origin`, равным origin
   `TMA_PUBLIC_URL`; чужой или отсутствующий Origin даёт `403`. `GET` без Origin
   допускается. Если `TMA_PUBLIC_URL` не задан, `/api` отвечает

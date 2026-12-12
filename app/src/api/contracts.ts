@@ -12,6 +12,10 @@
  */
 import { z } from "zod";
 import { MAX_VOICE_DURATION_SEC } from "../domain/audio.js";
+import {
+  editPreviewFragmentSchema,
+  type EditPreviewFragment,
+} from "../domain/edit-preview.js";
 import { TITLE_MAX_LENGTH } from "../domain/title.js";
 
 /** Предел названия книги/главы — тот же, что у схемы БД (`char_length(btrim(...))`). */
@@ -324,3 +328,53 @@ export const pendingApplyResponseSchema = z.object({
 });
 
 export type PendingApplyResponse = z.output<typeof pendingApplyResponseSchema>;
+
+/**
+ * Правки TMA (T-011): инструкция голосом или текстом и предпросмотр.
+ *
+ * `POST /api/edits/text|audio` строит план для активной главы, сохраняет его как
+ * `proposed` и возвращает только `summary` и затронутый фрагмент — полный текст
+ * главы (и `chapters.text`) до подтверждения не меняется и наружу не отдаётся.
+ * `GET /api/edits/:editId` возвращает тот же предпросмотр после перезагрузки
+ * страницы: фрагмент детерминированно считается по сохранённому плану.
+ */
+export const EDIT_INSTRUCTION_REQUIRED_MESSAGE = "Опишите, что изменить в главе.";
+export const EDIT_INSTRUCTION_MAX_LENGTH = 2000;
+export const EDIT_INSTRUCTION_TOO_LONG_MESSAGE = `Инструкция правки длиннее ${EDIT_INSTRUCTION_MAX_LENGTH} символов.`;
+
+/** `{ instruction }` правки: одна строка или абзац, пустая — `400`. */
+export const editInstructionRequestSchema = z.object(
+  {
+    instruction: z
+      .string({ error: EDIT_INSTRUCTION_REQUIRED_MESSAGE })
+      .trim()
+      .min(1, EDIT_INSTRUCTION_REQUIRED_MESSAGE)
+      .refine(
+        (instruction) => [...instruction].length <= EDIT_INSTRUCTION_MAX_LENGTH,
+        EDIT_INSTRUCTION_TOO_LONG_MESSAGE,
+      ),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type EditInstructionRequest = z.output<typeof editInstructionRequestSchema>;
+
+/** Параметр пути `:editId`; невалидный UUID обрабатывается как «не найдено». */
+export const editIdParamSchema = z.string().uuid();
+
+/** Затронутый абзац правки: `before` и `after` — его текст до и после плана. */
+export { editPreviewFragmentSchema };
+export type { EditPreviewFragment };
+
+/**
+ * Ответ `POST /api/edits/text|audio` и `GET /api/edits/:editId`: идентификатор
+ * правки, название главы, краткое описание плана и один затронутый абзац.
+ */
+export const editPreviewResponseSchema = z.object({
+  editId: z.string().uuid(),
+  chapterTitle: z.string().min(1),
+  summary: z.string().min(1),
+  fragment: editPreviewFragmentSchema,
+});
+
+export type EditPreviewResponse = z.output<typeof editPreviewResponseSchema>;

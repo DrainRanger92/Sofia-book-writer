@@ -18,36 +18,26 @@
  * поэтому отправку можно повторить.
  */
 import {
-  AUDIO_DURATION_HEADER,
-  AUDIO_DURATION_MESSAGE,
-  AUDIO_EMPTY_MESSAGE,
-  AUDIO_MIME_MESSAGE,
   DICTATION_TEXT_REQUIRED_MESSAGE,
-  audioDurationHeaderSchema,
   dictationTextRequestSchema,
   pendingApplyRequestSchema,
   type DictationResponse,
   type PendingApplyResponse,
   type PendingDictationState,
 } from "../../../api/contracts.js";
-import { normalizeAudioMimeType } from "../../../domain/audio.js";
 import type {
-  AudioIntakeRejection,
   DictationResult,
   DictationService,
-  VoiceIntakeRejection,
 } from "../../../services/dictation.js";
+import { audioIntakeError, readAudioUpload } from "../audio-upload.js";
 import { toApiChapterText } from "../dto.js";
 import {
   ASR_FAILED_MESSAGE,
   AUDIO_UNAVAILABLE_MESSAGE,
-  AUDIO_UPLOAD_FAILED_MESSAGE,
   ApiError,
   DICTATION_BUSY_MESSAGE,
   EMPTY_RESULT_MESSAGE,
-  INTERNAL_ERROR_MESSAGE,
   LLM_FAILED_MESSAGE,
-  PAYLOAD_TOO_LARGE_MESSAGE,
   TMA_UNAVAILABLE_MESSAGE,
 } from "../errors.js";
 import type { ApiRequestContext, ApiResponse, ApiRoute } from "../router.js";
@@ -107,25 +97,9 @@ async function handleDictationAudio(
   dictation: DictationService,
   context: ApiRequestContext,
 ): Promise<ApiResponse> {
-  let durationSec: number;
-  let mimeType: string;
-  try {
-    durationSec = parseAudioDuration(context);
-    mimeType = parseAudioMimeType(context);
-  } catch (error) {
-    // Тело не читаем: дренируем его, чтобы клиент получил ответ на свой
-    // запрос, а не сброс соединения на большом аудио.
-    context.request.resume();
-    throw error;
-  }
-  const body = await context.audioBody();
+  const upload = await readAudioUpload(context);
   const author = await context.author();
-  const result = await dictation.handleAudio(author, {
-    data: body.data,
-    mimeType,
-    durationSec,
-    uploadMs: body.receivedMs,
-  });
+  const result = await dictation.handleAudio(author, upload);
   return dictationResponse(result);
 }
 
@@ -246,55 +220,8 @@ function dictationResponse(result: DictationResult): ApiResponse {
     case "text-empty":
       throw new ApiError(400, "validation_error", DICTATION_TEXT_REQUIRED_MESSAGE);
     case "voice-rejected":
-      throw audioRejectionError(result.reason.kind);
+      throw audioIntakeError(result.reason.kind);
     case "audio-rejected":
-      throw audioRejectionError(result.reason.kind);
+      throw audioIntakeError(result.reason.kind);
   }
-}
-
-/**
- * Отказы входного слоя: лимиты — 400/413 с русским текстом, сбой записи —
- * 500. Падать на неизвестном варианте не нужно: клиент получает общий отказ,
- * а детали остаются в логах сервиса.
- */
-function audioRejectionError(
-  kind: AudioIntakeRejection["kind"] | VoiceIntakeRejection["kind"],
-): ApiError {
-  switch (kind) {
-    case "audio-too-long":
-    case "voice-too-long":
-      return new ApiError(400, "validation_error", AUDIO_DURATION_MESSAGE);
-    case "audio-too-large":
-    case "voice-too-large":
-      return new ApiError(413, "payload_too_large", PAYLOAD_TOO_LARGE_MESSAGE);
-    case "audio-unsupported-mime":
-      return new ApiError(400, "validation_error", AUDIO_MIME_MESSAGE);
-    case "audio-empty":
-      return new ApiError(400, "validation_error", AUDIO_EMPTY_MESSAGE);
-    case "audio-not-stored":
-    case "voice-not-stored":
-      return new ApiError(500, "internal_error", INTERNAL_ERROR_MESSAGE);
-    default:
-      // Скачивание из Telegram в TMA-пути не выполняется, но отказ должен быть
-      // понятным: это ошибка получения аудио, а не клиента.
-      return new ApiError(502, "audio_failed", AUDIO_UPLOAD_FAILED_MESSAGE);
-  }
-}
-
-/** Длительность из заголовка: обязательна, целая, 1…600. */
-function parseAudioDuration(context: ApiRequestContext): number {
-  const header = context.request.headers[AUDIO_DURATION_HEADER];
-  // Повтор заголовка неоднозначен: не выбираем одно из значений молча.
-  const raw = Array.isArray(header) ? undefined : header;
-  return parseApiInput(audioDurationHeaderSchema, raw);
-}
-
-/** MIME из `Content-Type`: только webm/mp4/ogg, параметры отбрасываются. */
-function parseAudioMimeType(context: ApiRequestContext): string {
-  const header = context.request.headers["content-type"];
-  const mimeType = normalizeAudioMimeType(Array.isArray(header) ? undefined : header);
-  if (mimeType === null) {
-    throw new ApiError(400, "validation_error", AUDIO_MIME_MESSAGE);
-  }
-  return mimeType;
 }
