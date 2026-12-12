@@ -44,6 +44,7 @@ interface RunRow {
   id: string;
   author_id: string;
   audio_file_id: string | null;
+  download_ms: number | string | null;
   asr_ms: number | string | null;
   llm_ms: number | string | null;
   total_ms: number | string;
@@ -164,7 +165,7 @@ describe("сценарий диктовки (T-009)", () => {
 
   async function runsOf(authorId: string): Promise<RunRow[]> {
     const result = await app.database.pool.query<RunRow>(
-      "select id, author_id, audio_file_id, asr_ms, llm_ms, total_ms, status from dictation_runs where author_id = $1 order by created_at asc",
+      "select id, author_id, audio_file_id, download_ms, asr_ms, llm_ms, total_ms, status from dictation_runs where author_id = $1 order by created_at asc",
       [authorId],
     );
     return result.rows;
@@ -173,7 +174,11 @@ describe("сценарий диктовки (T-009)", () => {
   beforeEach(async () => {
     app = await createTestApp();
     messaging = createFakeMessagingPort({
-      download: async () => ({ data: AUDIO_BYTES, mimeType: "audio/ogg" }),
+      // Скачивание занимает 40 мс управляемых часов: метрика шага отдельная.
+      download: async () => {
+        nowMs += 40;
+        return { data: AUDIO_BYTES, mimeType: "audio/ogg" };
+      },
     });
     logger = createCapturingLogger();
     nowMs = 0;
@@ -211,7 +216,7 @@ describe("сценарий диктовки (T-009)", () => {
     expect(fragment.asr_model).toBe("fake-asr");
     expect(fragment.audio_file_id).not.toBeNull();
 
-    // Метрики: asr_ms, llm_ms и total_ms в целых миллисекундах.
+    // Метрики: download_ms, asr_ms, llm_ms и total_ms в целых миллисекундах.
     const runs = await runsOf(author.id);
     expect(runs).toHaveLength(1);
     const run = runs[0];
@@ -219,9 +224,10 @@ describe("сценарий диктовки (T-009)", () => {
       throw new Error("метрики не записаны");
     }
     expect(run.status).toBe("ok");
+    expect(Number(run.download_ms)).toBe(40);
     expect(Number(run.asr_ms)).toBe(120);
     expect(Number(run.llm_ms)).toBe(300);
-    expect(Number(run.total_ms)).toBe(420);
+    expect(Number(run.total_ms)).toBe(460);
     expect(run.audio_file_id).toBe(fragment.audio_file_id);
 
     // Ответ: название главы и число добавленных слов.
@@ -268,6 +274,7 @@ describe("сценарий диктовки (T-009)", () => {
 
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("ok");
+    expect(runs[0]?.download_ms).toBeNull();
     expect(runs[0]?.asr_ms).toBeNull();
     expect(Number(runs[0]?.llm_ms)).toBe(150);
     expect(Number(runs[0]?.total_ms)).toBe(150);

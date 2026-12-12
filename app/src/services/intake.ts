@@ -35,6 +35,8 @@ export type VoiceIntakeResult =
       ttlHours: number;
       /** Содержимое скачанного файла: дальше его получает ASR-сценарий. */
       data: Uint8Array;
+      /** Время скачивания из Telegram: часть метрик p50/p95 (T-016). */
+      downloadMs: number;
     }
   | { kind: "voice-too-long"; durationSec: number }
   | { kind: "voice-missing-file" }
@@ -62,6 +64,8 @@ export interface IntakeServiceDeps {
   audioTtlHours: number;
   /** Фейковые часы в тестах: от них считаются `created_at` и `expires_at`. */
   now?: () => Date;
+  /** Монотонные миллисекунды для метрики скачивания; в тестах — управляемые. */
+  clockMs?: () => number;
 }
 
 function errorName(error: unknown): string {
@@ -71,6 +75,7 @@ function errorName(error: unknown): string {
 export function createIntakeService(deps: IntakeServiceDeps): IntakeService {
   const { audioFiles, storage, messaging, logger, audioTtlHours } = deps;
   const now = deps.now ?? (() => new Date());
+  const clock = deps.clockMs ?? (() => Date.now());
 
   return {
     async handleVoice(author, voice): Promise<VoiceIntakeResult> {
@@ -107,12 +112,16 @@ export function createIntakeService(deps: IntakeServiceDeps): IntakeService {
       }
 
       // 4. Скачивание: ошибка или пустой ответ — сообщение автору, без записи.
+      // Время шага пишется в метрики отдельно от ASR/LLM (T-016).
       let data: Uint8Array;
       let downloadedMimeType: string | null = null;
+      let downloadMs = 0;
+      const downloadStartedAt = clock();
       try {
         const downloaded = await messaging.downloadFile(voice.fileId);
         data = downloaded.data;
         downloadedMimeType = downloaded.mimeType;
+        downloadMs = Math.max(0, Math.round(clock() - downloadStartedAt));
       } catch (error) {
         logger.warn("не удалось скачать голосовое", {
           status: "download-failed",
@@ -164,9 +173,16 @@ export function createIntakeService(deps: IntakeServiceDeps): IntakeService {
           status: "saved",
           durationSec,
           sizeBytes: stored.sizeBytes,
+          downloadMs,
           path: stored.path,
         });
-        return { kind: "voice-saved", audioFile, ttlHours: audioTtlHours, data };
+        return {
+          kind: "voice-saved",
+          audioFile,
+          ttlHours: audioTtlHours,
+          data,
+          downloadMs,
+        };
       } catch (error) {
         logger.error("не удалось зарегистрировать аудио", {
           status: "registration-failed",

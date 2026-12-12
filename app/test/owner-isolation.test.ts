@@ -368,6 +368,7 @@ describe("аудит изоляции данных по владельцу (T-01
     });
     await app.repositories.dictationRuns.create(author.id, {
       audioFileId: audioFile.id,
+      downloadMs: 5,
       asrMs: 10,
       llmMs: 20,
       totalMs: 30,

@@ -176,6 +176,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     authorId: string,
     input: {
       audioFileId: string | null;
+      downloadMs: number | null;
       asrMs: number | null;
       llmMs: number | null;
       totalMs: number;
@@ -197,6 +198,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     authorId: string;
     source: FragmentSource;
     audioFileId: string | null;
+    downloadMs: number | null;
     asrMs: number | null;
     llmMs: number | null;
     startedAt: number;
@@ -204,6 +206,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     const totalMs = elapsed(clock, input.startedAt);
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
@@ -212,6 +215,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     logger.warn("диктовка: пустой результат форматирования", {
       status: "empty-result",
       source: input.source,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
@@ -229,6 +233,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     addition: string;
     source: FragmentSource;
     audioFileId: string | null;
+    downloadMs: number | null;
     asrMs: number | null;
     llmMs: number | null;
     startedAt: number;
@@ -283,6 +288,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     const totalMs = elapsed(clock, input.startedAt);
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
@@ -295,6 +301,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       pendingId: saved.id,
       merged,
       ttlMinutes,
+      downloadMs: input.downloadMs,
       totalMs,
     });
     return {
@@ -317,6 +324,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     source: FragmentSource;
     asrModel: string | null;
     audioFileId: string | null;
+    downloadMs: number | null;
     asrMs: number | null;
     llmMs: number | null;
     startedAt: number;
@@ -338,6 +346,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
           addition,
           source: input.source,
           audioFileId: input.audioFileId,
+          downloadMs: input.downloadMs,
           asrMs: input.asrMs,
           llmMs: input.llmMs,
           startedAt: input.startedAt,
@@ -363,6 +372,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     const totalMs = elapsed(clock, input.startedAt);
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
@@ -372,6 +382,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       status: "ok",
       source: input.source,
       addedWords,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
@@ -389,6 +400,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     source: FragmentSource;
     asrModel: string | null;
     audioFileId: string | null;
+    downloadMs: number | null;
     asrMs: number | null;
     llmMs: number | null;
     startedAt: number;
@@ -399,6 +411,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         authorId: input.authorId,
         source: input.source,
         audioFileId: input.audioFileId,
+        downloadMs: input.downloadMs,
         asrMs: input.asrMs,
         llmMs: input.llmMs,
         startedAt: input.startedAt,
@@ -412,6 +425,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         addition,
         source: input.source,
         audioFileId: input.audioFileId,
+        downloadMs: input.downloadMs,
         asrMs: input.asrMs,
         llmMs: input.llmMs,
         startedAt: input.startedAt,
@@ -425,6 +439,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       source: input.source,
       asrModel: input.asrModel,
       audioFileId: input.audioFileId,
+      downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       startedAt: input.startedAt,
@@ -442,7 +457,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         return { kind: "voice-rejected", reason: received };
       }
 
-      const { audioFile, ttlHours } = received;
+      const { audioFile, ttlHours, downloadMs } = received;
       // Даже свежесохранённое аудио проходит слой доступности: истёкшая или
       // помеченная удалённой запись не уходит в ASR (T-006/T-007).
       const lookup = await audio.getForTranscription(author.id, audioFile.id);
@@ -450,6 +465,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         const totalMs = elapsed(clock, startedAt);
         await recordRun(author.id, {
           audioFileId: audioFile.id,
+          downloadMs,
           asrMs: null,
           llmMs: null,
           totalMs,
@@ -460,6 +476,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
           reason: lookup.reason,
           durationSec: audioFile.durationSec,
           sizeBytes: audioFile.sizeBytes,
+          downloadMs,
           totalMs,
         });
         return { kind: "audio-unavailable", reason: lookup.reason };
@@ -478,6 +495,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         const totalMs = elapsed(clock, startedAt);
         await recordRun(author.id, {
           audioFileId: audioFile.id,
+          downloadMs,
           asrMs,
           llmMs: null,
           totalMs,
@@ -488,6 +506,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
           reason: errorName(error),
           durationSec: audioFile.durationSec,
           sizeBytes: audioFile.sizeBytes,
+          downloadMs,
           asrMs,
           totalMs,
         });
@@ -504,6 +523,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         const totalMs = elapsed(clock, startedAt);
         await recordRun(author.id, {
           audioFileId: audioFile.id,
+          downloadMs,
           asrMs,
           llmMs,
           totalMs,
@@ -512,6 +532,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         logger.warn("диктовка: форматирование не удалось", {
           status: "llm-error",
           reason: errorName(error),
+          downloadMs,
           asrMs,
           llmMs,
           totalMs,
@@ -526,6 +547,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         source: "voice",
         asrModel: transcript.model,
         audioFileId: audioFile.id,
+        downloadMs,
         asrMs,
         llmMs,
         startedAt,
@@ -550,6 +572,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         const totalMs = elapsed(clock, startedAt);
         await recordRun(author.id, {
           audioFileId: null,
+          downloadMs: null,
           asrMs: null,
           llmMs,
           totalMs,
@@ -572,6 +595,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         source: "text",
         asrModel: null,
         audioFileId: null,
+        downloadMs: null,
         asrMs: null,
         llmMs,
         startedAt,

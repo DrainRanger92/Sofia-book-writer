@@ -6,7 +6,8 @@
 правки с подтверждением и отмена последней правки уже в коде (T-006…T-011,
 T-018, T-019); экспорт книги и главы в Markdown (T-012) и DOCX (T-013) с
 отправкой файла в чат подключён к боту меню `/export` (T-014); аудит изоляции по
-владельцу выполнен (T-015), дальше метрики и финальная документация (T-016…T-017).
+владельцу выполнен (T-015); сквозной сценарий MVP на моках и отчёт p50/p95 по
+метрикам диктовок — T-016, дальше финальная документация (T-017).
 
 ## Стек
 
@@ -36,7 +37,7 @@ src/
   http/health.ts      # GET /health → 200 {"status":"ok",...,"db":"ok|unknown"}
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/migrator.ts      # идемпотентный раннер SQL-миграций
-  db/migrations/*.sql # схема: один файл = одна версия
+  db/migrations/*.sql # схема: один файл = одна версия (002 — download_ms)
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
   db/transaction.ts   # createTransactionRunner: begin/commit/rollback на соединении
   db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
@@ -45,10 +46,11 @@ src/
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
-  domain/dictation.ts # склейка фрагментов, статусы прогонов, pending и TTL
+  domain/dictation.ts # склейка фрагментов, статусы прогонов, pending, TTL, downloadMs
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
   domain/word-count.ts# объём главы в словах, итог по книге
   domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
+  metrics/latency.ts  # p50/p95 по dictation_runs и фикстуре, цель 60 с, отчёт без данных автора
   ports/repositories.ts # контракты репозиториев: ownerId первым аргументом
   ports/transaction.ts # SqlExecutor и TransactionRunner: одна транзакция операции
   ports/messaging.ts  # MessagingPort и клавиатуры; внешние ответы бота
@@ -96,11 +98,12 @@ src/
                       # строгий разбор, метки формата в Map, лимит 64 байта
 scripts/
   migrate.ts          # npm run migrate
+  latency.ts          # npm run latency: p50/p95 по dictation_runs или фикстуре
   copy-migrations.mjs # копирует SQL в dist при сборке
 ```
 
-Аудит изоляции выполнен (T-015), тесты — в `test/` (`*.test.ts`). Дальше по
-плану (T-016…T-017): сквозной сценарий на моках с отчётом p95, финальная
+Аудит изоляции выполнен (T-015), сквозной e2e на моках и отчёт p95 — T-016;
+тесты — в `test/` (`*.test.ts`). Дальше по плану (T-017): финальная
 документация и пилот.
 
 ## Команды
@@ -113,6 +116,7 @@ npm start         # node dist/index.js (после build)
 npm test          # vitest run: без сети, токенов и .env
 npm run lint      # tsc --noEmit
 npm run migrate   # применить миграции (нужен DATABASE_URL)
+npm run latency   # p50/p95 по dictation_runs или --fixture <json>, цель 60 с
 ```
 
 - `npm run dev` без `TELEGRAM_BOT_TOKEN` и `DATABASE_URL` работает в режиме
@@ -344,11 +348,13 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   создаётся `fragments` с `source: "voice"|"text"`, моделью ASR и `audio_file_id`
   (у текста — `null`). После сохранения бот отвечает названием главы и числом
   добавленных слов; объём в структуре считается по `chapters.text`.
-- `dictation_runs` фиксирует `asr_ms`, `llm_ms`, `total_ms` и статус (`ok`,
-  `asr-error`, `llm-error`, `no-active-chapter`, `empty-result`). Ошибка ASR/LLM
-  даёт русское сообщение, не меняет главу и фрагменты; аудио остаётся до TTL.
-  В логах только статус, размеры, объём и время — без текста рукописи,
-  расшифровки и аудио.
+- `dictation_runs` фиксирует `download_ms`, `asr_ms`, `llm_ms`, `total_ms` и статус
+  (`ok`, `asr-error`, `llm-error`, `no-active-chapter`, `empty-result`).
+  `download_ms` — время скачивания из Telegram, отдельно от ASR/LLM (миграция
+  `002_dictation_download_ms.sql`); у текста и ошибки до скачивания он `null`.
+  Ошибка ASR/LLM даёт русское сообщение, не меняет главу и фрагменты; аудио
+  остаётся до TTL. В логах только статус, размеры, объём и время — без текста
+  рукописи, расшифровки и аудио.
 - Отложенная расшифровка (T-019): если активной книги или главы нет,
   отформатированный текст пишется в `pending_dictations` с
   `expires_at = now + PENDING_TTL_MINUTES`; бот показывает книги (когда активной
@@ -387,5 +393,27 @@ npm run migrate   # применить миграции (нужен DATABASE_URL
   В логах — модель, операция, статус, размеры и время, но не ключ, не текст
   главы, не инструкция и не расшифровка. Тесты — `test/llm-adapter.test.ts` и
   `test/edit-plan.test.ts` на фейковом `fetch`, без сети и токенов.
+- Метрики и p95 (T-016): `src/metrics/latency.ts` — чистый расчёт количества,
+  p50/p95/max по скачиванию, ASR, LLM и общему времени (перцентиль — ближайший
+  ранг, чтобы значение совпадало с реальной длительностью). Перцентили считаются
+  только по прогонам `ok`, ошибки выводятся по статусам. `npm run latency` читает
+  `dictation_runs` (`DATABASE_URL`, `--limit`, по умолчанию 500) или фикстуру
+  (`--fixture test/fixtures/latency-runs.json`), печатает цель `p95 ≤ 60 с` и
+  запас/превышение; при превышении завершается кодом 1 и подсказывает
+  переключение ASR на Groq (ADR-009). В отчёте и логах нет текста рукописи,
+  расшифровки, инструкции и данных автора — только статусы, количество и
+  миллисекунды. `test/latency.test.ts` проверяет расчёт на фикстуре и запускает
+  `npm run latency -- --fixture` в дочернем процессе без базы и сети.
+- Сквозной e2e (T-016): `test/e2e.test.ts` на `pg-mem`, фейковых
+  Telegram/ASR/LLM и временных каталогах проходит путь автора `/start` → книга →
+  главы → 600 с звука в трёх голосовых и один текст → текст в активной главе →
+  правка с подтверждением → правка с отменой → экспорт Markdown и DOCX через
+  кнопки `/export`. Второй автор с собственной книгой не видит чужую книгу,
+  главу, правки и экспорт: подделанные callbacks и прямые вызовы сервисов дают
+  «не найдено», данные первого не меняются, файлов ему не отправлено. Тест
+  проверяет метрики `dictation_runs`, отчёт p50/p95 и отсутствие маркеров
+  рукописи и данных автора в логах; своих пул и временные каталоги закрывает.
+  Живой пилот (10 диктовок 1–10 минут, `npm run latency`, действие при
+  превышении) описан в `app/README.md`.
 - Статусы задач в `specs/*/tasks.md` меняет только оркестратор.
 - Коммиты делает оркестратор, не агенты.

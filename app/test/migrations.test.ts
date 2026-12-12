@@ -25,6 +25,9 @@ const TABLES = [
   "schema_migrations",
 ] as const;
 
+/** Ожидаемый порядок версий: каталог миграций применяется по возрастанию. */
+const MIGRATION_VERSIONS = ["001_init", "002_dictation_download_ms"];
+
 const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
   authors: ["id", "telegram_id", "username", "first_name", "created_at", "updated_at"],
   books: ["id", "owner_id", "title", "created_at", "updated_at"],
@@ -78,6 +81,7 @@ const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
     "id",
     "author_id",
     "audio_file_id",
+    "download_ms",
     "asr_ms",
     "llm_ms",
     "total_ms",
@@ -143,17 +147,17 @@ describe("миграции", () => {
     }
   });
 
-  it("001_init применяется и записывает версию", async () => {
+  it("миграции применяются и записывают версии", async () => {
     const pool = database!.pool;
 
     const result = await runMigrations(pool);
 
-    expect(result.applied).toEqual(["001_init"]);
+    expect(result.applied).toEqual(MIGRATION_VERSIONS);
     expect(result.skipped).toEqual([]);
     const versions = await pool.query<{ version: string }>(
       "select version from schema_migrations order by version",
     );
-    expect(versions.rows.map((row) => row.version)).toEqual(["001_init"]);
+    expect(versions.rows.map((row) => row.version)).toEqual(MIGRATION_VERSIONS);
   });
 
   it("повторный запуск идемпотентен и не дублирует версию", async () => {
@@ -163,11 +167,11 @@ describe("миграции", () => {
     const second = await runMigrations(pool);
 
     expect(second.applied).toEqual([]);
-    expect(second.skipped).toEqual(["001_init"]);
+    expect(second.skipped).toEqual(MIGRATION_VERSIONS);
     const count = await pool.query<{ n: number }>(
       "select count(*)::int as n from schema_migrations",
     );
-    expect(count.rows[0]?.n).toBe(1);
+    expect(count.rows[0]?.n).toBe(MIGRATION_VERSIONS.length);
   });
 
   it("создаёт все обязательные таблицы", async () => {
@@ -420,8 +424,8 @@ describe("миграции", () => {
   it("каталог миграций содержит только безопасные SQL-файлы", async () => {
     const migrations = await loadMigrations(defaultMigrationsDir());
 
-    expect(migrations.map((migration) => migration.version)).toEqual(["001_init"]);
-    const sql = migrations[0]?.sql ?? "";
+    expect(migrations.map((migration) => migration.version)).toEqual(MIGRATION_VERSIONS);
+    const sql = migrations.map((migration) => migration.sql).join("\n");
     for (const table of TABLES) {
       expect(sql).toContain(`create table if not exists ${table}`);
     }

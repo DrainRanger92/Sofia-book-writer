@@ -35,6 +35,7 @@ type DictationRunRow = {
   id: string;
   author_id: string;
   audio_file_id: string | null;
+  download_ms: number | string | null;
   asr_ms: number | string | null;
   llm_ms: number | string | null;
   total_ms: number | string;
@@ -89,6 +90,7 @@ function toRun(row: DictationRunRow): DictationRun {
     id: row.id,
     authorId: row.author_id,
     audioFileId: row.audio_file_id,
+    downloadMs: nullableInteger(row.download_ms),
     asrMs: nullableInteger(row.asr_ms),
     llmMs: nullableInteger(row.llm_ms),
     totalMs: toInteger(row.total_ms),
@@ -141,13 +143,14 @@ export function createDictationRunRepository(db: Queryable): DictationRunReposit
     async create(authorId: string, input: NewDictationRun): Promise<DictationRun> {
       const result = await db.query<DictationRunRow>(
         `insert into dictation_runs
-           (id, author_id, audio_file_id, asr_ms, llm_ms, total_ms, status)
-         values ($1, $2, $3, $4, $5, $6, $7)
-         returning id, author_id, audio_file_id, asr_ms, llm_ms, total_ms, status, created_at`,
+           (id, author_id, audio_file_id, download_ms, asr_ms, llm_ms, total_ms, status)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)
+         returning id, author_id, audio_file_id, download_ms, asr_ms, llm_ms, total_ms, status, created_at`,
         [
           randomUUID(),
           authorId,
           input.audioFileId,
+          input.downloadMs,
           input.asrMs,
           input.llmMs,
           input.totalMs,

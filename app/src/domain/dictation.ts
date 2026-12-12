@@ -60,10 +60,13 @@ export interface DictationRun {
   id: string;
   authorId: string;
   audioFileId: string | null;
+  /** Время скачивания голосового; `null` у текста и при ошибке до скачивания. */
+  downloadMs: number | null;
   /** Время ASR; `null`, если шаг не выполнялся (текст или ошибка до ASR). */
   asrMs: number | null;
   /** Время LLM-форматирования; `null`, если шаг не выполнялся. */
   llmMs: number | null;
+  /** Полное время обработки, включая скачивание, ASR и LLM. */
   totalMs: number;
   status: DictationStatus;
   createdAt: Date;
@@ -71,6 +74,7 @@ export interface DictationRun {
 
 export interface NewDictationRun {
   audioFileId: string | null;
+  downloadMs: number | null;
   asrMs: number | null;
   llmMs: number | null;
   totalMs: number;

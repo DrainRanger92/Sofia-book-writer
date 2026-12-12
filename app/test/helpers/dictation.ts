@@ -121,6 +121,9 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
     logger: options.logger,
     audioTtlHours: options.audioTtlHours ?? 24,
     ...(options.now === undefined ? {} : { now: options.now }),
+    // Общие управляемые часы: так метрика скачивания входит в общий total_ms,
+    // который проверяет тест.
+    ...(options.clockMs === undefined ? {} : { clockMs: options.clockMs }),
   });
   const service = createDictationService({
     intake,

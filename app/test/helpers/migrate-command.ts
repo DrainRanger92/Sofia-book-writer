@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
-/** Корень `app/`: там лежат package.json и скрипт migrate. */
+/** Корень `app/`: там лежат package.json и скрипты migrate/latency. */
 export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 
 export interface CommandResult {
@@ -14,12 +14,14 @@ export interface CommandResult {
 const COMMAND_TIMEOUT_MS = 30_000;
 
 /**
- * Запускает `npm run migrate` в отдельном процессе. Окружение изолировано от
- * текущего: `DATABASE_URL`/`TEST_DATABASE_URL` удаляются, тест задаёт их сам.
- * Гейт не должен зависеть от локального `.env`, поэтому вызывающий код может
- * передать пустую строку — config считает её незаданной.
+ * Запускает npm-скрипт в отдельном процессе с изолированным окружением:
+ * `DATABASE_URL`/`TEST_DATABASE_URL` удаляются, тест задаёт их сам. Гейт не
+ * должен зависеть от локального `.env`, поэтому вызывающий код может передать
+ * пустую строку — config считает её незаданной.
  */
-export async function runMigrateCommand(
+export async function runNpmScript(
+  script: string,
+  args: readonly string[] = [],
   env: Record<string, string | undefined> = {},
 ): Promise<CommandResult> {
   const merged: NodeJS.ProcessEnv = { ...process.env };
@@ -33,7 +35,7 @@ export async function runMigrateCommand(
   }
 
   return await new Promise<CommandResult>((resolve, reject) => {
-    const child = spawn("npm", ["run", "--silent", "migrate"], {
+    const child = spawn("npm", ["run", "--silent", script, "--", ...args], {
       cwd: APP_ROOT,
       env: merged,
       stdio: ["ignore", "pipe", "pipe"],
@@ -50,7 +52,7 @@ export async function runMigrateCommand(
 
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error(`npm run migrate не завершился за ${COMMAND_TIMEOUT_MS / 1000} с`));
+      reject(new Error(`npm run ${script} не завершился за ${COMMAND_TIMEOUT_MS / 1000} с`));
     }, COMMAND_TIMEOUT_MS);
 
     child.once("error", (error) => {
@@ -62,4 +64,11 @@ export async function runMigrateCommand(
       resolve({ code, signal, stdout, stderr });
     });
   });
+}
+
+/** Запускает `npm run migrate`; сеть, токены и локальный `.env` не нужны. */
+export async function runMigrateCommand(
+  env: Record<string, string | undefined> = {},
+): Promise<CommandResult> {
+  return runNpmScript("migrate", [], env);
 }
