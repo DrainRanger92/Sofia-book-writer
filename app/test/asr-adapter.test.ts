@@ -153,6 +153,65 @@ function groqSuccess(text = TRANSCRIPT_MARKER): Response {
   return jsonResponse(200, { text });
 }
 
+/** URL резервной формы: тот же ключ и модель, но `generateContent`. */
+const GEMINI_GENERATE_CONTENT_URL =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent";
+
+const STEPS_FIRST_SENTENCE = "Синтетическая фраза для контрактной проверки.";
+const STEPS_SECOND_SENTENCE = "Вторая синтетическая фраза.";
+
+/**
+ * Контрактная фикстура наблюдаемой формы ответа Gemini Transcribe 1: текст
+ * лежит в `steps[].content[].text` шага `model_output`, рядом `status` и
+ * `usage`, как в реальном ответе `/v1beta/interactions`. Текст синтетический:
+ * расшифровки автора, аудио и ключей в фикстуре нет.
+ */
+const GEMINI_STEPS_RESPONSE = {
+  id: "interaction-contract-1",
+  status: "completed",
+  steps: [
+    {
+      type: "model_output",
+      content: [
+        { type: "text", text: STEPS_FIRST_SENTENCE },
+        { type: "thought", text: "Служебная мысль модели" },
+      ],
+    },
+    {
+      type: "model_output",
+      content: [
+        { type: "text", text: "   " },
+        { type: "text", text: STEPS_SECOND_SENTENCE },
+      ],
+    },
+  ],
+  usage: {
+    total_input_tokens: 1024,
+    total_output_tokens: 32,
+    total_tokens: 1056,
+  },
+} as const;
+
+interface GeminiGenerateContentBody {
+  contents: {
+    role?: string;
+    parts: { inlineData?: { mimeType: string; data: string } }[];
+  }[];
+  generationConfig: {
+    transcriptionConfig: { languageCodes: string[]; mode: string };
+  };
+}
+
+/** `HTTP 200`, но ни одна известная форма текста не даёт — сбой разбора. */
+function geminiUnknownShape(): Response {
+  return jsonResponse(200, {
+    id: "interaction-contract-2",
+    status: "completed",
+    steps: [{ type: "model_output", content: [{ type: "image" }] }],
+    usage: { total_tokens: 0 },
+  });
+}
+
 describe("AsrPort: успех Gemini", () => {
   it("возвращает текст и модель, отправляя inline-аудио с ru-RU", async () => {
     const { asr, fake, logger } = buildAdapter({
@@ -200,6 +259,17 @@ describe("AsrPort: успех Gemini", () => {
     ["output", { output: [{ type: "text", text: TRANSCRIPT_MARKER }] }],
     ["output_text", { output_text: TRANSCRIPT_MARKER }],
     [
+      "steps",
+      {
+        steps: [
+          {
+            type: "model_output",
+            content: [{ type: "text", text: TRANSCRIPT_MARKER }],
+          },
+        ],
+      },
+    ],
+    [
       "candidates",
       { candidates: [{ content: { parts: [{ text: TRANSCRIPT_MARKER }] } }] },
     ],
@@ -212,6 +282,66 @@ describe("AsrPort: успех Gemini", () => {
     await expect(asr.transcribe(transcribeInput())).resolves.toMatchObject({
       text: TRANSCRIPT_MARKER,
     });
+  });
+
+  it("разбирает наблюдаемую форму steps с реальной структурой interactions", async () => {
+    const { asr, fake } = buildAdapter({
+      responders: [() => jsonResponse(200, GEMINI_STEPS_RESPONSE)],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    // Без разбора `steps` адаптер вернул бы `empty-transcript` и упал.
+    await expect(asr.transcribe(transcribeInput())).resolves.toEqual({
+      text: `${STEPS_FIRST_SENTENCE}\n${STEPS_SECOND_SENTENCE}`,
+      model: "gemini-transcribe-1",
+    });
+
+    // Разобранный `steps` не требует резервной формы: запрос ровно один.
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GEMINI_ASR_ENDPOINT);
+  });
+
+  it("разбирает вложенный steps[].content[].content[].text", async () => {
+    const payload = {
+      status: "completed",
+      steps: [
+        {
+          type: "model_output",
+          content: [{ content: [{ type: "text", text: TRANSCRIPT_MARKER }] }],
+        },
+      ],
+      usage: { total_tokens: 12 },
+    };
+    const { asr, fake } = buildAdapter({
+      responders: [() => jsonResponse(200, payload)],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).resolves.toMatchObject({
+      text: TRANSCRIPT_MARKER,
+    });
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("не считает расшифровкой шаги без model_output", async () => {
+    const payload = {
+      status: "completed",
+      steps: [
+        { type: "user_input", content: [{ type: "audio" }] },
+        { type: "thought", content: [{ type: "text", text: "Служебная мысль" }] },
+      ],
+      usage: { total_tokens: 10 },
+    };
+    const { asr, fake } = buildAdapter({
+      // Обе известные формы молчат: ответ — сбой, а не пустая расшифровка.
+      responders: [() => jsonResponse(200, payload), () => jsonResponse(200, {})],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).rejects.toBeInstanceOf(
+      TranscriptionError,
+    );
+    expect(fake.requests).toHaveLength(2);
   });
 
   it("не отправляет запрос без ключа Gemini и сразу зовёт fallback", async () => {
@@ -433,6 +563,208 @@ describe("AsrPort: fallback Groq", () => {
   });
 });
 
+describe("AsrPort: резервная форма generateContent", () => {
+  it("на неразобранный HTTP 200 делает одну резервную попытку и берёт её текст", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      responders: [
+        geminiUnknownShape,
+        () =>
+          jsonResponse(200, {
+            candidates: [{ content: { parts: [{ text: TRANSCRIPT_MARKER }] } }],
+          }),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    const result = await asr.transcribe(transcribeInput());
+
+    expect(result).toEqual({
+      text: TRANSCRIPT_MARKER,
+      model: "gemini-transcribe-1",
+    });
+    expect(fake.requests).toHaveLength(2);
+    expect(fake.requests[0]!.url).toBe(GEMINI_ASR_ENDPOINT);
+
+    const fallback = fake.requests[1]!;
+    expect(fallback.url).toBe(GEMINI_GENERATE_CONTENT_URL);
+    expect(fallback.url).not.toContain(GEMINI_KEY);
+    // Ключ — только в заголовке, как у основного запроса.
+    expect(authHeaders(fallback.init).get("x-goog-api-key")).toBe(GEMINI_KEY);
+    expect(String(fallback.init.body)).not.toContain(GEMINI_KEY);
+
+    const body = JSON.parse(String(fallback.init.body)) as GeminiGenerateContentBody;
+    expect(body.contents).toHaveLength(1);
+    expect(body.contents[0]!.parts).toEqual([
+      {
+        inlineData: {
+          mimeType: "audio/ogg",
+          data: Buffer.from(AUDIO_BYTES).toString("base64"),
+        },
+      },
+    ]);
+    expect(body.generationConfig.transcriptionConfig).toEqual({
+      languageCodes: ["ru-RU"],
+      mode: "verbatim",
+    });
+
+    expect(logWithStatus(logger, "form-fallback")?.fields).toMatchObject({
+      provider: "gemini",
+      model: "gemini-transcribe-1",
+      form: "interactions",
+      nextForm: "generateContent",
+      httpStatus: 200,
+      durationSec: 60,
+      sizeBytes: AUDIO_BYTES.byteLength,
+    });
+    expect(logWithStatus(logger, "ok")?.fields).toMatchObject({
+      provider: "gemini",
+      form: "generateContent",
+    });
+  });
+
+  it("неизвестная форма после обеих попыток без GROQ_API_KEY: TranscriptionError", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      responders: [geminiUnknownShape, () => jsonResponse(200, { candidates: [] })],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: undefined,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("gemini-unavailable");
+    expect(fake.requests.map((request) => request.url)).toEqual([
+      GEMINI_ASR_ENDPOINT,
+      GEMINI_GENERATE_CONTENT_URL,
+    ]);
+    expect(logWithStatus(logger, "fallback-disabled")?.fields).toMatchObject({
+      provider: "gemini",
+      model: "gemini-transcribe-1",
+      reason: "no-api-key",
+    });
+  });
+
+  it("неизвестная форма после обеих попыток с GROQ_API_KEY уходит в Groq", async () => {
+    const { asr, fake } = buildAdapter({
+      responders: [
+        geminiUnknownShape,
+        () => jsonResponse(200, {}),
+        () => groqSuccess(),
+      ],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).resolves.toEqual({
+      text: TRANSCRIPT_MARKER,
+      model: GROQ_ASR_MODEL,
+    });
+    expect(fake.requests.map((request) => request.url)).toEqual([
+      GEMINI_ASR_ENDPOINT,
+      GEMINI_GENERATE_CONTENT_URL,
+      GROQ_ASR_ENDPOINT,
+    ]);
+  });
+
+  it("резервная форма не получает отдельного повтора: один на всю операцию", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      responders: [
+        geminiUnknownShape,
+        () => jsonResponse(503, {}),
+        () =>
+          jsonResponse(200, {
+            candidates: [{ content: { parts: [{ text: TRANSCRIPT_MARKER }] } }],
+          }),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).resolves.toMatchObject({
+      text: TRANSCRIPT_MARKER,
+    });
+
+    expect(fake.requests.map((request) => request.url)).toEqual([
+      GEMINI_ASR_ENDPOINT,
+      GEMINI_GENERATE_CONTENT_URL,
+      GEMINI_GENERATE_CONTENT_URL,
+    ]);
+    const retries = logger.entries.filter((entry) => entry.fields.status === "retry");
+    expect(retries).toHaveLength(1);
+    expect(retries[0]?.fields).toMatchObject({
+      form: "generateContent",
+      httpStatus: 503,
+    });
+  });
+
+  it("после повтора 429/5xx на interactions резервную форму не пробует", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      responders: [
+        () => jsonResponse(503, {}),
+        () => jsonResponse(500, {}),
+        () => groqSuccess(),
+      ],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).resolves.toMatchObject({
+      model: GROQ_ASR_MODEL,
+    });
+
+    expect(fake.requests.map((request) => request.url)).toEqual([
+      GEMINI_ASR_ENDPOINT,
+      GEMINI_ASR_ENDPOINT,
+      GROQ_ASR_ENDPOINT,
+    ]);
+    expect(
+      logger.entries.filter((entry) => entry.fields.status === "retry"),
+    ).toHaveLength(1);
+    expect(
+      logger.entries.some((entry) => entry.fields.status === "form-fallback"),
+    ).toBe(false);
+  });
+
+  it("на таймауте не пробует резервную форму, без GROQ_API_KEY — TranscriptionError", async () => {
+    const { asr, fake } = buildAdapter({
+      responders: [() => new Promise<Response>(() => undefined)],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: undefined,
+      timeoutMs: 10,
+    });
+
+    await expect(asr.transcribe(transcribeInput())).rejects.toBeInstanceOf(
+      TranscriptionError,
+    );
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GEMINI_ASR_ENDPOINT);
+  });
+
+  it("пропускает резервную форму, если бюджета p95 не хватает", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      responders: [geminiUnknownShape, () => groqSuccess()],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+      timeoutMs: 40_000,
+      p95BudgetMs: 60_000,
+      // 30 с уже потрачено: 30 + 40 > 60 → резервная форма запрещена.
+      now: sequenceNow([0, 30_000]),
+    });
+
+    await expect(asr.transcribe(transcribeInput())).resolves.toMatchObject({
+      model: GROQ_ASR_MODEL,
+    });
+
+    expect(fake.requests.map((request) => request.url)).toEqual([
+      GEMINI_ASR_ENDPOINT,
+      GROQ_ASR_ENDPOINT,
+    ]);
+    expect(logWithStatus(logger, "form-fallback-skipped")?.fields).toMatchObject({
+      form: "interactions",
+      budgetMs: 60_000,
+    });
+  });
+});
+
 describe("AsrPort: приватность логов", () => {
   it("пишет модель, статус, длительность и размер, но не аудио, текст и ключи", async () => {
     const { asr, logger } = buildAdapter({
@@ -461,6 +793,41 @@ describe("AsrPort: приватность логов", () => {
       expect(entry.fields.durationSec).toBe(60);
       expect(entry.fields.sizeBytes).toBe(AUDIO_BYTES.byteLength);
     }
+  });
+
+  it("не пишет текст из steps", async () => {
+    const { asr, logger } = buildAdapter({
+      responders: [() => jsonResponse(200, GEMINI_STEPS_RESPONSE)],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await asr.transcribe(transcribeInput());
+
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(STEPS_FIRST_SENTENCE);
+    expect(serialized).not.toContain(STEPS_SECOND_SENTENCE);
+    expect(serialized).not.toContain(Buffer.from(AUDIO_BYTES).toString("base64"));
+  });
+
+  it("не пишет тело резервной формы generateContent", async () => {
+    const { asr, logger } = buildAdapter({
+      responders: [
+        geminiUnknownShape,
+        () =>
+          jsonResponse(200, {
+            candidates: [{ content: { parts: [{ text: TRANSCRIPT_MARKER }] } }],
+          }),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await asr.transcribe(transcribeInput());
+
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(TRANSCRIPT_MARKER);
+    expect(serialized).not.toContain(GEMINI_KEY);
+    expect(serialized).not.toContain(AUDIO_MARKER);
+    expect(serialized).not.toContain(Buffer.from(AUDIO_BYTES).toString("base64"));
   });
 });
 
