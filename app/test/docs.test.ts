@@ -256,6 +256,24 @@ describe("app/README.md: TMA, initData и /ready", () => {
     expect(AGENTS).toContain("test/api-edits.test.ts");
     expect(AGENTS).toContain("editInstructionRequestSchema");
   });
+
+  it("документирует применение, отказ и отмену правки", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("/api/edits/:editId/apply");
+      expect(doc).toContain("/api/edits/:editId/reject");
+      expect(doc).toContain("/api/edits/undo");
+      expect(doc).toContain("editApplyResponseSchema");
+      expect(doc).toContain("editRejectResponseSchema");
+      expect(doc).toContain("editUndoResponseSchema");
+      expect(doc).toContain("edit_already_decided");
+      expect(doc).toContain("edit_stale");
+      expect(doc).toContain("chapter_changed");
+      expect(doc).toContain("nothing_to_undo");
+      expect(doc).toContain("restoredWords");
+    }
+    expect(AGENTS).toContain("test/api-edit-decisions.test.ts");
+    expect(AGENTS).toContain("edit-transaction-live.test.ts");
+  });
 });
 
 describe("app/AGENTS.md: финальный стек и правила", () => {

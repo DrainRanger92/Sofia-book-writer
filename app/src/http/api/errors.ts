@@ -47,6 +47,19 @@ export const AUDIO_UPLOAD_FAILED_MESSAGE = "Не удалось принять �
 export const NO_ACTIVE_CHAPTER_MESSAGE = "Сначала выберите главу.";
 export const PLANNING_FAILED_MESSAGE = "Не удалось построить правку. Попробуйте ещё раз.";
 
+/**
+ * Решение по правке TMA (T-012). Тексты — часть контракта: экран показывает их
+ * как есть. Ни текст рукописи, ни инструкция, ни детали плана сюда не попадают.
+ */
+export const EDIT_ALREADY_DECIDED_MESSAGE = "Решение по правке уже принято.";
+export const EDIT_STALE_MESSAGE =
+  "Глава изменилась после предпросмотра. Постройте правку заново.";
+export const EDIT_NOT_ACTIVE_CHAPTER_MESSAGE =
+  "Правка относится к другой главе. Выберите её и повторите.";
+export const CHAPTER_CHANGED_MESSAGE =
+  "Глава изменилась после правки. Отмена невозможна.";
+export const NOTHING_TO_UNDO_MESSAGE = "Нечего отменять.";
+
 /** Единый конверт ошибки API: `{ error: { code, message } }`. */
 export interface ApiErrorEnvelope {
   error: {

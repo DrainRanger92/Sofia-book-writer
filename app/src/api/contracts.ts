@@ -378,3 +378,37 @@ export const editPreviewResponseSchema = z.object({
 });
 
 export type EditPreviewResponse = z.output<typeof editPreviewResponseSchema>;
+
+/**
+ * Решение по правке TMA (T-012): применение, отказ и отмена последней правки.
+ *
+ * Применение и отмена идут одной транзакцией с блокировкой главы, поэтому в
+ * ответе — только обновлённая глава владельца с полным текстом и объёмом; других
+ * абзацев рукописи, плана и инструкции в нём нет. Отказ текст не меняет и
+ * возвращает один статус. Повтор решения и устаревший план — `409`
+ * (`edit_already_decided`, `edit_stale`), чужая правка — `404 not_found`.
+ */
+export const editApplyResponseSchema = z.object({
+  kind: z.literal("applied"),
+  /** Глава сразу после применения: актуальный текст и пересчитанный объём. */
+  chapter: apiChapterTextSchema,
+});
+
+export type EditApplyResponse = z.output<typeof editApplyResponseSchema>;
+
+/** `POST /api/edits/:editId/reject`: решение принято, текст главы не менялся. */
+export const editRejectResponseSchema = z.object({
+  kind: z.literal("rejected"),
+});
+
+export type EditRejectResponse = z.output<typeof editRejectResponseSchema>;
+
+/** `POST /api/edits/undo`: восстановленная глава и объём её прежнего текста. */
+export const editUndoResponseSchema = z.object({
+  kind: z.literal("undone"),
+  chapter: apiChapterTextSchema,
+  /** Сколько слов вернулось в главу (объём `before_text`). */
+  restoredWords: z.number().int().nonnegative(),
+});
+
+export type EditUndoResponse = z.output<typeof editUndoResponseSchema>;

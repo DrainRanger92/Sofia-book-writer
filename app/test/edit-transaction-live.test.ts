@@ -152,4 +152,117 @@ describeLive("транзакции правок на живом Postgres (opt-in
     },
     180_000,
   );
+
+  it(
+    "применение, отказ и отмена на живом Postgres: статусы, CAS и откат",
+    async () => {
+      const url = LIVE_DATABASE_URL;
+      if (url === undefined) {
+        throw new Error("TEST_DATABASE_URL отсутствует");
+      }
+      const live = await openLiveEnvironment(url);
+      try {
+        const { author, chapter } = await seed(live.services, Date.now() + 1);
+        const edits = createTestEditService({
+          app: live.services,
+          messaging: createFakeMessagingPort(),
+          logger: createSilentLogger(),
+          llm: plannerFor([{ type: "delete_last" }]),
+        }).service;
+
+        async function propose(instruction: string) {
+          const proposed = await edits.handleTextInstruction(author, instruction);
+          if (proposed.kind !== "proposed") {
+            throw new Error(`план не построен: ${proposed.kind}`);
+          }
+          return proposed.editId;
+        }
+
+        async function chapterText(): Promise<string> {
+          const row = await live.services.repositories.chapters.findById(
+            author.id,
+            chapter.id,
+          );
+          return row?.text ?? "";
+        }
+
+        // Применение: текст меняется одной транзакцией, ответ несёт главу.
+        const firstId = await propose("удали последнее");
+        const applied = await edits.confirm(author.id, firstId);
+        expect(applied.kind).toBe("applied");
+        if (applied.kind !== "applied") {
+          throw new Error("правка не применена");
+        }
+        expect(applied.chapter.id).toBe(chapter.id);
+        expect(applied.chapter.text).toBe(AFTER_DELETE);
+        expect(await chapterText()).toBe(AFTER_DELETE);
+
+        // Отказ: текст не меняется, повтор не перезаписывает решение.
+        const secondId = await propose("удали последнее ещё раз");
+        expect(await edits.reject(author.id, secondId)).toEqual({ kind: "rejected" });
+        expect(await chapterText()).toBe(AFTER_DELETE);
+        expect(await edits.reject(author.id, secondId)).toEqual({
+          kind: "already-decided",
+          status: "rejected",
+        });
+
+        // Отмена: before_text восстанавливается, повтор говорит «нечего».
+        const undone = await edits.undo(author.id);
+        expect(undone.kind).toBe("undone");
+        if (undone.kind !== "undone") {
+          throw new Error("правка не отменена");
+        }
+        expect(undone.chapter.text).toBe(CHAPTER_TEXT);
+        expect(await chapterText()).toBe(CHAPTER_TEXT);
+        expect(await edits.undo(author.id)).toEqual({ kind: "nothing-to-undo" });
+
+        // Изменённая после правки глава: CAS не даёт потерять новый текст.
+        const thirdId = await propose("удали последнее");
+        expect((await edits.confirm(author.id, thirdId)).kind).toBe("applied");
+        await live.services.chapters.appendToChapter(author.id, chapter.id, "Диктовка.");
+        const changed = `${AFTER_DELETE}\n\nДиктовка.`;
+        expect(await edits.undo(author.id)).toEqual({ kind: "chapter-changed" });
+        expect(await chapterText()).toBe(changed);
+
+        // Ошибка БД внутри отмены: транзакция откатывается, правка остаётся
+        // применённой, новый текст не теряется.
+        const fourthId = await propose("удали последнее");
+        expect((await edits.confirm(author.id, fourthId)).kind).toBe("applied");
+        expect(await chapterText()).toBe(AFTER_DELETE);
+        const broken: ChapterService = {
+          ...live.services.chapters,
+          async replaceTextIfCurrent() {
+            throw new Error("db-error");
+          },
+        };
+        const brokenEdits = createTestEditService({
+          app: live.services,
+          messaging: createFakeMessagingPort(),
+          logger: createSilentLogger(),
+          chapters: broken,
+          llm: plannerFor([{ type: "delete_last" }]),
+        }).service;
+        await expect(brokenEdits.undo(author.id)).rejects.toThrow("db-error");
+        const status = await live.pool.query<{ status: string }>(
+          "select status from edits where id = $1",
+          [fourthId],
+        );
+        expect(status.rows[0]?.status).toBe("applied");
+        expect(await chapterText()).toBe(AFTER_DELETE);
+
+        // Две отмены одновременно: блокировка главы пропускает одну.
+        const undoResults = await Promise.all([
+          edits.undo(author.id),
+          edits.undo(author.id),
+        ]);
+        expect(undoResults.filter((result) => result.kind === "undone")).toHaveLength(1);
+        expect(
+          undoResults.filter((result) => result.kind === "nothing-to-undo"),
+        ).toHaveLength(1);
+      } finally {
+        await live.close();
+      }
+    },
+    180_000,
+  );
 });

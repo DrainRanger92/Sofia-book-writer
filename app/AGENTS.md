@@ -34,7 +34,10 @@ Postgres-схема и книги, а также Telegram-бот с команд
 тот же ASR → LLM → активную главу, отложенный текст и его однократное
 применение — T-010. API предпросмотра правки TMA: план для активной главы,
 сохранение `proposed` и детерминированный фрагмент затронутого абзаца без
-изменения текста главы — T-011.
+изменения текста главы — T-011. HTTP-решение по правке TMA: применение плана,
+отказ и отмена последней правки одной транзакцией с блокировкой главы,
+обновлённая глава в ответе и `409` на повтор, устаревший план и изменённую
+главу — T-012.
 
 ## Стек
 
@@ -82,8 +85,8 @@ src/
                       # глав и полный текст главы (T-005)
   http/api/handlers/dictation.ts # голос/текст диктовки, pending: состояние и
                       # однократное применение (T-010)
-  http/api/handlers/edits.ts # предпросмотр правки: инструкция текстом/аудио и
-                      # GET /api/edits/:editId (T-011)
+  http/api/handlers/edits.ts # правки: предпросмотр (T-011), apply/reject/undo
+                      # с блокировкой главы и CAS (T-012)
   http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
   api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки и
                       # правок, общие для API и UI
@@ -385,9 +388,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   время; `initData`, тело, текст рукописи и ключи не логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
-  книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010) и
-  предпросмотр правки (T-011); механизм идемпотентности создающих запросов —
-  T-002, экспорт — T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
+  книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010),
+  предпросмотр правки (T-011) и решение по правке (T-012); механизм
+  идемпотентности создающих запросов — T-002, экспорт — T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
   каталога `AUDIO_DIR/incoming`, лимит `TMA_AUDIO_MAX_BYTES`; файл удаляется до
   ответа при успехе, `413`, `408`, обрыве клиента и ошибке записи (дескриптор
   открыт заранее и закрыт раньше `unlink`, поэтому гонка «unlink раньше
@@ -524,6 +527,31 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   Тесты — `test/api-edits.test.ts` (loopback, `pg-mem`, фейковые ASR/LLM, два
   автора, идемпотентность, `busy`, `502`, перезагрузка через новый сервис) и
   `test/edit-preview.test.ts` (все четыре операции и безопасный фрагмент);
+  сеть и токены не нужны.
+- Решение по правке в API (T-012): `POST /api/edits/:editId/apply`,
+  `POST /api/edits/:editId/reject` и `POST /api/edits/undo` — тонкий HTTP-слой
+  над теми же `EditService.confirm/reject/undo`, что и у бота; владелец — только
+  из проверенной подписи. Применение возвращает `{ kind: "applied", chapter }`
+  с обновлённой главой (полный текст и пересчитанный объём) из той же
+  транзакции, отказ — `{ kind: "rejected" }` без текста, отмена —
+  `{ kind: "undone", chapter, restoredWords }`. `EditService` теперь отдаёт
+  `chapter` в итогах `applied`/`undone`, поэтому обработчику не нужно второе
+  чтение главы. Ошибки: повтор и решение уже принятой правки — `409
+  edit_already_decided`, устаревший `base_hash` или неприменимый план — `409
+  edit_stale`, правка не от активной главы — `409 edit_not_active_chapter`, нет
+  активной главы — `409 no_active_chapter`, чужая/несуществующая/не-UUID
+  правка — `404 not_found`, отмена изменённой главы — `409 chapter_changed`,
+  отменять нечего — `409 nothing_to_undo`, ошибка БД — `500 internal_error` без
+  деталей. Текст рукописи есть только в ответе применения/отмены для главы
+  владельца; отказ и ошибки его не содержат. `Idempotency-Key` не требуется:
+  решение идемпотентно условным статусом и CAS (ADR-011). Схемы —
+  `editApplyResponseSchema`, `editRejectResponseSchema`,
+  `editUndoResponseSchema` в `src/api/contracts.ts`; маршруты —
+  `http/api/handlers/edits.ts` (отмена идёт до шаблона `:editId`, чтобы
+  access-лог показывал свой шаблон). Тесты — `test/api-edit-decisions.test.ts`
+  (loopback, `pg-mem`, два автора, повтор, `base_hash`, неактивная глава, откат
+  при ошибке БД, логи) и opt-in `test/edit-transaction-live.test.ts`
+  (`TEST_DATABASE_URL`: настоящие блокировки, конкурентные apply/undo и откат);
   сеть и токены не нужны.
 - Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
   /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,

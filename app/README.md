@@ -241,6 +241,24 @@ curl http://127.0.0.1:3000/ready
   правку, параллельный дубль — `409 busy`. Схемы запроса и ответа —
   `editInstructionRequestSchema` и `editPreviewResponseSchema` в
   `src/api/contracts.ts`, общие с UI.
+- Решение по правке: `POST /api/edits/:editId/apply` применяет сохранённый план
+  и возвращает `{ kind: "applied", chapter }` — обновлённую главу с полным
+  текстом и объёмом; `POST /api/edits/:editId/reject` переводит правку в
+  `rejected` (`{ kind: "rejected" }`) и текст не меняет;
+  `POST /api/edits/undo` восстанавливает `before_text` последней применённой
+  правки активной главы и возвращает `{ kind: "undone", chapter, restoredWords }`.
+  Применение и отмена идут одной транзакцией с блокировкой главы и сравнением
+  `base_hash`/`after_text`, поэтому двойное нажатие, устаревший план и диктовка
+  после правки не теряют текст. Повторное решение и устаревший план дают `409
+  edit_already_decided`/`edit_stale`, правка не от активной главы — `409
+  edit_not_active_chapter`, чужая правка — `404 not_found`, отсутствие активной
+  главы — `409 no_active_chapter`; отмена при изменённой главе — `409
+  chapter_changed`, отменять нечего — `409 nothing_to_undo`. `Idempotency-Key`
+  этим маршрутам не нужен (решение идемпотентно условным статусом и CAS). Текст
+  рукописи есть только в ответе применения/отмены для главы владельца; ошибки и
+  отказ его не содержат. Схемы — `editApplyResponseSchema`,
+  `editRejectResponseSchema` и `editUndoResponseSchema` в
+  `src/api/contracts.ts`.
 - Origin: `POST`/`PATCH`/`DELETE` принимаются только с `Origin`, равным origin
   `TMA_PUBLIC_URL`; чужой или отсутствующий Origin даёт `403`. `GET` без Origin
   допускается. Если `TMA_PUBLIC_URL` не задан, `/api` отвечает

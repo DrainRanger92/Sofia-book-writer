@@ -1,6 +1,8 @@
 /**
- * Обработчики предпросмотра правки TMA (specs/003-tma/plan.md §4, T-011):
- * `POST /api/edits/text|audio`, `GET /api/edits/:editId`.
+ * Обработчики правок TMA (specs/003-tma/plan.md §4, T-011, T-012):
+ * `POST /api/edits/text|audio`, `GET /api/edits/:editId`,
+ * `POST /api/edits/:editId/apply`, `POST /api/edits/:editId/reject` и
+ * `POST /api/edits/undo`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
  * (`context.author()`), план строит и сохраняет `EditService` — тот же сервис,
@@ -8,11 +10,17 @@
  * JSON или сырое аудио WebView с заголовками `Content-Type` и
  * `X-Audio-Duration-Sec`.
  *
- * Ответ — `{ editId, chapterTitle, summary, fragment }`: только `summary` и
- * затронутый абзац. Полный текст главы наружу не отдаётся и в `chapters.text` до
- * подтверждения не меняется, поэтому ответ нельзя использовать как чтение
- * рукописи. `GET` возвращает тот же предпросмотр после перезагрузки страницы;
- * чужая, несуществующая и не-UUID правка дают одинаковый `404 not_found`.
+ * Ответ предпросмотра — `{ editId, chapterTitle, summary, fragment }`: только
+ * `summary` и затронутый абзац. Полный текст главы наружу не отдаётся и в
+ * `chapters.text` до подтверждения не меняется, поэтому ответ нельзя
+ * использовать как чтение рукописи. `GET` возвращает тот же предпросмотр после
+ * перезагрузки страницы; чужая, несуществующая и не-UUID правка дают одинаковый
+ * `404 not_found`.
+ *
+ * Решение (T-012) вызывается без `Idempotency-Key`: применение, отказ и отмена
+ * идемпотентны естественно (условный статус и compare-and-set по тексту).
+ * Применение и отмена отдают обновлённую главу владельца — единственное место,
+ * где в ответе есть текст рукописи; отказ и ошибки его не содержат.
  *
  * Ошибки провайдеров — `502` (`asr_failed`/`planning_failed`) без создания
  * правки; `Idempotency-Key` при этом освобождается слоем идемпотентности, и
@@ -25,20 +33,32 @@ import {
   EDIT_INSTRUCTION_REQUIRED_MESSAGE,
   editIdParamSchema,
   editInstructionRequestSchema,
+  type EditApplyResponse,
   type EditPreviewFragment,
   type EditPreviewResponse,
+  type EditRejectResponse,
+  type EditUndoResponse,
 } from "../../../api/contracts.js";
 import type {
+  EditConfirmResult,
+  EditRejectResult,
   EditService,
+  EditUndoResult,
   EditUploadProposeResult,
 } from "../../../services/edits.js";
 import { audioIntakeError, readAudioUpload } from "../audio-upload.js";
+import { toApiChapterText } from "../dto.js";
 import {
   ApiError,
   ASR_FAILED_MESSAGE,
   AUDIO_UNAVAILABLE_MESSAGE,
+  CHAPTER_CHANGED_MESSAGE,
+  EDIT_ALREADY_DECIDED_MESSAGE,
+  EDIT_NOT_ACTIVE_CHAPTER_MESSAGE,
+  EDIT_STALE_MESSAGE,
   NO_ACTIVE_CHAPTER_MESSAGE,
   NOT_FOUND_MESSAGE,
+  NOTHING_TO_UNDO_MESSAGE,
   PLANNING_FAILED_MESSAGE,
   TMA_UNAVAILABLE_MESSAGE,
 } from "../errors.js";
@@ -70,6 +90,23 @@ export function createEditRoutes({ edits }: EditHandlersDeps): ApiRoute[] {
       method: "POST",
       pattern: "/api/edits/audio",
       handler: (context) => proposeAudioEdit(requireService(), context),
+    },
+    // Отмена идёт раньше шаблона `:editId`: тогда access-лог показывает
+    // собственный шаблон, а не вид правки с id `undo`.
+    {
+      method: "POST",
+      pattern: "/api/edits/undo",
+      handler: (context) => undoEdit(requireService(), context),
+    },
+    {
+      method: "POST",
+      pattern: "/api/edits/:editId/apply",
+      handler: (context) => applyEdit(requireService(), context),
+    },
+    {
+      method: "POST",
+      pattern: "/api/edits/:editId/reject",
+      handler: (context) => rejectEdit(requireService(), context),
     },
     {
       method: "GET",
@@ -128,6 +165,45 @@ async function getEditPreview(
 }
 
 /**
+ * `POST /api/edits/:editId/apply`: применяет план, если глава не менялась с
+ * момента предпросмотра. `EditService.confirm` делает это одной транзакцией с
+ * блокировкой главы, поэтому повтор и устаревший план не меняют текст.
+ */
+async function applyEdit(
+  edits: EditService,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const editId = requireEditId(context.params["editId"]);
+  const author = await context.author();
+  return appliedResponse(await edits.confirm(author.id, editId));
+}
+
+/**
+ * `POST /api/edits/:editId/reject`: отказ не трогает текст. Повторный отказ
+ * видит уже принятое решение и текст не переписывает.
+ */
+async function rejectEdit(
+  edits: EditService,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const editId = requireEditId(context.params["editId"]);
+  const author = await context.author();
+  return rejectedResponse(await edits.reject(author.id, editId));
+}
+
+/**
+ * `POST /api/edits/undo`: отмена последней применённой правки активной главы.
+ * Текст восстанавливается только если он всё ещё равен `after_text`.
+ */
+async function undoEdit(
+  edits: EditService,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const author = await context.author();
+  return undoneResponse(await edits.undo(author.id));
+}
+
+/**
  * Результат предложения правки → HTTP-ответ. Успех — `201`: правка создана в
  * статусе `proposed` и ждёт подтверждения. Ошибки модели и ASR — `502` без
  * создания правки; без активной главы — `409`, инструкция не тратится.
@@ -150,6 +226,71 @@ function proposedResponse(result: EditUploadProposeResult): ApiResponse {
     case "voice-rejected":
     case "audio-rejected":
       throw audioIntakeError(result.reason.kind);
+  }
+}
+
+/**
+ * Итог применения → HTTP. Успех — `200` с обновлённой главой: это единственный
+ * ответ правок, где есть полный текст, и только текст главы самого владельца.
+ */
+function appliedResponse(result: EditConfirmResult): ApiResponse {
+  switch (result.kind) {
+    case "applied":
+      return {
+        status: 200,
+        body: { kind: "applied", chapter: toApiChapterText(result.chapter) } satisfies EditApplyResponse,
+      };
+    case "stale":
+      throw new ApiError(409, "edit_stale", EDIT_STALE_MESSAGE);
+    case "invalid-plan":
+      // План не применяется к текущему тексту, хотя хеш совпал: это тот же
+      // «устаревший план» для автора — строим правку заново, текст не меняем.
+      throw new ApiError(409, "edit_stale", EDIT_STALE_MESSAGE);
+    case "no-active-chapter":
+      throw new ApiError(409, "no_active_chapter", NO_ACTIVE_CHAPTER_MESSAGE);
+    case "not-active-chapter":
+      throw new ApiError(
+        409,
+        "edit_not_active_chapter",
+        EDIT_NOT_ACTIVE_CHAPTER_MESSAGE,
+      );
+    case "already-decided":
+      throw new ApiError(409, "edit_already_decided", EDIT_ALREADY_DECIDED_MESSAGE);
+    case "not-found":
+      throw new ApiError(404, "not_found", NOT_FOUND_MESSAGE);
+  }
+}
+
+/** Итог отказа → HTTP: `200 { kind: "rejected" }`, текст главы в ответе не идёт. */
+function rejectedResponse(result: EditRejectResult): ApiResponse {
+  switch (result.kind) {
+    case "rejected":
+      return { status: 200, body: { kind: "rejected" } satisfies EditRejectResponse };
+    case "already-decided":
+      throw new ApiError(409, "edit_already_decided", EDIT_ALREADY_DECIDED_MESSAGE);
+    case "not-found":
+      throw new ApiError(404, "not_found", NOT_FOUND_MESSAGE);
+  }
+}
+
+/** Итог отмены → HTTP: глава с восстановленным текстом и объём `before_text`. */
+function undoneResponse(result: EditUndoResult): ApiResponse {
+  switch (result.kind) {
+    case "undone":
+      return {
+        status: 200,
+        body: {
+          kind: "undone",
+          chapter: toApiChapterText(result.chapter),
+          restoredWords: result.restoredWords,
+        } satisfies EditUndoResponse,
+      };
+    case "nothing-to-undo":
+      throw new ApiError(409, "nothing_to_undo", NOTHING_TO_UNDO_MESSAGE);
+    case "chapter-changed":
+      throw new ApiError(409, "chapter_changed", CHAPTER_CHANGED_MESSAGE);
+    case "no-active-chapter":
+      throw new ApiError(409, "no_active_chapter", NO_ACTIVE_CHAPTER_MESSAGE);
   }
 }
 

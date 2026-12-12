@@ -146,11 +146,17 @@ describe("отмена последней правки и безопасност
 
     const undone: EditUndoResult = await edits.undo(author.id);
 
-    expect(undone).toEqual({
+    expect(undone).toMatchObject({
       kind: "undone",
       chapterTitle: "Глава 1",
       restoredWords: countWords(CHAPTER_TEXT),
     });
+    if (undone.kind !== "undone") {
+      throw new Error("правка не отменена");
+    }
+    // Отмена отдаёт главу из той же транзакции: текст восстановлен, объём прежний.
+    expect(undone.chapter.id).toBe(chapter.id);
+    expect(undone.chapter.text).toBe(CHAPTER_TEXT);
     expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
     const row = await editRow(editId);
     expect(row?.status).toBe("undone");

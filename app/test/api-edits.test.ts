@@ -783,11 +783,14 @@ describe("HTTP API предпросмотра правки (T-011)", () => {
     expect(await countRows("edits")).toBe(0);
   });
 
-  it("маршруты модуля правок: три пути, GET инструкции — 404, чужой метод — 405", async () => {
+  it("маршруты модуля правок: шесть путей, GET инструкции — 404, чужой метод — 405", async () => {
     const routes: ApiRoute[] = createEditRoutes({ edits: undefined });
     expect(routes.map((route) => `${route.method} ${route.pattern}`)).toEqual([
       "POST /api/edits/text",
       "POST /api/edits/audio",
+      "POST /api/edits/undo",
+      "POST /api/edits/:editId/apply",
+      "POST /api/edits/:editId/reject",
       "GET /api/edits/:editId",
     ]);
 

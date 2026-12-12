@@ -98,9 +98,20 @@ export type EditUploadProposeResult =
   | EditProposeResult
   | { kind: "audio-rejected"; reason: EditAudioRejection };
 
-/** Итог подтверждения: применяется ровно то, что автор видел в предпросмотре. */
+/**
+ * Итог подтверждения: применяется ровно то, что автор видел в предпросмотре.
+ * `chapter` — строка главы сразу после compare-and-set в той же транзакции:
+ * HTTP-слой отдаёт её экрану без второго чтения, а `beforeWords`/`afterWords`
+ * остаются подписями для сообщений бота.
+ */
 export type EditConfirmResult =
-  | { kind: "applied"; chapterTitle: string; beforeWords: number; afterWords: number }
+  | {
+      kind: "applied";
+      chapter: Chapter;
+      chapterTitle: string;
+      beforeWords: number;
+      afterWords: number;
+    }
   | { kind: "stale" }
   | { kind: "invalid-plan" }
   | { kind: "no-active-chapter" }
@@ -116,10 +127,16 @@ export type EditRejectResult =
 
 /**
  * Итог `/undo`: отмена восстанавливает текст только у последней применённой
- * правки активной главы и только если текст не менялся после неё.
+ * правки активной главы и только если текст не менялся после неё. `chapter` —
+ * глава с восстановленным текстом из той же транзакции.
  */
 export type EditUndoResult =
-  | { kind: "undone"; chapterTitle: string; restoredWords: number }
+  | {
+      kind: "undone";
+      chapter: Chapter;
+      chapterTitle: string;
+      restoredWords: number;
+    }
   | { kind: "nothing-to-undo" }
   | { kind: "chapter-changed" }
   | { kind: "no-active-chapter" };
@@ -585,6 +602,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
       });
       return {
         kind: "applied",
+        chapter: updated,
         chapterTitle: updated.title,
         beforeWords,
         afterWords,
@@ -646,7 +664,12 @@ export function createEditService(deps: EditServiceDeps): EditService {
         editId: edit.id,
         restoredWords,
       });
-      return { kind: "undone", chapterTitle: restored.title, restoredWords };
+      return {
+        kind: "undone",
+        chapter: restored,
+        chapterTitle: restored.title,
+        restoredWords,
+      };
     });
   }
 
