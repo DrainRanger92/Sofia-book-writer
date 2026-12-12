@@ -229,6 +229,17 @@ describe("app/README.md: TMA, initData и /ready", () => {
     expect(AGENTS).toContain("chapterTitleRequestSchema");
     expect(AGENTS).toContain("chapterStructureSchema");
   });
+
+  it("документирует полный текст главы и его контракт", () => {
+    // Экран «Глава» (T-005) читает текст тем же маршрутом, что и правка.
+    expect(README).toContain("GET /api/chapters/:chapterId");
+    expect(README).toContain("chapterTextResponseSchema");
+    expect(AGENTS).toContain("GET /api/chapters/:chapterId");
+    expect(AGENTS).toContain("chapterTextResponseSchema");
+    expect(AGENTS).toContain("apiChapterTextSchema");
+    expect(AGENTS).toContain("getChapterContext");
+    expect(AGENTS).toContain("test/api-chapter-text.test.ts");
+  });
 });
 
 describe("app/AGENTS.md: финальный стек и правила", () => {

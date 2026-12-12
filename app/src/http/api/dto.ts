@@ -6,7 +6,11 @@
  * попадают. Время отдаётся строкой ISO 8601 (UTC), чтобы JSON клиента не
  * зависел от парсера дат.
  */
-import type { ApiBook, ApiChapterSummary } from "../../api/contracts.js";
+import type {
+  ApiBook,
+  ApiChapterSummary,
+  ApiChapterText,
+} from "../../api/contracts.js";
 import type { Book, Chapter } from "../../domain/types.js";
 import { countWords } from "../../domain/word-count.js";
 
@@ -26,6 +30,21 @@ export function toApiChapterSummary(chapter: Chapter): ApiChapterSummary {
     id: chapter.id,
     title: chapter.title,
     position: chapter.position,
+    wordCount: countWords(chapter.text),
+  };
+}
+
+/**
+ * DTO главы с полным текстом (T-005): `text` передаётся как есть, без обрезки и
+ * нормализации, поэтому экран «Глава» показывает рукопись целиком. `bookId`,
+ * `createdAt` и `updatedAt` не отдаются — это служебные поля БД.
+ */
+export function toApiChapterText(chapter: Chapter): ApiChapterText {
+  return {
+    id: chapter.id,
+    title: chapter.title,
+    position: chapter.position,
+    text: chapter.text,
     wordCount: countWords(chapter.text),
   };
 }

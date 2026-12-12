@@ -230,6 +230,46 @@ describe("ChapterService", () => {
     expect(await app.chapters.getActiveChapter(author.id)).toBeNull();
   });
 
+  it("getChapterContext отдаёт главу с полным текстом, книгу и активную главу книги", async () => {
+    const book = await app.books.createBook(author.id, "Книга");
+    const first = await addChapter("Первая");
+    const second = await addChapter("Вторая");
+    const text = "Первый абзац.\n\nВторой абзац.";
+    await setText(first.id, text);
+    await app.chapters.setActiveChapter(author.id, second.id);
+
+    const context = await app.chapters.getChapterContext(author.id, first.id);
+
+    expect(context.chapter.id).toBe(first.id);
+    expect(context.chapter.title).toBe("Первая");
+    expect(context.chapter.position).toBe(0);
+    // Текст главы отдаётся как есть: экран «Глава» показывает его целиком.
+    expect(context.chapter.text).toBe(text);
+    expect(context.book.id).toBe(book.id);
+    expect(context.book.title).toBe("Книга");
+    // Активная глава — этой книги, а не прочитанная глава.
+    expect(context.activeChapterId).toBe(second.id);
+  });
+
+  it("getChapterContext на чужую и несуществующую главу бросает NotFoundError", async () => {
+    const other = await createAuthor(app, 300_003, "other");
+    const otherBook = await app.books.createBook(other.id, "Чужая книга");
+    const created = await app.chapters.addChapter(other.id, {
+      title: "Чужая глава",
+      bookId: otherBook.id,
+    });
+    if (created.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+
+    await expect(
+      app.chapters.getChapterContext(author.id, created.chapter.id),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      app.chapters.getChapterContext(author.id, "00000000-0000-0000-0000-000000000000"),
+    ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
   it("изоляция: автор B не видит и не меняет книги и главы автора A", async () => {
     const other = await createAuthor(app, 300_009, "other");
     const book = await app.books.createBook(author.id, "Книга A");
@@ -243,6 +283,9 @@ describe("ChapterService", () => {
       NotFoundError,
     );
     await expect(app.chapters.setActiveChapter(other.id, chapter.id)).rejects.toBeInstanceOf(
+      NotFoundError,
+    );
+    await expect(app.chapters.getChapterContext(other.id, chapter.id)).rejects.toBeInstanceOf(
       NotFoundError,
     );
     await expect(app.chapters.deleteChapter(other.id, chapter.id)).rejects.toBeInstanceOf(

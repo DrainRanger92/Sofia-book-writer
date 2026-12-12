@@ -17,7 +17,8 @@ Postgres-схема и книги, а также Telegram-бот с команд
 по TTL — T-002. API книг TMA: список владельца, создание с валидацией и
 `zod`-контрактами, переключение активной книги — T-003. HTTP-контракт глав:
 структура с объёмами, создание, переименование, перестановка выше/ниже и выбор
-активной главы с непрерывным порядком `0…N-1` — T-004.
+активной главы с непрерывным порядком `0…N-1` — T-004. Полный текст главы,
+её книга и активная глава для экрана «Глава» — T-005.
 
 ## Стек
 
@@ -57,8 +58,9 @@ src/
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
   http/api/handlers/session.ts # GET /api/session: публичные данные автора
   http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
-  http/api/handlers/chapters.ts # структура, создание, переименование, move/activate глав
-  http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId и Date
+  http/api/handlers/chapters.ts # структура, создание, переименование, move/activate
+                      # глав и полный текст главы (T-005)
+  http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
   api/contracts.ts    # zod-схемы и типы запросов/ответов книг и глав, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
@@ -88,7 +90,8 @@ src/
   ports/export.ts     # ExportStoragePort: временный файл экспорта
   services/authors.ts # ensureAuthor по telegram_id, обновление профиля
   services/books.ts   # создание/список/переключение/удаление книг
-  services/chapters.ts# главы, перестановка, активная глава, структура с объёмом
+  services/chapters.ts# главы, перестановка, активная глава, структура с объёмом,
+                      # контекст экрана «Глава» (getChapterContext)
   services/audio.ts   # доступность аудио по TTL для ASR (T-007)
   services/retention.ts # часовая очистка аудио и api_requests по TTL: cleanup и планировщик
   services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
@@ -248,8 +251,8 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   время; `initData`, тело, текст рукописи и ключи не логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
-  книги (T-003) и главы (T-004); механизм идемпотентности создающих запросов —
-  T-002, диктовка, правки и экспорт — T-005…T-007.
+  книги (T-003), главы (T-004) и текст главы (T-005); механизм идемпотентности
+  создающих запросов — T-002, диктовка, правки и экспорт — T-010, T-011, T-013.
   Тесты — `test/init-data.test.ts`, `test/api-session.test.ts`,
   `test/http-server.test.ts`, `test/api-body.test.ts` с фейковым `initData`
   (`test/helpers/init-data.ts`), `pg-mem` и сервером на loopback: сеть,
@@ -304,6 +307,29 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   переименование, перестановка с нормализацией, выбор в `book_settings`,
   сохранение после нового пула, матрица двух авторов и access-лог без названий;
   сеть, Telegram и токены не нужны.
+- Текст главы в API (T-005): `GET /api/chapters/:chapterId` — тонкий
+  обработчик `getChapterText` в `src/http/api/handlers/chapters.ts` поверх
+  `ChapterService.getChapterContext` (`src/services/chapters.ts`), владелец —
+  только из проверенной подписи. Ответ `{ book, chapter, activeChapterId }`:
+  книга — тот же `apiBookSchema` (с `isActive` по `author_settings`), глава —
+  `{ id, title, position, text, wordCount }`, `activeChapterId` — активная глава
+  этой книги из `book_settings` (не обязательно активной книги автора). Текст
+  отдаётся целиком: без обрезки, нормализации и лимита длины, с сохранёнными
+  переводами строк и крайними пробелами; пустая глава — `text: ""` и
+  `wordCount: 0`. `getChapterContext` не читает текст остальных глав, поэтому
+  длинная рукопись не грузится целиком. Чужая, несуществующая и не-UUID глава
+  дают одинаковый `404 not_found` с тем же телом и без названий, текста и id;
+  в DTO нет `bookId`, `createdAt`/`updatedAt` главы, `ownerId`, аудио и правок.
+  Схемы — `apiChapterTextSchema` и `chapterTextResponseSchema` в
+  `src/api/contracts.ts` (типы `ApiChapterText`, `ChapterTextResponse`): сервер
+  типизирует ими ответ, тесты разбирают фактическое тело, UI берёт типы.
+  Тесты — `test/api-chapter-text.test.ts` на `pg-mem`, фейковом `initData` и
+  loopback: длинный текст (800 абзацев) без обрезки, объём, пустой и
+  пробельный текст, `activeChapterId` из `book_settings` и `null` после сброса,
+  чтение неактивной книги, отсутствие служебных полей при существующей правке,
+  одинаковый `404` (байт-в-байт) на чужую/отсутствующую/невалидную главу,
+  матрица двух авторов и access-лог без названия, текста и id; сеть, Telegram и
+  токены не нужны.
 - Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
   /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,
   `/api/edits/text|audio` и `/api/export`; без ключа или с невалидным UUID —

@@ -44,7 +44,7 @@ export interface AppServerDependencies {
   chapters?: ChapterService;
   /** Хранилище ключей идемпотентности; без базы отсутствует. */
   apiRequests?: ApiRequestRepository;
-  /** Подмена таблицы маршрутов для тестов (диктовка/правки/экспорт — T-005…T-007). */
+  /** Подмена таблицы маршрутов для тестов (диктовка/правки/экспорт — T-010, T-011, T-013). */
   routes?: readonly ApiRoute[];
   logger: Logger;
   /** Инъекция часов для тестов. */

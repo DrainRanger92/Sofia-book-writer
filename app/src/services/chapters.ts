@@ -18,6 +18,18 @@ export interface ChapterServiceDeps {
   chapters: ChapterRepository;
 }
 
+/**
+ * Контекст экрана «Глава» (T-005): сама глава с полным текстом, её книга и
+ * активная глава этой книги. Отдельный метод не тянет текст всей книги, как
+ * `getStructure`, поэтому длинная рукопись читается без лишних данных.
+ */
+export interface ChapterContext {
+  chapter: Chapter;
+  book: Book;
+  /** Активная глава книги из `book_settings`; `null` — выбор не сделан. */
+  activeChapterId: string | null;
+}
+
 export interface ChapterService {
   /**
    * Добавляет главу в книгу (по умолчанию — в активную) и делает её активной.
@@ -66,6 +78,11 @@ export interface ChapterService {
    * кнопкой, а не через активную книгу. `NotFoundError` — чужая или исчезла.
    */
   getChapter(ownerId: string, chapterId: string): Promise<Chapter>;
+  /**
+   * Экран «Глава» (T-005): глава с полным текстом, её книга и активная глава
+   * книги. `NotFoundError` — глава чужая или исчезла: книга не раскрывается.
+   */
+  getChapterContext(ownerId: string, chapterId: string): Promise<ChapterContext>;
   /**
    * Структура книги: главы в порядке `position`, слова по каждой и итог.
    * `bookId` не задан — берётся активная книга; `null` — активной книги нет.
@@ -225,6 +242,14 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
 
     async getChapter(ownerId, chapterId) {
       return findChapter(ownerId, chapterId);
+    },
+
+    async getChapterContext(ownerId, chapterId) {
+      // Сначала глава с `ownerId`: не читаем книгу, пока не доказано владение.
+      const chapter = await findChapter(ownerId, chapterId);
+      const book = await findBook(ownerId, chapter.bookId);
+      const activeChapterId = await chapters.getActiveChapterId(ownerId, book.id);
+      return { chapter, book, activeChapterId };
     },
 
     async getStructure(ownerId, bookId = null) {

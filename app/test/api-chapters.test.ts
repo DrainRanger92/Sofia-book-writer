@@ -940,9 +940,14 @@ describe("TMA: API глав", () => {
       `${server.baseUrl}/api/books/${book.id}/chapters`,
       { method: "PUT", headers: { ...authHeaders(), origin: TEST_PUBLIC_URL } },
     );
-    const chaptersGet = await fetch(
+    // `GET /api/chapters/:chapterId` — маршрут текста главы (T-005), а не 405;
+    // `PATCH` и `GET` делят один путь.
+    const chapterDelete = await fetch(
       `${server.baseUrl}/api/chapters/${chapter.id}`,
-      { headers: authHeaders() },
+      {
+        method: "DELETE",
+        headers: { ...authHeaders(), origin: TEST_PUBLIC_URL },
+      },
     );
     const moveGet = await fetch(
       `${server.baseUrl}/api/chapters/${chapter.id}/move`,
@@ -951,8 +956,8 @@ describe("TMA: API глав", () => {
 
     expect(listPut.status).toBe(405);
     expect(listPut.headers.get("allow")).toBe("GET, POST");
-    expect(chaptersGet.status).toBe(405);
-    expect(chaptersGet.headers.get("allow")).toBe("PATCH");
+    expect(chapterDelete.status).toBe(405);
+    expect(chapterDelete.headers.get("allow")).toBe("GET, PATCH");
     expect(moveGet.status).toBe(405);
     expect(moveGet.headers.get("allow")).toBe("POST");
   });

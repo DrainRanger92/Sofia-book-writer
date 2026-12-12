@@ -184,3 +184,39 @@ export const chapterActivatedResponseSchema = z.object({
 export type ChapterActivatedResponse = z.output<
   typeof chapterActivatedResponseSchema
 >;
+
+/**
+ * Глава с полным текстом для экрана «Глава» (T-005).
+ *
+ * В отличие от `apiChapterSummarySchema` здесь есть весь канонический текст
+ * главы (`chapters.text`), а не фрагмент: экран только читает рукопись, поэтому
+ * обрезка, `…` и лимит длины не применяются. Пустая глава — `text: ""` и
+ * `wordCount: 0`, а не отсутствие поля. Служебных полей БД (`bookId`,
+ * `createdAt`, `updatedAt`) в DTO нет.
+ */
+export const apiChapterTextSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string().min(1),
+  /** Позиция 0…N-1 в книге: экран показывает место главы. */
+  position: z.number().int().nonnegative(),
+  /** Полный текст главы без обрезки; переводы строк сохранены. */
+  text: z.string(),
+  wordCount: z.number().int().nonnegative(),
+});
+
+export type ApiChapterText = z.output<typeof apiChapterTextSchema>;
+
+/**
+ * `GET /api/chapters/:chapterId`: книга главы, сама глава с текстом и активная
+ * глава этой книги (`book_settings`); `activeChapterId: null` — выбор не сделан.
+ *
+ * `book.isActive` показывает, активна ли книга у автора: по явному id глава
+ * читается и в неактивной книге. Аудио, правки и id владельца в ответ не входят.
+ */
+export const chapterTextResponseSchema = z.object({
+  book: apiBookSchema,
+  chapter: apiChapterTextSchema,
+  activeChapterId: z.string().uuid().nullable(),
+});
+
+export type ChapterTextResponse = z.output<typeof chapterTextResponseSchema>;

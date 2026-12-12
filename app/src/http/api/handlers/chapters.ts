@@ -1,6 +1,6 @@
 /**
- * Обработчики глав TMA (specs/003-tma/plan.md §4.2, T-004):
- * `GET|POST /api/books/:bookId/chapters`, `PATCH /api/chapters/:chapterId`,
+ * Обработчики глав TMA (specs/003-tma/plan.md §4.2, T-004, T-005):
+ * `GET|POST /api/books/:bookId/chapters`, `GET|PATCH /api/chapters/:chapterId`,
  * `POST /api/chapters/:chapterId/move|activate`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
@@ -22,11 +22,12 @@ import {
   type ChapterCreatedResponse,
   type ChapterStructure,
   type ChapterStructureResponse,
+  type ChapterTextResponse,
 } from "../../../api/contracts.js";
 import type { BookStructure } from "../../../domain/types.js";
 import type { BookService } from "../../../services/books.js";
 import type { ChapterService } from "../../../services/chapters.js";
-import { toApiBook, toApiChapterSummary } from "../dto.js";
+import { toApiBook, toApiChapterSummary, toApiChapterText } from "../dto.js";
 import {
   ApiError,
   NOT_FOUND_MESSAGE,
@@ -73,6 +74,11 @@ export function createChapterRoutes({
       method: "POST",
       pattern: "/api/books/:bookId/chapters",
       handler: (context) => createChapter(requireServices(), context),
+    },
+    {
+      method: "GET",
+      pattern: "/api/chapters/:chapterId",
+      handler: (context) => getChapterText(requireServices(), context),
     },
     {
       method: "PATCH",
@@ -188,6 +194,37 @@ async function activateChapter(
   return {
     status: 200,
     body: { structure, activeChapterId: chapter.id },
+  };
+}
+
+/**
+ * `GET /api/chapters/:chapterId` (T-005): экран «Глава» читает полный текст
+ * выбранной главы, её книгу и активную главу книги. Текст отдаётся целиком, без
+ * обрезки и лимита длины.
+ *
+ * Чужая, несуществующая и не-UUID глава дают одинаковый `404 not_found`: сервис
+ * ищет главу только с `ownerId`, поэтому по ответу нельзя узнать о чужих данных.
+ * Аудио, правки и служебные поля БД в ответ не входят — только DTO контракта.
+ */
+async function getChapterText(
+  services: ChapterServices,
+  context: ApiRequestContext,
+): Promise<{ status: number; body: ChapterTextResponse }> {
+  const chapterId = requirePathId(context.params["chapterId"]);
+  const author = await context.author();
+  // Глава читается первой: чужой id не должен приводить к чтению чужой книги.
+  const { chapter, book, activeChapterId } = await services.chapters.getChapterContext(
+    author.id,
+    chapterId,
+  );
+  const activeBook = await services.books.getActiveBook(author.id);
+  return {
+    status: 200,
+    body: {
+      book: toApiBook(book, activeBook?.id ?? null),
+      chapter: toApiChapterText(chapter),
+      activeChapterId,
+    },
   };
 }
 
