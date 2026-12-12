@@ -18,7 +18,10 @@ Postgres-схема и книги, а также Telegram-бот с команд
 `zod`-контрактами, переключение активной книги — T-003. HTTP-контракт глав:
 структура с объёмами, создание, переименование, перестановка выше/ниже и выбор
 активной главы с непрерывным порядком `0…N-1` — T-004. Полный текст главы,
-её книга и активная глава для экрана «Глава» — T-005.
+её книга и активная глава для экрана «Глава» — T-005. Каркас мини-приложения
+`web/`: Vite + React + TypeScript + React Router + TanStack Query, дизайн-токены
+и базовые компоненты, единственный адаптер Telegram, API-клиент с `initData`,
+маршруты экранов и `dev:web` — T-006.
 
 ## Стек
 
@@ -29,9 +32,11 @@ Postgres-схема и книги, а также Telegram-бот с команд
 | Telegram | `grammY` 1.x, long polling (T-004); адаптер — `src/adapters/telegram/` |
 | Хранилище | Postgres 16+, `pg` (node-postgres), SQL-миграции в `src/db/migrations` |
 | Валидация | `zod` — env и JSON-планы правок |
-| Тесты | Vitest (`vitest run`), без сети, токенов, `.env` и живого Postgres |
-| Dev | `tsx` — запуск TS без сборки; `npm run build` → `dist/` |
-| Линт | `tsc --noEmit`; отдельного eslint в MVP нет |
+| Тесты | Vitest: проекты `node` (`test/`) и `web` (`web/src/**/*.test.ts(x)`, jsdom + Testing Library), без сети, токенов, `.env` и живого Postgres |
+| Dev | `tsx` — запуск TS без сборки; `npm run build` → `dist/` и `web/dist`; `npm run dev:web` — Vite с proxy `/api` |
+| Линт | `tsc --noEmit` для сервера и `tsc -p web/tsconfig.json` для UI; отдельного eslint в MVP нет |
+| UI | `web/`: React 19, Vite, React Router, TanStack Query, CSS-переменные без UI-кита |
+| Telegram в UI | один адаптер `web/src/telegram/adapter.ts` + мост `window.__SOFIA_NATIVE__`; SDK-пакет не подключается |
 
 Зависимости фиксируются в `package-lock.json` (`npm ci` в чистой среде).
 Нативные модули не используются.
@@ -140,16 +145,50 @@ scripts/
 пилотный чек-лист US-1…US-6 — `README.md` (T-017); полноту документации
 проверяет `test/docs.test.ts`.
 
+## Структура `web/`
+
+```
+web/
+  index.html            # lang="ru", viewport-fit=cover, без Telegram SDK
+  vite.config.ts        # root web, outDir dist, alias @contracts, proxy /api
+  tsconfig.json         # strict + jsx react-jsx + DOM; проверяется `npm run lint`
+  src/
+    main.tsx            # createRoot + стили tokens/global/components
+    App.tsx             # адаптер, QueryClient, RouterProvider, 401 → «Откройте из бота»
+    routes.tsx          # PATHS, guard id, catch-all на /books, родительские экраны
+    telegram/adapter.ts # единственное чтение window.Telegram.WebApp; мост __SOFIA_NATIVE__
+    telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
+    api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized
+    api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
+    api/query.ts        # ключи и настройки TanStack Query
+    components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
+    screens/            # books, chapters, chapter, dictation, edit, edit-preview, export, open-from-bot
+    styles/             # tokens.css (light/dark, safe-area, 44px), global.css, components.css
+    lib/uuid.ts         # проверка id из URL до запроса
+    test/setup.ts       # jsdom, jest-dom, cleanup
+```
+
+Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
+не импортируют Telegram SDK и не используют `innerHTML`/
+`dangerouslySetInnerHTML`; тексты интерфейса на русском. `web/dist/` собирается
+`vite build`, указан в `app/.gitignore`, раздаётся сервером из `TMA_STATIC_DIR`
+(по умолчанию `./web/dist`). Тесты UI — `web/src/**/*.test.ts(x)` (проект `web`
+в `vitest.config.ts`), сборка и границы адаптера — `test/web-build.test.ts`:
+`vite build` во временный каталог, имена секретных переменных, отсутствие
+Telegram SDK и значений `initData`.
+
 ## Команды
 
 ```sh
-npm ci                 # установка по package-lock.json
+npm ci                 # установка по package-lock.json (сервер и UI)
 cp .env.example .env   # локальный .env из шаблона; значения заполняются локально
 npm run dev            # tsx src/index.ts; HTTP-сервер на HOST:APP_PORT → PORT → 3000
-npm run build          # tsc -p tsconfig.build.json + копия SQL в dist/
+npm run dev:web        # Vite UI на 127.0.0.1:5173 с proxy /api → 127.0.0.1:3000
+npm run build          # build:backend (tsc + SQL в dist/) + build:web (vite build → web/dist)
+npm run build:web      # только UI: vite build web
 npm start              # node dist/index.js (после build)
-npm test               # vitest run: без сети, токенов и .env
-npm run lint           # tsc --noEmit
+npm test               # vitest run: проекты node и web, без сети, токенов и .env
+npm run lint           # tsc --noEmit + tsc -p web/tsconfig.json
 npm run migrate        # применить миграции (нужен DATABASE_URL)
 npm run latency        # p50/p95 по dictation_runs или --fixture <json>, цель 60 с
 ```
@@ -490,6 +529,19 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `TMA_STATIC_DIR` (проверка выхода за каталог), `index.html` — `no-store`,
   хэшированные ассеты — `immutable`; CSP, `nosniff`, `no-referrer` и
   `Permissions-Policy: microphone=(self)` стоят на всех ответах.
+- UI (T-006): единственный файл, читающий `window.Telegram.WebApp` и мост
+  `window.__SOFIA_NATIVE__`, — `web/src/telegram/adapter.ts`; экраны, компоненты
+  и API-клиент получают `initData`, тему, safe-area и back-кнопку только через
+  `TelegramContext`. Telegram SDK не подключается, `innerHTML` и
+  `dangerouslySetInnerHTML` запрещены, тексты интерфейса — на русском.
+  `api/client.ts` шлёт `X-Telegram-Init-Data`, ставит таймаут, разбирает конверт
+  в `ApiError { status, code, message }` и на 401 показывает «Откройте из бота»;
+  `api/upload.ts` — XHR с прогрессом и `abort`. Неизвестный маршрут ведёт на
+  `/books`, невалидный или отсутствующий id — на родительский экран. В
+  клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
+  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData` — это проверяет
+  `test/web-build.test.ts` на `vite build`; `web/dist/` в `app/.gitignore` и не
+  коммитится.
 - Аудит изоляции (T-015): `test/owner-isolation.test.ts` создаёт двух авторов с
   книгами, главами, текстом, применённой и предложенной правками, аудио,
   фрагментом, отложенной расшифровкой и метрикой и прогоняет чужие id через все

@@ -48,18 +48,22 @@ cp .env.example .env          # шаблон; заполнить локальн�
 npm run migrate               # идемпотентные SQL-миграции в DATABASE_URL
 npm run dev                   # health на APP_PORT → PORT → 3000
 npm test                      # без сети, токенов и живого Postgres
-npm run lint                  # tsc --noEmit
+npm run lint                  # tsc --noEmit: сервер и web/tsconfig.json
+npm run build                 # backend + vite build → web/dist
+npm run dev:web               # Vite UI с proxy /api для разработки
 ```
 
 | Команда | Что делает |
 | --- | --- |
-| `npm ci` | ставит зависимости из `package-lock.json`; нативные модули не нужны |
+| `npm ci` | ставит зависимости из `package-lock.json`, включая UI; нативные модули не нужны |
 | `cp .env.example .env` | создаёт локальный `.env` из шаблона; значения в репозиторий не коммитятся |
 | `npm run migrate` | применяет недостающие `src/db/migrations/*.sql`; повторный запуск ничего не меняет, версии — в `schema_migrations` |
-| `npm run dev` | запускает `tsx src/index.ts` без сборки: конфиг, миграции, HTTP-сервер (`/health`, `/ready`, `/api`, статика TMA), очистка аудио и ключей идемпотентности по TTL, long polling при наличии токена и базы |
-| `npm test` | `vitest run`: юниты, интеграция на `pg-mem`, in-process e2e; сеть, токены, `.env` и живой Postgres не нужны |
-| `npm run lint` | `tsc --noEmit` по `src`, `scripts` и `test` |
-| `npm run build` | `tsc -p tsconfig.build.json` и копия SQL-миграций в `dist/` |
+| `npm run dev` | запускает `tsx src/index.ts` без сборки: конфиг, миграции, HTTP-сервер (`/health`, `/ready`, `/api`, статика TMA из `web/dist`), очистка аудио и ключей идемпотентности по TTL, long polling при наличии токена и базы |
+| `npm run dev:web` | поднимает dev-сервер Vite для `web/` и проксирует `/api` на `127.0.0.1:3000` (`VITE_API_ORIGIN` переопределяет адрес); нужен запущенный `npm run dev` |
+| `npm test` | `vitest run`: проекты `node` (юниты, интеграция на `pg-mem`, in-process e2e) и `web` (jsdom + Testing Library); сеть, токены, `.env` и живой Postgres не нужны |
+| `npm run lint` | `tsc --noEmit` по `src`, `scripts`, `test` и `tsc -p web/tsconfig.json` по UI |
+| `npm run build` | `npm run build:backend` (`tsc -p tsconfig.build.json` + копия SQL) и `npm run build:web` (`vite build` → `web/dist`) |
+| `npm run build:web` | только сборка UI в `web/dist`; каталог в `.gitignore` и сервером раздаётся как `TMA_STATIC_DIR` |
 | `npm start` | `node dist/index.js` после `npm run build` |
 | `npm run latency` | отчёт p50/p95 по `dictation_runs` или по `--fixture <json>`, цель 60 с |
 
@@ -223,6 +227,54 @@ curl http://127.0.0.1:3000/ready
 - В логи попадают только метод, шаблон пути, статус и время. `initData`, тело,
   текст рукописи, ключи и строки подключения не логируются.
 
+## UI мини-приложения: сборка и разработка
+
+UI живёт в `web/` (React 19 + TypeScript + Vite + React Router + TanStack
+Query) и собирается в `web/dist`, который раздаёт тот же HTTP-сервер из
+`TMA_STATIC_DIR` (по умолчанию `./web/dist`). Отдельного процесса для UI в
+production нет.
+
+```sh
+npm run build                 # backend + web/dist
+npm run dev                   # сервер раздаёт собранный web/dist и API
+npm run dev:web               # Vite + proxy /api для браузерной разработки
+npm run build:web             # только UI, если backend не менялся
+```
+
+- `npm run dev` без аргументов раздаёт последнюю сборку `web/dist`; после
+  изменения UI её нужно пересобрать (`npm run build:web`). Если сборки нет,
+  `/` отвечает `503`, а `/health` и API продолжают работать.
+- `npm run dev:web` поднимает Vite на `127.0.0.1:5173` и проксирует `/api` на
+  сервер приложения (`VITE_API_ORIGIN`, по умолчанию `http://127.0.0.1:3000`).
+  В браузере нет Telegram: адаптер возвращает пустой `initData`, сервер
+  отвечает `401`, и приложение показывает экран «Откройте из бота» — это
+  ожидаемое поведение, реальная TMA проверяется в Telegram.
+- Единственный файл, читающий `window.Telegram.WebApp`, —
+  `web/src/telegram/adapter.ts`. Экраны, компоненты и API-клиент получают
+  `initData`, тему, safe-area и back-кнопку через `TelegramContext`; Telegram
+  SDK-пакет не подключается. Мост `window.__SOFIA_NATIVE__` (та же форма данных)
+  приоритетнее WebApp и предназначен для будущей оболочки WebView.
+- API-клиент (`web/src/api/client.ts`) отправляет заголовок
+  `X-Telegram-Init-Data`, ставит таймаут, разбирает конверт ошибки в
+  `ApiError { status, code, message }` и на `401` переключает приложение на
+  экран «Откройте из бота». Загрузка аудио (`web/src/api/upload.ts`) идёт XHR
+  с прогрессом, таймаутом и `abort()`, потому что `fetch` не показывает
+  прогресс отправки.
+- Маршруты: `/books`, `/books/:bookId/chapters`, `/chapters/:chapterId`,
+  `/chapters/:chapterId/dictate`, `/chapters/:chapterId/edit`,
+  `/edits/:editId`, `/export`. Неизвестный маршрут ведёт на `/books`,
+  невалидный или отсутствующий id — на ближайший родительский экран; возврат
+  есть на каждом шаге (ссылка в шапке и Telegram BackButton).
+- Дизайн-токены — `web/src/styles/tokens.css`: светлая и тёмная палитра
+  (`data-theme` из `colorScheme` Telegram), safe-area через
+  `env(safe-area-inset-*)`, зона нажатия не меньше 44×44 px, mobile-first
+  вёрстка 320–430 px. Экраны и компоненты не используют `innerHTML` и
+  `dangerouslySetInnerHTML`, тексты интерфейса на русском.
+- В клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
+  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData`: это проверяет
+  `test/web-build.test.ts` на настоящей сборке `vite build`. Собранный
+  `web/dist/` указан в `app/.gitignore` и не коммитится.
+
 ## Long polling: как бот получает сообщения
 
 Бот работает на **long polling** Telegram Bot API, а не через webhook:
@@ -328,13 +380,21 @@ curl http://127.0.0.1:3000/ready
 ## Тесты и гейты
 
 ```sh
-npm test        # vitest run: без сети, токенов, .env и живого Postgres
-npm run lint    # tsc --noEmit
-npm run build   # сборка dist/ с копией SQL-миграций
+npm test        # vitest run: проекты node и web, без сети, токенов, .env и живого Postgres
+npm run lint    # tsc --noEmit для сервера и tsc -p web/tsconfig.json для UI
+npm run build   # dist/ с копией SQL-миграций и web/dist через vite build
 ```
 
 - Внешние вызовы (Telegram, Gemini/Groq, файловое хранилище) — за портами и
   адаптерами; в тестах это фейки. SQL проверяется на `pg-mem`.
+- `vitest.config.ts` объявляет два проекта: `node` (`test`, без DOM) и `web`
+  (`web/src`, jsdom + Testing Library). Тесты UI не ходят в сеть: `fetch`,
+  `XMLHttpRequest` и адаптер Telegram подменяются фейками, `initData` —
+  тестовое значение в памяти.
+- `test/web-build.test.ts` собирает UI настоящим `vite build` во временный
+  каталог и проверяет имена секретных переменных, отсутствие Telegram SDK,
+  значений `initData`, `innerHTML` и прямых чтений `window.Telegram.WebApp`
+  вне адаптера.
 - `test/e2e.test.ts` проходит US-1…US-6 на фейковых Telegram/ASR/LLM: книги,
   главы, диктовки, правка с подтверждением и отменой, экспорт Markdown и DOCX,
   второй автор без доступа к первому, метрики и отчёт p50/p95.

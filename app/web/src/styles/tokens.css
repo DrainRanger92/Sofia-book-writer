@@ -1,0 +1,74 @@
+/*
+ * Дизайн-токены мини-приложения (specs/003-tma/plan.md §5.3).
+ *
+ * Значения по умолчанию — светлая тема; адаптер Telegram отдаёт colorScheme,
+ * а `TelegramProvider` выставляет `data-theme="dark"|"light"` на <html>.
+ * Mobile-first 320–430 px: базовые размеры рассчитаны на 320 px, контент
+ * ограничен 430 px и центрируется на широких экранах.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Палитра light */
+  --bg: #f6f5f2;
+  --surface: #ffffff;
+  --surface-muted: #ece8e1;
+  --text: #1d1b18;
+  --muted: #6f6a60;
+  --border: #ddd7cc;
+  --accent: #a94f27;
+  --accent-text: #ffffff;
+  --danger: #b3261e;
+  --success: #2f6b40;
+  --shadow: 0 1px 2px rgb(29 27 24 / 10%);
+
+  /* Форма и ритм */
+  --radius: 14px;
+  --radius-sm: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --font-family:
+    system-ui, -apple-system, "Segoe UI", roboto, "Helvetica Neue", arial,
+    sans-serif;
+  --font-size-sm: 14px;
+  --font-size-md: 16px;
+  --font-size-lg: 20px;
+  --font-size-xl: 26px;
+  --line-height: 1.5;
+
+  /* Минимальная зона нажатия и ширина контента (mobile-first 320–430 px) */
+  --tap-min: 44px;
+  --content-max: 430px;
+  --content-min: 320px;
+
+  /* Safe-area: вырез, статус-бар, домашний индикатор */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #141312;
+  --surface: #1e1c1a;
+  --surface-muted: #2a2724;
+  --text: #f3efe9;
+  --muted: #b3aca1;
+  --border: #3a3630;
+  --accent: #e08155;
+  --accent-text: #1b1109;
+  --danger: #ff8a80;
+  --success: #8bd39a;
+  --shadow: 0 1px 2px rgb(0 0 0 / 45%);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}

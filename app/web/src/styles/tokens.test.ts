@@ -1,0 +1,70 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const read = (path: string): string =>
+  readFileSync(new URL(path, import.meta.url), "utf8");
+
+const TOKENS = read("./tokens.css");
+const COMPONENTS = read("./components.css");
+const INDEX_HTML = read("../../index.html");
+
+describe("дизайн-токены", () => {
+  it("содержит палитру light/dark", () => {
+    for (const token of [
+      "--bg:",
+      "--surface:",
+      "--text:",
+      "--muted:",
+      "--accent:",
+      "--danger:",
+    ]) {
+      expect(TOKENS).toContain(token);
+    }
+    expect(TOKENS).toMatch(/:root\[data-theme="dark"\]/);
+    expect(TOKENS).toMatch(/:root\[data-theme="light"\]/);
+    expect(TOKENS).toContain("color-scheme: dark");
+    expect(TOKENS).toContain("color-scheme: light");
+  });
+
+  it("задаёт safe-area и зону нажатия 44×44 px", () => {
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(TOKENS).toContain(`--safe-${edge}: env(safe-area-inset-${edge}`);
+    }
+    expect(TOKENS).toContain("--tap-min: 44px");
+  });
+
+  it("ограничивает вёрстку mobile-first 320–430 px", () => {
+    expect(TOKENS).toContain("--content-min: 320px");
+    expect(TOKENS).toContain("--content-max: 430px");
+    expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*max-width: var\(--content-max\)/s);
+  });
+});
+
+describe("вёрстка компонентов", () => {
+  it("учитывает safe-area в отступах экрана", () => {
+    expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*var\(--safe-top\)/s);
+    expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*var\(--safe-bottom\)/s);
+    expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*var\(--safe-left\)/s);
+    expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*var\(--safe-right\)/s);
+  });
+
+  it("держит кнопки и поля не меньше 44 px", () => {
+    expect(COMPONENTS).toMatch(/\.button\s*\{[^}]*min-height: var\(--tap-min\)/s);
+    expect(COMPONENTS).toMatch(/\.field__control\s*\{[^}]*min-height: var\(--tap-min\)/s);
+    expect(COMPONENTS).toMatch(/\.header__back\s*\{[^}]*min-width: var\(--tap-min\)/s);
+  });
+
+  it("расширяет отступы на экранах от 380 px", () => {
+    expect(COMPONENTS).toContain("@media (min-width: 380px)");
+  });
+});
+
+describe("index.html", () => {
+  it("русский язык, viewport-fit=cover и нет Telegram SDK", () => {
+    expect(INDEX_HTML).toContain('lang="ru"');
+    expect(INDEX_HTML).toContain("viewport-fit=cover");
+    expect(INDEX_HTML).not.toContain("telegram.org");
+    expect(INDEX_HTML).not.toContain("telegram-web-app");
+    expect(INDEX_HTML).toContain('<div id="root"></div>');
+  });
+});
