@@ -73,6 +73,10 @@ describe("остановка процесса", () => {
           APP_PORT: String(port),
           LOG_LEVEL: "error",
           NODE_ENV: "test",
+          // Гейт не зависит от локального app/.env: пустые значения считаются
+          // незаданными, поэтому процесс поднимается в health-only.
+          DATABASE_URL: "",
+          TELEGRAM_BOT_TOKEN: "",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });

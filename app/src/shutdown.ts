@@ -1,7 +1,7 @@
 import type { Server } from "node:http";
 import type { Pool } from "pg";
 import { closePool } from "./db/pool.js";
-import { closeServer } from "./http/health.js";
+import { closeServer } from "./http/server.js";
 import { describeError, type Logger } from "./logging.js";
 
 /** Предел мягкой остановки: дольше приложение не ждёт закрытия ресурсов. */

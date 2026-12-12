@@ -1,17 +1,18 @@
 # Приложение Sofia-book-writer
 
 Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). В приложении есть
-каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
-командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка,
-правки с подтверждением и отмена последней правки — в коде (T-006…T-011,
-T-018, T-019); экспорт книги и главы в Markdown (T-012) и DOCX (T-013) с
-отправкой файла в чат подключён к боту меню `/export` (T-014); аудит изоляции по
-владельцу выполнен (T-015); сквозной сценарий MVP на моках и отчёт p50/p95 по
-метрикам диктовок — T-016. Разбор наблюдаемой формы ответа Gemini
-(`steps[].content[].text`) и одна резервная форма `generateContent` для ASR —
-T-020. Финальная документация запуска, переменных
+Postgres-схема и книги, а также Telegram-бот с командами книг и глав
+(T-001…T-005). Диктовка, аудио, отложенная расшифровка, правки с подтверждением
+и отмена последней правки — в коде (T-006…T-011, T-018, T-019); экспорт книги и
+главы в Markdown (T-012) и DOCX (T-013) с отправкой файла в чат подключён к боту
+меню `/export` (T-014); аудит изоляции по владельцу выполнен (T-015); сквозной
+сценарий MVP на моках и отчёт p50/p95 по метрикам диктовок — T-016. Разбор
+наблюдаемой формы ответа Gemini (`steps[].content[].text`) и одна резервная форма
+`generateContent` для ASR — T-020. Финальная документация запуска, переменных
 окружения, пилотного чек-листа US-1…US-6 и ручной проверки DOCX — `README.md`
-(T-017).
+(T-017). Общий HTTP-сервер TMA (спека 003): `/health`, `/ready`, JSON API под
+`/api`, проверка Telegram `initData` на каждом запросе, идемпотентная сессия
+автора и статика с SPA-fallback — T-001.
 
 ## Стек
 
@@ -33,13 +34,23 @@ T-020. Финальная документация запуска, переме�
 
 ```
 src/
-  index.ts            # запуск: .env, конфиг, миграции, health, retention, SIGINT/SIGTERM
+  index.ts            # composition root: .env, конфиг, миграции, HTTP-сервер, бот, retention
   config.ts           # env → типизированный Config через zod, без вывода секретов
   env-file.ts         # чтение app/.env, если файл есть
   logging.ts          # структурные JSON-логи без секретов; describeError маскирует URL
   shutdown.ts         # закрытие HTTP-сервера, пула и long polling по сигналу
+  http/server.ts      # общий сервер: /health, /ready, /api/*, статика, access-лог
   http/health.ts      # GET /health → 200 {"status":"ok",...,"db":"ok|unknown"}
+  http/static.ts      # TMA_STATIC_DIR, SPA-fallback, кэш и заголовки безопасности
+  http/security.ts    # CSP, nosniff, no-referrer, Permissions-Policy
+  http/respond.ts     # JSON/text ответы HTTP-слоя
+  http/api/router.ts  # method+path → handler, Origin, initData, JSON-ошибки
+  http/api/auth.ts    # HMAC-SHA256 initData (WebAppData → токен бота) и Origin
+  http/api/body.ts    # JSON/raw-аудио: лимиты байт, 90 с / 180 с
+  http/api/errors.ts  # ApiError, русский конверт ошибки, доменные → HTTP
+  http/api/handlers/session.ts # GET /api/session: публичные данные автора
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
+  db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
   db/migrations/*.sql # схема: один файл = одна версия (002 — download_ms)
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
@@ -72,6 +83,7 @@ src/
   services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ, /undo
   services/export.ts  # экспорт книги/главы в Markdown/DOCX: формат из callback
                       # проверяется isExportFormat, рендер, файл, sendDocument, очистка
+  services/session.ts # TMA-сессия: ensureAuthor + активные книга/глава, публичные данные
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
   adapters/audio/
@@ -116,7 +128,7 @@ scripts/
 ```sh
 npm ci                 # установка по package-lock.json
 cp .env.example .env   # локальный .env из шаблона; значения заполняются локально
-npm run dev            # tsx src/index.ts; health на APP_PORT → PORT → 3000
+npm run dev            # tsx src/index.ts; HTTP-сервер на HOST:APP_PORT → PORT → 3000
 npm run build          # tsc -p tsconfig.build.json + копия SQL в dist/
 npm start              # node dist/index.js (после build)
 npm test               # vitest run: без сети, токенов и .env
@@ -126,9 +138,11 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
 ```
 
 - `npm run dev` без `TELEGRAM_BOT_TOKEN` и `DATABASE_URL` работает в режиме
-  health-only: `GET /health` отвечает 200 с JSON `status: "ok"`; это smoke-гейт.
+  health-only: `GET /health` отвечает 200 с JSON `status: "ok"`, `/ready` — 503,
+  `/api` — 503 `tma_unavailable`; это smoke-гейт. Статика и `/ready` поднимаются
+  и без базы, чтобы проверить UI и деплой отдельно от long polling.
 - Long polling запускается, только когда заданы и `TELEGRAM_BOT_TOKEN`, и
-  `DATABASE_URL` (миграции применяются до старта health-сервера). При одном
+  `DATABASE_URL` (миграции применяются до старта HTTP-сервера). При одном
   токене или одной базе приложение остаётся health-only и пишет предупреждение.
 - Бот: `/start` (автор + главное меню), `/help`, `/book_new Название`,
   `/books`, `/book_switch Название|номер`; список и переключение также доступны
@@ -167,15 +181,16 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   текст применяется к выбранной главе один раз. Текст, совпавший с названием
   книги, по-прежнему переключает активную книгу.
 - `APP_PORT` приоритетнее `PORT`; при отсутствии обоих используется 3000. Хост —
-  `127.0.0.1`.
+  `HOST` (`127.0.0.1` по умолчанию; в контейнере `0.0.0.0`).
 - По `SIGTERM`/`SIGINT` сервер закрывается, таймер очистки аудио снимается,
   приложение завершается с кодом 0 (не дольше 5 секунд). Логи — JSON в
   stdout/stderr.
 - `.env` читается только если файл существует; в репозитории его нет. Шаблон —
   `.env.example` с именами и пустыми значениями.
-- При `DATABASE_URL` приложение до старта health-сервера применяет миграции и
-  держит пул `pg`; `/health` показывает `db: "ok"`. Без переменной — health-only
-  и `db: "unknown"`. Пул закрывается по `SIGTERM`/`SIGINT` вместе с сервером.
+- При `DATABASE_URL` приложение до старта HTTP-сервера применяет миграции и
+  держит пул `pg`; `/health` показывает `db: "ok"`, `/ready` — 200. Без
+  переменной — health-only, `db: "unknown"` и `/ready` 503. Пул закрывается по
+  `SIGTERM`/`SIGINT` вместе с сервером.
 - `npm run migrate` идемпотентен: каждая миграция идёт в транзакции, версия
   пишется в `schema_migrations`; без `DATABASE_URL` — код 1 и сообщение без
   значения переменной.
@@ -188,6 +203,42 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
 - `books.owner_id` — единственный источник владельца (`NOT NULL`, каскад от
   `authors`); главы/фрагменты/правки связаны через книгу и главу, аудио,
   отложенные расшифровки и метрики — через `author_id`.
+- TMA/HTTP (T-001): `http/server.ts` — один `node:http`-сервер на
+  `HOST:APP_PORT` для `/health`, `/ready`, JSON API `/api/*` и статики
+  `TMA_STATIC_DIR`. `/health` сохранён по контракту MVP (200, без БД и
+  секретов); `/ready` отвечает 200 только когда пул отвечает и в
+  `schema_migrations` есть применённая версия (`db/readiness.ts`), иначе 503.
+  `initData` проверяется на каждом запросе (`http/api/auth.ts`):
+  `secret = HMAC_SHA256("WebAppData", TELEGRAM_BOT_TOKEN)`, подпись —
+  `HMAC_SHA256(secret, data_check_string)` по всем полям кроме `hash` и
+  `signature`, сравнение — `timingSafeEqual`; `auth_date` не старше
+  `TMA_AUTH_MAX_AGE_SEC` и не больше чем на 60 с в будущем; `user.id` —
+  единственный источник `telegram_id`, заголовок —
+  `X-Telegram-Init-Data` (не URL). Невалидная, просроченная и подделанная
+  строка, отсутствие `user`, токена или `TMA_PUBLIC_URL` дают 401/503 с русским
+  сообщением и без деталей. Origin сверяется с origin `TMA_PUBLIC_URL`: чужой
+  даёт 403, `POST`/`PATCH`/`DELETE` без Origin отклоняются, `GET` без Origin
+  допускается. Без `TMA_PUBLIC_URL` все `/api` отвечают `503 tma_unavailable`.
+  `GET /api/session` идемпотентно создаёт/находит автора через
+  `AuthorService.ensureAuthor` и отдаёт только публичные данные: имя/username,
+  активные книгу и главу, `botUsername`, `publicUrl` и лимиты; внутренний id
+  автора и `telegram_id` наружу не идут. Неизвестный `/api/*` — JSON 404, а не
+  HTML. Статика: SPA-fallback на `index.html`, хэшированные ассеты —
+  `public, max-age=31536000, immutable`, `index.html` — `no-store`; без сборки
+  `/` отвечает 503, а `/health` и API работают. Заголовки безопасности (CSP,
+  `nosniff`, `no-referrer`, `Permissions-Policy: microphone=(self)`) выставляет
+  `http/security.ts` на все ответы. Тела читает `http/api/body.ts` потоковым
+  счётчиком: JSON ≤ `TMA_JSON_MAX_BYTES` (64 КиБ), аудио ≤
+  `TMA_AUDIO_MAX_BYTES` (20 МБ), JSON-запрос 90 с, аудио 180 с; превышение —
+  413, таймаут — 408. Access-лог содержит только метод, шаблон пути, статус и
+  время; `initData`, тело, текст рукописи и ключи не логируются.
+  `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
+  https, в development http — только localhost). Реализован только
+  `/api/session`; книги, главы, диктовка, правки и экспорт — T-002…T-005.
+  Тесты — `test/init-data.test.ts`, `test/api-session.test.ts`,
+  `test/http-server.test.ts`, `test/api-body.test.ts` с фейковым `initData`
+  (`test/helpers/init-data.ts`), `pg-mem` и сервером на loopback: сеть,
+  реальные токены и `.env` не нужны.
 - Callback-данные недоверенные: формат `book:switch:<uuid>`, `ch:sel|up|dn:<uuid>`,
   `edit:confirm|cancel:<uuid>`, `exp:b|wb|cl|c:<uuid>`, `exp:f:b|c:<uuid>:md|docx`
   и `menu:*`, `exp:x` разбирается и валидируется в `callback-data.ts`, лимит
@@ -279,10 +330,14 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   окружения, TTL аудио 24 ч, лимит 10 минут, форматы экспорта (Markdown/DOCX),
   очистка временных файлов, troubleshooting, живой пилот с 10 диктовками и
   замером p95, пилотный чек-лист US-1…US-6, ручная проверка DOCX в
-  LibreOffice Writer.
+  LibreOffice Writer. Для TMA — `/health` и `/ready`, проверка `initData` и
+  Origin, `TMA_PUBLIC_URL`, `TMA_STATIC_DIR`, лимиты JSON/аудио, статика с
+  SPA-fallback и заголовки безопасности.
 - `specs/002-mvp/plan.md` — архитектура, стек (§2–§3), схема и изоляция (§4),
   конфигурация и секреты (§6), лимиты провайдеров и цель p95 (§7), гейты (§8).
   `specs/002-mvp/spec.md` — требования и критерии US-1…US-6.
+  `specs/003-tma/plan.md` — авторизация и API TMA (§4), конфигурация (§9),
+  деплой (§10) и гейты (§11); `specs/003-tma/spec.md` — US-1…US-7.
 - `.env.example` содержит все переменные, которые читает `src/config.ts`, с
   пустыми значениями; полноту и отсутствие секретов проверяют
   `test/config.test.ts` и `test/docs.test.ts`. Инструкция и шаблон не содержат
@@ -307,8 +362,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   Postgres: SQL проверяется на `pg-mem`, внешние порты заменяются фейками.
   ASR-адаптер проверяется фейковым `fetch` (`test/asr-adapter.test.ts`): сеть,
   ключи и `.env` для гейтов не нужны.
-  Health-сервер в тестах поднимается на loopback и закрывается после проверки;
-  тесты с `TEST_DATABASE_URL` — opt-in.
+  HTTP-сервер в тестах поднимается на loopback (`test/helpers/http.ts`) и
+  закрывается после проверки; фейковый `initData` с тестовым токеном —
+  `test/helpers/init-data.ts`; тесты с `TEST_DATABASE_URL` — opt-in.
 - Тесты лежат в `test/` (`*.test.ts`) рядом с кодом; каждый тест закрывает свои
   серверы, пулы и временные каталоги. Сценарии бота проверяются фейковым
   `MessagingPort` (`test/helpers/messaging.ts`) на `pg-mem` — без сети и токена.
@@ -317,6 +373,13 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   одному id» в контракте нет. Чужой или несуществующий объект даёт `null`/
   `false`, сервис переводит это в одинаковый ответ, не раскрывая чужие
   данные. Контракт проверяется тестом `test/repository-ports.test.ts`.
+- В TMA владелец берётся только из проверенной подписи `initData`: `ownerId`,
+  `userId`, `telegramId` в теле, query и URL игнорируются. HTTP-слой не
+  логирует `initData`, тело, текст рукописи, ключи и строки подключения —
+  только метод, шаблон пути, статус и время. Статика отдаётся только из
+  `TMA_STATIC_DIR` (проверка выхода за каталог), `index.html` — `no-store`,
+  хэшированные ассеты — `immutable`; CSP, `nosniff`, `no-referrer` и
+  `Permissions-Policy: microphone=(self)` стоят на всех ответах.
 - Аудит изоляции (T-015): `test/owner-isolation.test.ts` создаёт двух авторов с
   книгами, главами, текстом, применённой и предложенной правками, аудио,
   фрагментом, отложенной расшифровкой и метрикой и прогоняет чужие id через все

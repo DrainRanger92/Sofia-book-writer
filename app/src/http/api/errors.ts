@@ -1,0 +1,92 @@
+/**
+ * HTTP-ошибки API и русские сообщения (specs/003-tma/plan.md §4.3).
+ *
+ * Сообщения не содержат чужих id, названий, текста рукописи, `initData` и
+ * ключей: для чужого и несуществующего объекта ответ одинаковый.
+ */
+import {
+  NotFoundError,
+  PlanningError,
+  TranscriptionError,
+  ValidationError,
+} from "../../domain/errors.js";
+
+export const UNAUTHORIZED_MESSAGE = "Откройте мини-приложение из бота.";
+export const TMA_UNAVAILABLE_MESSAGE = "Мини-приложение недоступно.";
+export const FORBIDDEN_ORIGIN_MESSAGE = "Запрос отклонён.";
+export const NOT_FOUND_MESSAGE = "Не найдено.";
+export const METHOD_NOT_ALLOWED_MESSAGE = "Метод не поддерживается.";
+export const VALIDATION_ERROR_MESSAGE = "Некорректный запрос.";
+export const PAYLOAD_TOO_LARGE_MESSAGE = "Слишком большой запрос.";
+export const REQUEST_TIMEOUT_MESSAGE = "Превышено время ожидания запроса.";
+export const SERVICE_UNAVAILABLE_MESSAGE = "Сервис временно недоступен.";
+export const INTERNAL_ERROR_MESSAGE = "Внутренняя ошибка сервиса.";
+
+/** Единый конверт ошибки API: `{ error: { code, message } }`. */
+export interface ApiErrorEnvelope {
+  error: {
+    code: string;
+    message: string;
+  };
+}
+
+export function errorEnvelope(code: string, message: string): ApiErrorEnvelope {
+  return { error: { code, message } };
+}
+
+/**
+ * Ошибка HTTP-слоя: статус, машинный код и русский текст. Наследуется от
+ * `Error`, чтобы её можно было бросить из обработчика и поймать в роутере.
+ */
+export class ApiError extends Error {
+  override readonly name = "ApiError";
+
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface HttpErrorDescription {
+  status: number;
+  code: string;
+  message: string;
+}
+
+/**
+ * Доменные ошибки → HTTP-ответ. Неизвестная ошибка становится `500` без
+ * деталей: причина уходит в лог, а не в тело ответа.
+ */
+export function describeHttpError(error: unknown): HttpErrorDescription {
+  if (error instanceof ApiError) {
+    return { status: error.status, code: error.code, message: error.message };
+  }
+  if (error instanceof NotFoundError) {
+    return { status: 404, code: "not_found", message: NOT_FOUND_MESSAGE };
+  }
+  if (error instanceof ValidationError) {
+    return {
+      status: 400,
+      code: "validation_error",
+      message: VALIDATION_ERROR_MESSAGE,
+    };
+  }
+  if (error instanceof TranscriptionError) {
+    return { status: 502, code: "asr_failed", message: "Не удалось расшифровать аудио." };
+  }
+  if (error instanceof PlanningError) {
+    return {
+      status: 502,
+      code: "planning_failed",
+      message: "Не удалось получить ответ модели.",
+    };
+  }
+  return {
+    status: 500,
+    code: "internal_error",
+    message: INTERNAL_ERROR_MESSAGE,
+  };
+}

@@ -9,9 +9,13 @@ import { ConfigError, describeConfig, loadConfig, type Config } from "./config.j
 import { closePool, createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrator.js";
 import { createRepositories } from "./db/repositories/index.js";
+import {
+  createDatabaseReadiness,
+  createUnavailableReadiness,
+} from "./db/readiness.js";
 import { createTransactionRunner } from "./db/transaction.js";
 import { loadDotEnvFile } from "./env-file.js";
-import { startHealthServer } from "./http/health.js";
+import { startAppServer } from "./http/server.js";
 import { createLogger, describeError, type Logger } from "./logging.js";
 import { createAuthorService } from "./services/authors.js";
 import { createAudioService } from "./services/audio.js";
@@ -27,6 +31,7 @@ import {
   type RetentionScheduler,
 } from "./services/retention.js";
 import { createRouter } from "./services/router.js";
+import { createSessionService } from "./services/session.js";
 import { shutdown, type ShutdownTarget } from "./shutdown.js";
 import { planStartup } from "./startup.js";
 
@@ -76,8 +81,8 @@ export async function main(): Promise<void> {
   const logger = createLogger(config.logLevel);
   logger.info("конфигурация загружена", describeConfig(config));
 
-  // Пулы и миграции — до health-сервера: `db: ok` в /health не должен
-  // появляться раньше, чем схема готова.
+  // Пул и миграции — до HTTP-сервера: `db: ok` в /health не должен появляться
+  // раньше, чем схема готова, а `/ready` проверяет именно пул и миграции.
   let pool: Pool | undefined;
   try {
     pool = await initializeDatabase(config, logger);
@@ -87,9 +92,33 @@ export async function main(): Promise<void> {
     return;
   }
 
-  let handle: Awaited<ReturnType<typeof startHealthServer>>;
+  // Репозитории и хранилище аудио нужны боту, HTTP API и часовой очистке по
+  // TTL: создаём их один раз, если база с применёнными миграциями есть.
+  const repositories = pool === undefined ? undefined : createRepositories(pool);
+  const transactions = pool === undefined ? undefined : createTransactionRunner(pool);
+  const audioStorage =
+    repositories === undefined ? undefined : createFileAudioStorage(config.audioDir);
+  const authors = repositories === undefined ? undefined : createAuthorService(repositories.authors);
+  const books = repositories === undefined ? undefined : createBookService(repositories.books);
+  const chapters =
+    repositories === undefined
+      ? undefined
+      : createChapterService({
+          books: repositories.books,
+          chapters: repositories.chapters,
+        });
+  // Сессия TMA — ровно те же авторы/книги/главы, что и у бота: активные книга
+  // и глава читаются из Postgres и общие для обоих каналов.
+  const session =
+    authors === undefined || books === undefined || chapters === undefined
+      ? undefined
+      : createSessionService({ authors, books, chapters });
+  const readiness =
+    pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
+
+  let handle: Awaited<ReturnType<typeof startAppServer>>;
   try {
-    handle = await startHealthServer(config);
+    handle = await startAppServer({ config, readiness, session, logger });
   } catch (error) {
     if (pool !== undefined) {
       await closePool(pool).catch(() => undefined);
@@ -97,20 +126,12 @@ export async function main(): Promise<void> {
     throw error;
   }
 
-  logger.info("health-сервер слушает", {
+  logger.info("http-сервер слушает", {
     url: handle.url,
     port: handle.port,
+    host: config.host,
   });
 
-  // Репозитории и хранилище аудио нужны и боту, и часовой очистке по TTL:
-  // создаём их один раз, если база с применёнными миграциями есть. Очистка
-  // стартует сразу и работает раз в час даже в health-only-режиме с базой.
-  const repositories = pool === undefined ? undefined : createRepositories(pool);
-  // Транзакции нужны правкам: подтверждение и отмена меняют статус и текст
-  // главы одной операцией с блокировкой строки.
-  const transactions = pool === undefined ? undefined : createTransactionRunner(pool);
-  const audioStorage =
-    repositories === undefined ? undefined : createFileAudioStorage(config.audioDir);
   let retention: RetentionScheduler | undefined;
   if (repositories !== undefined && audioStorage !== undefined) {
     retention = startRetentionScheduler({
@@ -132,7 +153,10 @@ export async function main(): Promise<void> {
     plan.mode === "bot" &&
     repositories !== undefined &&
     transactions !== undefined &&
-    audioStorage !== undefined
+    audioStorage !== undefined &&
+    authors !== undefined &&
+    books !== undefined &&
+    chapters !== undefined
   ) {
     // ASR и LLM — адаптеры с инъекцией fetch: в приложении сеть, в тестах фейк.
     const asr = createAsrAdapter({ config, fetch: globalThis.fetch, logger });
@@ -141,11 +165,7 @@ export async function main(): Promise<void> {
       token: plan.token,
       logger,
       routerFactory: (messaging) => {
-        const chapters = createChapterService({
-          books: repositories.books,
-          chapters: repositories.chapters,
-        });
-        const intake = createIntakeService({
+        const botIntake = createIntakeService({
           audioFiles: repositories.audioFiles,
           storage: audioStorage,
           messaging,
@@ -156,11 +176,11 @@ export async function main(): Promise<void> {
         // до ASR в обоих сценариях.
         const audio = createAudioService({ audioFiles: repositories.audioFiles });
         return createRouter({
-          authors: createAuthorService(repositories.authors),
-          books: createBookService(repositories.books),
+          authors,
+          books,
           chapters,
           dictation: createDictationService({
-            intake,
+            intake: botIntake,
             audio,
             asr,
             llm,
@@ -172,7 +192,7 @@ export async function main(): Promise<void> {
             logger,
           }),
           edits: createEditService({
-            intake,
+            intake: botIntake,
             audio,
             asr,
             llm,

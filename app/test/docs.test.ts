@@ -139,6 +139,48 @@ describe("app/.env.example: полнота и пустые значения", ()
   });
 });
 
+describe("app/README.md: TMA, initData и /ready", () => {
+  it("объясняет /ready и его отличие от /health", () => {
+    expect(README).toContain("/ready");
+    expect(README).toMatch(/readiness/);
+    expect(README).toMatch(/пул подключений/);
+    expect(README).toMatch(/миграци/);
+    expect(README).toMatch(/503/);
+  });
+
+  it("документирует проверку initData и Origin", () => {
+    expect(README).toContain("X-Telegram-Init-Data");
+    expect(README).toMatch(/initData/);
+    expect(README).toMatch(/HMAC-SHA256/);
+    expect(README).toMatch(/timingSafeEqual/);
+    expect(README).toMatch(/auth_date/);
+    expect(README).toMatch(/Origin/);
+    expect(README).toMatch(/tma_unavailable/);
+    expect(README).toMatch(/401/);
+    expect(README).toMatch(/403/);
+  });
+
+  it("документирует статику, SPA-fallback, кэш и заголовки безопасности", () => {
+    expect(README).toMatch(/SPA-fallback/);
+    expect(README).toMatch(/immutable/);
+    expect(README).toMatch(/no-store/);
+    expect(README).toContain("Content-Security-Policy");
+    expect(README).toContain("X-Content-Type-Options");
+    expect(README).toContain("Referrer-Policy");
+    expect(README).toContain("Permissions-Policy");
+    expect(README).toMatch(/TMA_STATIC_DIR/);
+  });
+
+  it("документирует лимиты JSON и аудио", () => {
+    expect(README).toContain("TMA_JSON_MAX_BYTES");
+    expect(README).toContain("TMA_AUDIO_MAX_BYTES");
+    expect(README).toMatch(/64 КиБ/);
+    expect(README).toMatch(/20 МБ/);
+    expect(README).toMatch(/90 с/);
+    expect(README).toMatch(/180 с/);
+  });
+});
+
 describe("app/AGENTS.md: финальный стек и правила", () => {
   it("ссылается на план MVP", () => {
     expect(AGENTS).toContain("specs/002-mvp/plan.md");

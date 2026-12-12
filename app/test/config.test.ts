@@ -23,7 +23,14 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.exportDir).toBe("./data/exports");
     expect(config.audioTtlHours).toBe(24);
     expect(config.pendingTtlMinutes).toBe(60);
+    expect(config.host).toBe("127.0.0.1");
+    expect(config.tmaPublicUrl).toBeUndefined();
+    expect(config.tmaStaticDir).toBe("./web/dist");
+    expect(config.tmaAuthMaxAgeSec).toBe(86_400);
+    expect(config.tmaJsonMaxBytes).toBe(65_536);
+    expect(config.tmaAudioMaxBytes).toBe(20_000_000);
     expect(config.telegramBotToken).toBeUndefined();
+    expect(config.telegramBotUsername).toBeUndefined();
     expect(config.geminiApiKey).toBeUndefined();
     expect(config.databaseUrl).toBeUndefined();
     expect(config.groqApiKey).toBeUndefined();
@@ -39,6 +46,10 @@ describe("loadConfig: значения по умолчанию", () => {
       TEST_DATABASE_URL: "",
       APP_PORT: "",
       GEMINI_ASR_MODEL: "",
+      TMA_PUBLIC_URL: "",
+      TMA_STATIC_DIR: "   ",
+      HOST: "",
+      TELEGRAM_BOT_USERNAME: "",
     });
 
     expect(config.port).toBe(3000);
@@ -48,6 +59,10 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.groqApiKey).toBeUndefined();
     expect(config.testDatabaseUrl).toBeUndefined();
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
+    expect(config.tmaPublicUrl).toBeUndefined();
+    expect(config.tmaStaticDir).toBe("./web/dist");
+    expect(config.host).toBe("127.0.0.1");
+    expect(config.telegramBotUsername).toBeUndefined();
   });
 });
 
@@ -92,6 +107,37 @@ describe("loadConfig: необязательные переменные", () => 
     expect(config.databaseSsl).toBe("require");
     expect(config.logLevel).toBe("debug");
     expect(config.nodeEnv).toBe("test");
+  });
+
+  it("читает TMA-настройки, HOST и имя бота", () => {
+    const config = loadConfig({
+      TMA_PUBLIC_URL: "https://sofia.example.com/",
+      TMA_STATIC_DIR: "/srv/tma/dist",
+      TMA_AUTH_MAX_AGE_SEC: "3600",
+      TMA_JSON_MAX_BYTES: "131072",
+      TMA_AUDIO_MAX_BYTES: "10000000",
+      HOST: "0.0.0.0",
+      TELEGRAM_BOT_USERNAME: "@sofia_bot",
+    });
+
+    // Публичный URL нормализуется до origin: путь и завершающий слэш не нужны.
+    expect(config.tmaPublicUrl).toBe("https://sofia.example.com");
+    expect(config.tmaStaticDir).toBe("/srv/tma/dist");
+    expect(config.tmaAuthMaxAgeSec).toBe(3600);
+    expect(config.tmaJsonMaxBytes).toBe(131_072);
+    expect(config.tmaAudioMaxBytes).toBe(10_000_000);
+    expect(config.host).toBe("0.0.0.0");
+    expect(config.telegramBotUsername).toBe("sofia_bot");
+  });
+
+  it("в development допускает http только для localhost", () => {
+    expect(loadConfig({ TMA_PUBLIC_URL: "http://localhost:5173" }).tmaPublicUrl).toBe(
+      "http://localhost:5173",
+    );
+    expect(
+      loadConfig({ TMA_PUBLIC_URL: "http://127.0.0.1:3000", NODE_ENV: "test" })
+        .tmaPublicUrl,
+    ).toBe("http://127.0.0.1:3000");
   });
 
   it("принимает строки подключения Postgres", () => {
@@ -165,6 +211,70 @@ describe("loadConfig: ошибки валидации", () => {
   });
 });
 
+describe("loadConfig: ошибки TMA и HOST", () => {
+  function messageOf(env: Record<string, string | undefined>): string {
+    try {
+      loadConfig(env);
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      return (error as Error).message;
+    }
+    throw new Error("ожидалась ConfigError");
+  }
+
+  it("отклоняет TMA_PUBLIC_URL с путём, query или фрагментом", () => {
+    for (const value of [
+      "https://sofia.example.com/app",
+      "https://sofia.example.com/?token=secret",
+      "https://sofia.example.com/#fragment",
+    ]) {
+      const message = messageOf({ TMA_PUBLIC_URL: value });
+      expect(message).toContain("TMA_PUBLIC_URL");
+      expect(message).not.toContain(value);
+    }
+  });
+
+  it("требует https в production", () => {
+    const message = messageOf({
+      NODE_ENV: "production",
+      TMA_PUBLIC_URL: "http://sofia.example.com",
+    });
+
+    expect(message).toContain("TMA_PUBLIC_URL");
+    expect(message).toContain("production");
+    expect(message).not.toContain("http://sofia.example.com");
+  });
+
+  it("не пускает http на внешний хост в development", () => {
+    const message = messageOf({ TMA_PUBLIC_URL: "http://sofia.example.com" });
+
+    expect(message).toContain("TMA_PUBLIC_URL");
+    expect(message).toContain("localhost");
+  });
+
+  it("проверяет окно auth_date и лимиты тела", () => {
+    const smallWindow = messageOf({ TMA_AUTH_MAX_AGE_SEC: "42" });
+    expect(smallWindow).toContain("TMA_AUTH_MAX_AGE_SEC");
+    expect(smallWindow).not.toContain("42");
+
+    const bigWindow = messageOf({ TMA_AUTH_MAX_AGE_SEC: "999999" });
+    expect(bigWindow).toContain("TMA_AUTH_MAX_AGE_SEC");
+
+    expect(messageOf({ TMA_JSON_MAX_BYTES: "1" })).toContain("TMA_JSON_MAX_BYTES");
+    expect(messageOf({ TMA_AUDIO_MAX_BYTES: "-5" })).toContain("TMA_AUDIO_MAX_BYTES");
+  });
+
+  it("отклоняет невалидное имя бота и HOST без вывода значений", () => {
+    const username = messageOf({ TELEGRAM_BOT_USERNAME: "bad-name!" });
+    expect(username).toContain("TELEGRAM_BOT_USERNAME");
+    expect(username).not.toContain("bad-name!");
+
+    const host = messageOf({ HOST: "bad host" });
+    expect(host).toContain("HOST");
+    expect(host).not.toContain("bad host");
+  });
+});
+
 describe("describeConfig", () => {
   it("не печатает значения секретов, только признак наличия", () => {
     const config = loadConfig({
@@ -172,6 +282,8 @@ describe("describeConfig", () => {
       GEMINI_API_KEY: "unit-test-gemini-value",
       DATABASE_URL: "postgres://sofia@127.0.0.1:5432/unit-test-sentinel",
       GROQ_API_KEY: "unit-test-groq-value",
+      TMA_PUBLIC_URL: "https://sofia.example.com",
+      TELEGRAM_BOT_USERNAME: "sofia_bot",
     });
 
     const serialized = JSON.stringify(describeConfig(config));
@@ -179,6 +291,9 @@ describe("describeConfig", () => {
     expect(serialized).toContain('"geminiApiKey":"set"');
     expect(serialized).toContain('"databaseUrl":"set"');
     expect(serialized).toContain('"groqApiKey":"set"');
+    expect(serialized).toContain('"tmaPublicUrl":"https://sofia.example.com"');
+    expect(serialized).toContain('"tmaStaticDir":"./web/dist"');
+    expect(serialized).toContain('"telegramBotUsername":"sofia_bot"');
     expect(serialized).not.toContain("unit-test-telegram-value");
     expect(serialized).not.toContain("unit-test-gemini-value");
     expect(serialized).not.toContain("unit-test-sentinel");

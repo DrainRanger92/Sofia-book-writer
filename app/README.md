@@ -27,9 +27,13 @@ Telegram-бот для диктовки книги голосом и текст�
 
 - **Node.js 22 LTS или новее** (`engines.node >= 22`), npm 10+.
 - **Postgres 16+** для полного бота. Без `DATABASE_URL` приложение запускается в
-  режиме health-only: поднимает `GET /health`, но не принимает сообщения.
-- Свободный локальный порт: `APP_PORT`, иначе `PORT`, иначе `3000`. Сервер
-  слушает только `127.0.0.1`.
+  режиме health-only: поднимает `GET /health`, но не принимает сообщения и не
+  отдаёт данные TMA.
+- Свободный локальный порт: `APP_PORT`, иначе `PORT`, иначе `3000`. Интерфейс
+  прослушивания — `HOST` (`127.0.0.1` по умолчанию; в контейнере `0.0.0.0`,
+  снаружи — только reverse proxy).
+- Каталог собранного UI для TMA — `TMA_STATIC_DIR` (`./web/dist`). Если сборки
+  нет, `/` отвечает `503`, а `/health` и API работают.
 - Права на запись в каталоги `AUDIO_DIR` (`./data/audio`) и `EXPORT_DIR`
   (`./data/exports`) — приложение создаёт их с правами `0700`.
 - **LibreOffice Writer 7.x** — только для ручной проверки DOCX. В `npm test`,
@@ -52,7 +56,7 @@ npm run lint                  # tsc --noEmit
 | `npm ci` | ставит зависимости из `package-lock.json`; нативные модули не нужны |
 | `cp .env.example .env` | создаёт локальный `.env` из шаблона; значения в репозиторий не коммитятся |
 | `npm run migrate` | применяет недостающие `src/db/migrations/*.sql`; повторный запуск ничего не меняет, версии — в `schema_migrations` |
-| `npm run dev` | запускает `tsx src/index.ts` без сборки: конфиг, миграции, health, очистка аудио по TTL, long polling при наличии токена и базы |
+| `npm run dev` | запускает `tsx src/index.ts` без сборки: конфиг, миграции, HTTP-сервер (`/health`, `/ready`, `/api`, статика TMA), очистка аудио по TTL, long polling при наличии токена и базы |
 | `npm test` | `vitest run`: юниты, интеграция на `pg-mem`, in-process e2e; сеть, токены, `.env` и живой Postgres не нужны |
 | `npm run lint` | `tsc --noEmit` по `src`, `scripts` и `test` |
 | `npm run build` | `tsc -p tsconfig.build.json` и копия SQL-миграций в `dist/` |
@@ -63,12 +67,18 @@ npm run lint                  # tsc --noEmit
 
 ```sh
 curl http://127.0.0.1:3000/health
+curl http://127.0.0.1:3000/ready
 ```
 
-Ответ — `200` с JSON `status: "ok"`, `uptimeSec`, `bot: "enabled"|"disabled"` и
-`db: "ok"|"unknown"`. `db: "ok"` означает, что миграции применились до старта
-health-сервера; без `DATABASE_URL` будет `db: "unknown"`. Секретов и строк
-подключения в ответе нет.
+Ответ `/health` — `200` с JSON `status: "ok"`, `uptimeSec`,
+`bot: "enabled"|"disabled"` и `db: "ok"|"unknown"`. `db: "ok"` означает, что
+миграции применились до старта HTTP-сервера; без `DATABASE_URL` будет
+`db: "unknown"`. Секретов и строк подключения в ответе нет.
+
+Ответ `/ready` — `200` с `status: "ready"`, когда пул подключений работает и
+миграции применены; иначе `503` с `status: "not_ready"`. `/health` всегда
+отвечает `200`, пока процесс жив, и в базу не ходит — его использует smoke-гейт,
+а `/ready` — readiness-проверка деплоя.
 
 ### Postgres и `DATABASE_URL`
 
@@ -107,8 +117,15 @@ health-сервера; без `DATABASE_URL` будет `db: "unknown"`. Сек�
 | `GEMINI_API_KEY` | для диктовки и правок | один ключ для ASR и LLM; передаётся только заголовком |
 | `DATABASE_URL` | для данных | строка подключения Postgres; без неё — health-only |
 | `GROQ_API_KEY` | нет | включает fallback ASR `whisper-large-v3-turbo`; без ключа fallback отключён |
-| `APP_PORT` | нет | порт health-сервера; приоритетнее `PORT` |
+| `APP_PORT` | нет | порт HTTP-сервера; приоритетнее `PORT` |
 | `PORT` | нет | используется, если `APP_PORT` не задан; иначе `3000` |
+| `HOST` | нет | `127.0.0.1`; интерфейс прослушивания HTTP-сервера (в контейнере — `0.0.0.0`) |
+| `TELEGRAM_BOT_USERNAME` | нет | имя бота без `@` для ссылки «открыть в боте»; если нет — UI скрывает ссылку |
+| `TMA_PUBLIC_URL` | для TMA | публичный origin мини-приложения без пути, например `https://sofia.example.com`; без него `/api` отвечает `503 tma_unavailable`, а кнопка TMA не показывается. В production только `https`, в development `http` разрешён для `localhost`/`127.0.0.1` |
+| `TMA_STATIC_DIR` | нет | `./web/dist` — каталог собранного UI; SPA-fallback на `index.html` |
+| `TMA_AUTH_MAX_AGE_SEC` | нет | `86400` (24 ч) — допустимое окно `auth_date` в `initData`, от `60` до `604800` |
+| `TMA_JSON_MAX_BYTES` | нет | `65536` (64 КиБ) — лимит JSON-тела запроса |
+| `TMA_AUDIO_MAX_BYTES` | нет | `20000000` (20 МБ) — лимит загружаемого аудио, считается потоком |
 | `GEMINI_ASR_MODEL` | нет | `gemini-transcribe-1` |
 | `GEMINI_LLM_MODEL` | нет | `gemini-4-hydrogen` |
 | `ASR_TIMEOUT_MS` | нет | `40000` — таймаут одной попытки ASR |
@@ -121,6 +138,39 @@ health-сервера; без `DATABASE_URL` будет `db: "unknown"`. Сек�
 | `TEST_DATABASE_URL` | нет | только для opt-in тестов на живом Postgres; без неё они пропускаются |
 | `LOG_LEVEL` | нет | `info`; допустимы `error`, `warn`, `info`, `debug` |
 | `NODE_ENV` | нет | `development`; допустимы `development`, `test`, `production` |
+
+## Telegram Mini App: сервер, авторизация и статика
+
+Один процесс `node:http` обслуживает `/health`, `/ready`, JSON API `/api/*` и
+собранный UI из `TMA_STATIC_DIR`. Исходная спецификация — `specs/003-tma/`.
+
+- Авторизация — заголовок `X-Telegram-Init-Data` с исходной строкой `initData`.
+  Сервер на каждом запросе проверяет HMAC-SHA256 (`WebAppData` → токен бота),
+  сравнивает `hash` через `timingSafeEqual`, ограничивает `auth_date` окном
+  `TMA_AUTH_MAX_AGE_SEC` (по умолчанию 24 ч) и не принимает дату из будущего.
+  `user.id` — единственный источник владельца: `ownerId`, `userId` и
+  `telegramId` в теле, query и URL игнорируются. Без валидной подписи данные
+  недоступны: `401` с сообщением «Откройте мини-приложение из бота.».
+- `GET /api/session` идемпотентно создаёт или находит автора по проверенному
+  `telegram_id` и возвращает только публичные данные: имя/username, активные
+  книгу и главу, `botUsername`, `publicUrl` и лимиты. Повторный запрос не
+  создаёт второго автора.
+- Origin: `POST`/`PATCH`/`DELETE` принимаются только с `Origin`, равным origin
+  `TMA_PUBLIC_URL`; чужой или отсутствующий Origin даёт `403`. `GET` без Origin
+  допускается. Если `TMA_PUBLIC_URL` не задан, `/api` отвечает
+  `503 tma_unavailable`.
+- `/api/*` всегда отвечает JSON: неизвестный путь — JSON `404`, а не HTML.
+- Лимиты: JSON-тело — `TMA_JSON_MAX_BYTES` (64 КиБ), аудио —
+  `TMA_AUDIO_MAX_BYTES` (20 МБ) потоковым счётчиком; JSON-запрос ограничен 90 с,
+  загрузка аудио — 180 с.
+- Статика: `GET /` и не-API пути раздают `TMA_STATIC_DIR`, неизвестный путь без
+  расширения — `index.html` (SPA-fallback). Хэшированные ассеты кэшируются
+  `public, max-age=31536000, immutable`, `index.html` — `no-store`. Если сборки
+  нет, `/` отвечает `503`, а `/health` и API работают. Заголовки:
+  `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy: microphone=(self)`.
+- В логи попадают только метод, шаблон пути, статус и время. `initData`, тело,
+  текст рукописи, ключи и строки подключения не логируются.
 
 ## Long polling: как бот получает сообщения
 
@@ -139,7 +189,7 @@ health-сервера; без `DATABASE_URL` будет `db: "unknown"`. Сек�
 - **один процесс на токен**: второй экземпляр с тем же токеном конфликтует за
   `getUpdates` и теряет часть сообщений; для второго автора нужен не второй
   процесс, а второй Telegram-аккаунт в том же боте;
-- по `SIGINT`/`SIGTERM` long polling и health-сервер закрываются, таймер очистки
+- по `SIGINT`/`SIGTERM` long polling и HTTP-сервер закрываются, таймер очистки
   аудио снимается, процесс завершается с кодом `0` (не дольше 5 секунд).
 
 ## Диктовка, аудио и TTL
@@ -425,8 +475,8 @@ LibreOffice и ОС, проверьте распаковку (`word/document.xml
 считаются незаданными.
 
 **`/health` не отвечает.** Проверьте, что процесс жив и порт совпадает с
-`APP_PORT`/`PORT`/`3000`; сервер слушает только `127.0.0.1`, с другого хоста он
-недоступен. Порт занят — задайте другой `APP_PORT`.
+`APP_PORT`/`PORT`/`3000`; по умолчанию сервер слушает `127.0.0.1` (`HOST`),
+поэтому с другого хоста он недоступен. Порт занят — задайте другой `APP_PORT`.
 
 **Бот молчит, `/health` отвечает.** Нет `TELEGRAM_BOT_TOKEN` и/или
 `DATABASE_URL` — приложение в режиме health-only, в логе предупреждение с
@@ -434,6 +484,24 @@ LibreOffice и ОС, проверьте распаковку (`word/document.xml
 есть, а базы нет — `bot: "enabled"` при `db: "unknown"`, но long polling всё
 равно не запустится. Заполните обе переменные в `app/.env` и перезапустите.
 Помните: `npm run dev` читает `.env` только из текущего каталога (`app/`).
+
+**`/ready` отвечает `503`.** Пул не подключён или миграции не применены:
+проверьте `DATABASE_URL`, доступность Postgres и `npm run migrate`. `/health`
+при этом может отвечать `200` — это liveness, а не readiness.
+
+**TMA показывает «Откройте мини-приложение из бота» (`401`).** Запрос пришёл без
+`initData` или подпись не прошла: прямая ссылка в браузере, `initData` старше
+`TMA_AUTH_MAX_AGE_SEC` (24 ч) или подпись не сходится с
+`TELEGRAM_BOT_TOKEN`/`TMA_PUBLIC_URL`. Откройте приложение из `/start` бота;
+токен и публичный origin должны быть заданы в `app/.env`.
+
+**TMA отвечает `403 forbidden_origin`.** `Origin` запроса не совпадает с origin
+`TMA_PUBLIC_URL`. Открывайте приложение по тому же адресу, что указан в
+`TMA_PUBLIC_URL`; `POST`/`PATCH`/`DELETE` без `Origin` отклоняются намеренно.
+
+**`/` отвечает `503` «Сборка мини-приложения не найдена».** Нет `index.html` в
+`TMA_STATIC_DIR` (`./web/dist`): соберите UI или укажите каталог сборки.
+`/health`, `/ready` и `/api` при этом работают.
 
 **`npm run migrate` завершился кодом `1`.** Без `DATABASE_URL` скрипт прямо
 просит задать переменную. Если переменная есть: Postgres не запущен, база не
