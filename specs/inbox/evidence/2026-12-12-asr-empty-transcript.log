@@ -1,0 +1,33 @@
+
+> sofia-book-writer@0.23.0 dev
+> tsx src/index.ts
+
+{"level":"info","time":"2026-12-12T01:54:28.196Z","message":"конфигурация загружена","port":3000,"nodeEnv":"development","logLevel":"info","databaseSsl":"disable","telegramBotToken":"set","geminiApiKey":"set","databaseUrl":"set","groqApiKey":"unset","geminiAsrModel":"gemini-transcribe-1","geminiLlmModel":"gemini-4-hydrogen","asrTimeoutMs":40000,"llmTimeoutMs":12000,"audioDir":"./data/audio","exportDir":"./data/exports","audioTtlHours":24,"pendingTtlMinutes":60}
+(node:42321) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+{"level":"info","time":"2026-12-12T01:54:28.265Z","message":"миграции применены","applied":[],"skipped":["001_init","002_dictation_download_ms"]}
+{"level":"info","time":"2026-12-12T01:54:28.268Z","message":"health-сервер слушает","url":"http://127.0.0.1:3000/health","port":3000}
+{"level":"info","time":"2026-12-12T01:54:28.276Z","message":"режим запуска: long polling","mode":"bot"}
+{"level":"info","time":"2026-12-12T01:54:28.280Z","message":"очистка аудио завершена","status":"ok","deleted":0}
+{"level":"info","time":"2026-12-12T01:54:29.054Z","message":"long polling запущен"}
+{"level":"info","time":"2026-12-12T01:55:27.581Z","message":"текст принят","status":"text-accepted","charCount":13}
+{"level":"warn","time":"2026-12-12T01:55:33.661Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":13,"elapsedMs":6078,"httpStatus":503,"delayMs":497}
+{"level":"error","time":"2026-12-12T01:55:36.839Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":13,"elapsedMs":9255,"httpStatus":503}
+{"level":"warn","time":"2026-12-12T01:55:36.851Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","source":"text","llmMs":9256,"totalMs":9258}
+{"level":"info","time":"2026-12-12T01:59:28.050Z","message":"текст принят","status":"text-accepted","charCount":12}
+{"level":"error","time":"2026-12-12T01:59:40.100Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"timeout","inputChars":12,"elapsedMs":12045}
+{"level":"warn","time":"2026-12-12T01:59:40.144Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","source":"text","llmMs":12045,"totalMs":12050}
+{"level":"info","time":"2026-12-12T01:59:58.476Z","message":"текст принят","status":"text-accepted","charCount":5}
+{"level":"info","time":"2026-12-12T02:00:02.272Z","message":"LLM: ответ Gemini получен","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"ok","inputChars":5,"responseChars":6,"elapsedMs":3796}
+{"level":"info","time":"2026-12-12T02:00:02.304Z","message":"диктовка отложена: активная глава не выбрана","status":"no-active-chapter","source":"text","savedWords":1,"pendingId":"3ec5bf6a-fbf9-422d-9d23-268fa5412723","merged":false,"ttlMinutes":60,"downloadMs":null,"totalMs":3824}
+{"level":"info","time":"2026-12-12T02:01:03.267Z","message":"отложенная расшифровка добавлена в главу","status":"ok","addedWords":1,"pendingId":"3ec5bf6a-fbf9-422d-9d23-268fa5412723"}
+{"level":"info","time":"2026-12-12T02:02:51.802Z","message":"голосовое сохранено","status":"saved","durationSec":7,"sizeBytes":26407,"downloadMs":1367,"path":"/Users/drainranger92/projects/Sofia-book-writer/app/data/audio/f4b44bf1-b91d-4403-82b6-eba3ca1af591.ogg"}
+{"level":"warn","time":"2026-12-12T02:02:54.994Z","message":"ASR: Gemini не дал расшифровку, перехожу к fallback","provider":"gemini","model":"gemini-transcribe-1","status":"fatal","durationSec":7,"sizeBytes":26407,"reason":"empty-transcript","httpStatus":200,"elapsedMs":3187}
+{"level":"error","time":"2026-12-12T02:02:54.996Z","message":"ASR: fallback Groq отключён, нет GROQ_API_KEY","provider":"gemini","model":"gemini-transcribe-1","status":"fallback-disabled","reason":"no-api-key","durationSec":7,"sizeBytes":26407,"elapsedMs":3189}
+{"level":"warn","time":"2026-12-12T02:02:54.997Z","message":"голосовая правка: ASR не удался","status":"asr-error","reason":"TranscriptionError","durationSec":7,"sizeBytes":26407}
+{"level":"info","time":"2026-12-12T02:03:26.677Z","message":"голосовое сохранено","status":"saved","durationSec":3,"sizeBytes":12823,"downloadMs":1016,"path":"/Users/drainranger92/projects/Sofia-book-writer/app/data/audio/4db685b7-1957-4430-b452-c8a3ac33c6d9.ogg"}
+{"level":"warn","time":"2026-12-12T02:03:29.149Z","message":"ASR: Gemini не дал расшифровку, перехожу к fallback","provider":"gemini","model":"gemini-transcribe-1","status":"fatal","durationSec":3,"sizeBytes":12823,"reason":"empty-transcript","httpStatus":200,"elapsedMs":2467}
+{"level":"error","time":"2026-12-12T02:03:29.149Z","message":"ASR: fallback Groq отключён, нет GROQ_API_KEY","provider":"gemini","model":"gemini-transcribe-1","status":"fallback-disabled","reason":"no-api-key","durationSec":3,"sizeBytes":12823,"elapsedMs":2467}
+{"level":"warn","time":"2026-12-12T02:03:29.158Z","message":"диктовка: ASR не удался","status":"asr-error","reason":"TranscriptionError","durationSec":3,"sizeBytes":12823,"downloadMs":1016,"asrMs":2467,"totalMs":3503}
+{"level":"info","time":"2026-12-12T02:06:45.485Z","message":"остановка приложения","signal":"SIGTERM"}
+{"level":"info","time":"2026-12-12T02:06:45.740Z","message":"приложение остановлено"}
