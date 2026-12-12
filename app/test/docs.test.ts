@@ -1,0 +1,197 @@
+/**
+ * Документация запуска (T-017): README, `.env.example` и `AGENTS.md` — часть
+ * критериев приёмки, поэтому проверяются тестом без сети и без запуска бота.
+ *
+ * Тест ловит два класса регрессий:
+ * - документация перестала описывать обязательные шаги запуска, лимиты и
+ *   сценарии US-1…US-6;
+ * - в документацию попали значения секретов или строка подключения.
+ */
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { CONFIG_ENV_KEYS } from "../src/config.js";
+
+const readText = (path: string): string =>
+  readFileSync(new URL(path, import.meta.url), "utf8");
+
+const README = readText("../README.md");
+const AGENTS = readText("../AGENTS.md");
+const ENV_EXAMPLE = readText("../.env.example");
+const DOCS: ReadonlyArray<{ name: string; text: string }> = [
+  { name: "README.md", text: README },
+  { name: "AGENTS.md", text: AGENTS },
+  { name: ".env.example", text: ENV_EXAMPLE },
+];
+
+/** Признаки настоящих секретов и строк подключения, которым не место в docs. */
+const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+  { name: "токен Telegram Bot API", pattern: /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/ },
+  { name: "ключ Google/Gemini", pattern: /AIza[0-9A-Za-z_-]{30,}/ },
+  { name: "ключ Groq", pattern: /gsk_[A-Za-z0-9]{20,}/ },
+  {
+    name: "строка подключения Postgres с учётными данными",
+    pattern: /postgres(?:ql)?:\/\/[^\s<>:]+:[^\s<>@]+@/,
+  },
+  {
+    name: "непустое значение секретной переменной",
+    pattern:
+      /^[ \t]*(?:TELEGRAM_BOT_TOKEN|GEMINI_API_KEY|GROQ_API_KEY|DATABASE_URL|TEST_DATABASE_URL)=.+$/m,
+  },
+  { name: "маркер рукописи из e2e", pattern: /МАРКЕР-РУКОПИСИ|ОТМЕНЁННЫЙ-ФРАГМЕНТ/ },
+];
+
+describe("app/README.md: запуск MVP", () => {
+  it("фиксирует требования Node.js 22 и Postgres 16", () => {
+    expect(README).toMatch(/Node\.js 22/);
+    expect(README).toMatch(/Postgres 16/);
+  });
+
+  it("содержит обязательные команды запуска и гейтов", () => {
+    for (const command of [
+      "npm ci",
+      "cp .env.example .env",
+      "npm run migrate",
+      "npm run dev",
+      "npm test",
+      "npm run lint",
+    ]) {
+      expect(README).toContain(command);
+    }
+  });
+
+  it("объясняет long polling и условие его запуска", () => {
+    expect(README).toMatch(/long polling/);
+    expect(README).toMatch(/webhook/);
+    expect(README).toMatch(/TELEGRAM_BOT_TOKEN/);
+    expect(README).toMatch(/DATABASE_URL/);
+    expect(README).toMatch(/health-only/);
+  });
+
+  it("описывает TTL аудио 24 часа и лимит 10 минут", () => {
+    expect(README).toMatch(/AUDIO_TTL_HOURS/);
+    expect(README).toMatch(/24 часа|24 часа по умолчанию/);
+    expect(README).toMatch(/10 минут|600 секунд/);
+    expect(README).toMatch(/AUDIO_DIR/);
+    expect(README).toMatch(/очистк/);
+  });
+
+  it("описывает форматы экспорта и очистку временных файлов", () => {
+    expect(README).toMatch(/Markdown/);
+    expect(README).toMatch(/DOCX/);
+    expect(README).toMatch(/text\/markdown/);
+    expect(README).toMatch(/application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
+    expect(README).toMatch(/EXPORT_DIR/);
+    expect(README).toMatch(/временн[а-яё]+ файл/);
+    expect(README).toMatch(/удаля[а-яё]+ в `finally`/);
+  });
+
+  it("покрывает US-1…US-6 в пилотном чек-листе", () => {
+    for (const story of ["US-1", "US-2", "US-3", "US-4", "US-5", "US-6"]) {
+      expect(README).toContain(story);
+    }
+    expect(README).toMatch(/Пилотный чек-лист US-1…US-6/);
+    // Чекбоксы чек-листа, а не только перечисление сценариев.
+    expect(README.match(/- \[ \]/g)?.length ?? 0).toBeGreaterThanOrEqual(20);
+  });
+
+  it("включает ручную проверку DOCX, изоляцию двух авторов и замер p95", () => {
+    expect(README).toMatch(/LibreOffice Writer/);
+    expect(README).toMatch(/Heading 1/);
+    expect(README).toMatch(/двух авторов|Второй Telegram-аккаунт/);
+    expect(README).toMatch(/изоляц/);
+    expect(README).toMatch(/npm run latency/);
+    expect(README).toMatch(/p95/);
+    expect(README).toMatch(/60 с/);
+  });
+
+  it("содержит troubleshooting без секретов", () => {
+    expect(README).toMatch(/Troubleshooting/);
+    for (const topic of ["DATABASE_URL", "GEMINI_API_KEY", "409 Conflict", "npm ci"]) {
+      expect(README).toContain(topic);
+    }
+  });
+});
+
+describe("app/.env.example: полнота и пустые значения", () => {
+  it("содержит все переменные, которые читает src/config.ts", () => {
+    for (const key of CONFIG_ENV_KEYS) {
+      expect(ENV_EXAMPLE).toMatch(new RegExp(`^${key}=$`, "m"));
+    }
+  });
+
+  it("не содержит переменных вне конфига и непустых значений", () => {
+    const keys = ENV_EXAMPLE.split(/\r?\n/)
+      .filter((line) => /^[A-Z][A-Z0-9_]*=/.test(line))
+      .map((line) => line.slice(0, line.indexOf("=")));
+    expect(new Set(keys)).toEqual(new Set(CONFIG_ENV_KEYS));
+    expect(keys).toHaveLength(CONFIG_ENV_KEYS.length);
+
+    const withValues = ENV_EXAMPLE.split(/\r?\n/).filter((line) =>
+      /^[A-Z][A-Z0-9_]*=.+/.test(line),
+    );
+    expect(withValues).toEqual([]);
+  });
+
+  it("документирует каждую переменную в README", () => {
+    for (const key of CONFIG_ENV_KEYS) {
+      expect(README).toContain(key);
+    }
+  });
+});
+
+describe("app/AGENTS.md: финальный стек и правила", () => {
+  it("ссылается на план MVP", () => {
+    expect(AGENTS).toContain("specs/002-mvp/plan.md");
+    expect(AGENTS).toContain("README.md");
+  });
+
+  it("фиксирует стек, структуру и команды", () => {
+    for (const marker of [
+      "Node.js 22",
+      "Postgres 16",
+      "grammY",
+      "Vitest",
+      "src/",
+      "npm ci",
+      "npm test",
+      "npm run lint",
+      "npm run migrate",
+    ]) {
+      expect(AGENTS).toContain(marker);
+    }
+  });
+
+  it("содержит правила тестирования и секретов", () => {
+    expect(AGENTS).toMatch(/Тесты не ходят во внешнюю сеть/);
+    expect(AGENTS).toMatch(/без сети, токенов/);
+    expect(AGENTS).toMatch(/Секреты и ключи — только через env/);
+    expect(AGENTS).toMatch(/не попадают/);
+  });
+});
+
+describe("документация без секретов и рукописей", () => {
+  it("не содержит ключей, токенов, строк подключения и текстов рукописей", () => {
+    for (const doc of DOCS) {
+      for (const { name, pattern } of SECRET_PATTERNS) {
+        expect(doc.text, `${doc.name}: ${name}`).not.toMatch(pattern);
+      }
+    }
+  });
+
+  it("не обещает команды или файлы, которых нет в проекте", () => {
+    for (const command of [
+      "npm ci",
+      "npm run dev",
+      "npm run build",
+      "npm start",
+      "npm test",
+      "npm run lint",
+      "npm run migrate",
+      "npm run latency",
+    ]) {
+      expect(README).toContain(command);
+    }
+    expect(AGENTS).toContain("src/db/migrations");
+    expect(AGENTS).toContain("test/");
+  });
+});

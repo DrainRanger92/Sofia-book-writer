@@ -1,13 +1,15 @@
 # Приложение Sofia-book-writer
 
-Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). Сейчас в приложении есть
+Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). В приложении есть
 каркас с health-сервером, Postgres-схема и книги, а также Telegram-бот с
 командами книг и глав (T-001…T-005). Диктовка, аудио, отложенная расшифровка,
-правки с подтверждением и отмена последней правки уже в коде (T-006…T-011,
+правки с подтверждением и отмена последней правки — в коде (T-006…T-011,
 T-018, T-019); экспорт книги и главы в Markdown (T-012) и DOCX (T-013) с
 отправкой файла в чат подключён к боту меню `/export` (T-014); аудит изоляции по
 владельцу выполнен (T-015); сквозной сценарий MVP на моках и отчёт p50/p95 по
-метрикам диктовок — T-016, дальше финальная документация (T-017).
+метрикам диктовок — T-016. Финальная документация запуска, переменных
+окружения, пилотного чек-листа US-1…US-6 и ручной проверки DOCX — `README.md`
+(T-017).
 
 ## Стек
 
@@ -103,20 +105,22 @@ scripts/
 ```
 
 Аудит изоляции выполнен (T-015), сквозной e2e на моках и отчёт p95 — T-016;
-тесты — в `test/` (`*.test.ts`). Дальше по плану (T-017): финальная
-документация и пилот.
+тесты — в `test/` (`*.test.ts`). Запуск, переменные окружения, лимиты, экспорт и
+пилотный чек-лист US-1…US-6 — `README.md` (T-017); полноту документации
+проверяет `test/docs.test.ts`.
 
 ## Команды
 
 ```sh
-npm ci            # установка по package-lock.json
-npm run dev       # tsx src/index.ts; health на APP_PORT → PORT → 3000
-npm run build     # tsc -p tsconfig.build.json + копия SQL в dist/
-npm start         # node dist/index.js (после build)
-npm test          # vitest run: без сети, токенов и .env
-npm run lint      # tsc --noEmit
-npm run migrate   # применить миграции (нужен DATABASE_URL)
-npm run latency   # p50/p95 по dictation_runs или --fixture <json>, цель 60 с
+npm ci                 # установка по package-lock.json
+cp .env.example .env   # локальный .env из шаблона; значения заполняются локально
+npm run dev            # tsx src/index.ts; health на APP_PORT → PORT → 3000
+npm run build          # tsc -p tsconfig.build.json + копия SQL в dist/
+npm start              # node dist/index.js (после build)
+npm test               # vitest run: без сети, токенов и .env
+npm run lint           # tsc --noEmit
+npm run migrate        # применить миграции (нужен DATABASE_URL)
+npm run latency        # p50/p95 по dictation_runs или --fixture <json>, цель 60 с
 ```
 
 - `npm run dev` без `TELEGRAM_BOT_TOKEN` и `DATABASE_URL` работает в режиме
@@ -264,6 +268,26 @@ npm run latency   # p50/p95 по dictation_runs или --fixture <json>, цел�
   фейковым `MessagingPort` и временным каталогом: полный путь для книги и главы
   в обоих форматах, отмена на трёх шагах, подделанные callback двух авторов и
   пустая книга; сеть, токены и живой Postgres не нужны.
+
+## Документация
+
+- `README.md` — единственная инструкция запуска: требования (Node.js 22,
+  Postgres 16), `npm ci`, `cp .env.example .env`, `npm run migrate`,
+  `npm run dev`, `npm test`, `npm run lint`, long polling, переменные
+  окружения, TTL аудио 24 ч, лимит 10 минут, форматы экспорта (Markdown/DOCX),
+  очистка временных файлов, troubleshooting, живой пилот с 10 диктовками и
+  замером p95, пилотный чек-лист US-1…US-6, ручная проверка DOCX в
+  LibreOffice Writer.
+- `specs/002-mvp/plan.md` — архитектура, стек (§2–§3), схема и изоляция (§4),
+  конфигурация и секреты (§6), лимиты провайдеров и цель p95 (§7), гейты (§8).
+  `specs/002-mvp/spec.md` — требования и критерии US-1…US-6.
+- `.env.example` содержит все переменные, которые читает `src/config.ts`, с
+  пустыми значениями; полноту и отсутствие секретов проверяют
+  `test/config.test.ts` и `test/docs.test.ts`. Инструкция и шаблон не содержат
+  реальных ключей, токенов, строк подключения и текстов рукописей.
+- При изменении команд, env, лимитов или поведения бота обновляйте README и
+  `test/docs.test.ts` в той же задаче: `npm test` должен падать, если
+  документация разошлась с кодом.
 
 ## Правила
 
