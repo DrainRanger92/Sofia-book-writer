@@ -1,24 +1,33 @@
 /**
- * Часовая очистка исходного аудио по TTL (specs/002-mvp/plan.md §5.4).
+ * Часовая очистка по TTL (specs/002-mvp/plan.md §5.4, specs/003-tma/plan.md §8).
  *
- * `cleanup()` удаляет с диска файлы с истёкшим `expires_at` и только после
- * успешного удаления помечает запись `deleted_at`. Порядок важен: если файл
+ * `cleanup()` удаляет с диска исходное аудио с истёкшим `expires_at` и только
+ * после успешного удаления помечает запись `deleted_at`, а также удаляет
+ * истёкшие ключи идемпотентности `api_requests`. Порядок важен: если файл
  * удалить не удалось, запись остаётся неотмеченной и следующий запуск повторит
  * попытку (отсутствующий файл для `AudioStoragePort.remove` — не ошибка).
- * Ошибка одного файла не прерывает очистку остальных.
+ * Ошибка одной записи не прерывает очистку остальных.
  *
- * В логи попадают только число удалённых файлов и статус; при сбое отдельного
- * файла — статус и имя/описание ошибки без содержимого аудио и без текста.
+ * В логи попадают только число удалённых записей и статус; при сбое отдельной
+ * записи — статус и описание ошибки без содержимого аудио, ключа и текста.
  * Таймер ставится `startRetentionScheduler`: первый запуск — при старте,
  * дальше раз в час, остановка — по SIGINT/SIGTERM через `shutdown`.
  */
 import type { AudioFile } from "../domain/audio.js";
 import { describeError, type Logger } from "../logging.js";
 import type { AudioStoragePort } from "../ports/audio.js";
-import type { RetentionRepository } from "../ports/repositories.js";
+import type {
+  ApiRequestRecord,
+  ApiRequestRepository,
+  ApiRequestRetentionRepository,
+  RetentionRepository,
+} from "../ports/repositories.js";
 
 /** Период часовой очистки. */
 export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
+
+/** Сколько истёкших ключей идемпотентности разбирается за один проход. */
+export const API_REQUESTS_CLEANUP_LIMIT = 100;
 
 export interface RetentionResult {
   /** Сколько файлов физически удалено за запуск. */
@@ -38,66 +47,121 @@ export interface RetentionServiceDeps {
   logger: Logger;
   /** Фейковые часы в тестах: истёкшими считаются записи с `expires_at <= now`. */
   now?: () => Date;
+  /** Ключи идемпотентности: истёкшие строки удаляются в том же проходе. */
+  apiRequests?: ApiRequestRepository;
+  apiRequestRetention?: ApiRequestRetentionRepository;
 }
 
 export function createRetentionService(deps: RetentionServiceDeps): RetentionService {
   const { retention, storage, logger } = deps;
   const now = deps.now ?? (() => new Date());
 
+  async function cleanupAudio(at: Date): Promise<RetentionResult> {
+    // Сбой чтения не роняет бота и не мешает следующему часовому запуску.
+    let expired: AudioFile[];
+    try {
+      expired = await retention.listExpired(at);
+    } catch (error) {
+      logger.error("не удалось получить список аудио для очистки", {
+        status: "list-failed",
+        reason: describeError(error),
+      });
+      return { deleted: 0, failed: 0 };
+    }
+
+    let deleted = 0;
+    let failed = 0;
+
+    for (const file of expired) {
+      try {
+        // Сначала файл: только успешное удаление даёт право на `deleted_at`.
+        await storage.remove(file.path);
+      } catch (error) {
+        // Ошибка одного файла не прерывает проход; путь и содержимое аудио
+        // в лог не идут.
+        failed += 1;
+        logger.warn("не удалось удалить аудио", {
+          status: "delete-failed",
+          reason: describeError(error),
+        });
+        continue;
+      }
+
+      try {
+        await retention.markDeleted(file.id, at);
+      } catch (error) {
+        // Файла уже нет; при повторе `remove` не упадёт, а отметка проставится.
+        failed += 1;
+        logger.error("не удалось пометить аудио удалённым", {
+          status: "mark-failed",
+          reason: describeError(error),
+        });
+        continue;
+      }
+
+      deleted += 1;
+    }
+
+    logger.info("очистка аудио завершена", {
+      status: failed === 0 ? "ok" : "partial",
+      deleted,
+    });
+    return { deleted, failed };
+  }
+
+  /**
+   * Удаляет истёкшие ключи идемпотентности по одному. Сбой одной строки
+   * логируется без `requestId`/`authorId` и не останавливает остальные:
+   * следующая попытка доберёт её через час. Повторный проход безопасен —
+   * `delete ... where expires_at <= now` уже удалённую строку не находит.
+   */
+  async function cleanupApiRequests(at: Date): Promise<void> {
+    const { apiRequests, apiRequestRetention } = deps;
+    if (apiRequests === undefined || apiRequestRetention === undefined) {
+      return;
+    }
+
+    let expired: ApiRequestRecord[];
+    try {
+      expired = await apiRequestRetention.listExpired(at, API_REQUESTS_CLEANUP_LIMIT);
+    } catch (error) {
+      logger.error("не удалось получить список ключей идемпотентности", {
+        status: "list-failed",
+        reason: describeError(error),
+      });
+      return;
+    }
+
+    let deleted = 0;
+    let failed = 0;
+
+    for (const record of expired) {
+      try {
+        if (await apiRequests.deleteExpired(record.authorId, record.requestId, at)) {
+          deleted += 1;
+        }
+      } catch (error) {
+        failed += 1;
+        logger.warn("не удалось удалить ключ идемпотентности", {
+          status: "delete-failed",
+          reason: describeError(error),
+        });
+      }
+    }
+
+    logger.info("очистка ключей идемпотентности завершена", {
+      status: failed === 0 ? "ok" : "partial",
+      deleted,
+    });
+  }
+
   return {
     async cleanup(): Promise<RetentionResult> {
       const at = now();
-
-      // Сбой чтения не роняет бота и не мешает следующему часовому запуску.
-      let expired: AudioFile[];
-      try {
-        expired = await retention.listExpired(at);
-      } catch (error) {
-        logger.error("не удалось получить список аудио для очистки", {
-          status: "list-failed",
-          reason: describeError(error),
-        });
-        return { deleted: 0, failed: 0 };
-      }
-
-      let deleted = 0;
-      let failed = 0;
-
-      for (const file of expired) {
-        try {
-          // Сначала файл: только успешное удаление даёт право на `deleted_at`.
-          await storage.remove(file.path);
-        } catch (error) {
-          // Ошибка одного файла не прерывает проход; путь и содержимое аудио
-          // в лог не идут.
-          failed += 1;
-          logger.warn("не удалось удалить аудио", {
-            status: "delete-failed",
-            reason: describeError(error),
-          });
-          continue;
-        }
-
-        try {
-          await retention.markDeleted(file.id, at);
-        } catch (error) {
-          // Файла уже нет; при повторе `remove` не упадёт, а отметка проставится.
-          failed += 1;
-          logger.error("не удалось пометить аудио удалённым", {
-            status: "mark-failed",
-            reason: describeError(error),
-          });
-          continue;
-        }
-
-        deleted += 1;
-      }
-
-      logger.info("очистка аудио завершена", {
-        status: failed === 0 ? "ok" : "partial",
-        deleted,
-      });
-      return { deleted, failed };
+      // Обе очистки независимы: сбой одной не отменяет другую.
+      const audio = await cleanupAudio(at);
+      await cleanupApiRequests(at);
+      return audio;
     },
   };
 }
@@ -131,7 +195,7 @@ export function startRetentionScheduler(
     try {
       await retention.cleanup();
     } catch (error) {
-      logger.error("очистка аудио не выполнена", {
+      logger.error("очистка по TTL не выполнена", {
         trigger,
         status: "failed",
         reason: describeError(error),

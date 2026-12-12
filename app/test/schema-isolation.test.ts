@@ -154,6 +154,7 @@ describe("схема БД: владелец, внешние ключи и кас
       "edits.author_id",
       "pending_dictations.author_id",
       "dictation_runs.author_id",
+      "api_requests.author_id",
     ]) {
       expect(nullability.get(column), column).toBe("NO");
     }
@@ -277,6 +278,12 @@ describe("схема БД: владелец, внешние ключи и кас
       {
         name: "dictation_runs.author_id → authors",
         sql: "insert into dictation_runs (id, author_id, total_ms, status) values ($1, $2, 1, 'ok')",
+        params: [randomUUID(), randomUUID()],
+      },
+      {
+        name: "api_requests.author_id → authors",
+        sql: `insert into api_requests (author_id, request_id, route, expires_at)
+              values ($1, $2, '/api/books', now())`,
         params: [randomUUID(), randomUUID()],
       },
     ];

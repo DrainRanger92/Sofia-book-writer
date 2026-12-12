@@ -118,7 +118,16 @@ export async function main(): Promise<void> {
 
   let handle: Awaited<ReturnType<typeof startAppServer>>;
   try {
-    handle = await startAppServer({ config, readiness, session, logger });
+    handle = await startAppServer({
+      config,
+      readiness,
+      session,
+      logger,
+      ...(authors === undefined ? {} : { authors }),
+      ...(books === undefined ? {} : { books }),
+      ...(chapters === undefined ? {} : { chapters }),
+      ...(repositories === undefined ? {} : { apiRequests: repositories.apiRequests }),
+    });
   } catch (error) {
     if (pool !== undefined) {
       await closePool(pool).catch(() => undefined);
@@ -138,6 +147,8 @@ export async function main(): Promise<void> {
       retention: createRetentionService({
         retention: repositories.retention,
         storage: audioStorage,
+        apiRequests: repositories.apiRequests,
+        apiRequestRetention: repositories.apiRequestRetention,
         logger,
       }),
       logger,

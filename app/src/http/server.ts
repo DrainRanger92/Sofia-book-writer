@@ -15,12 +15,16 @@ import type { AddressInfo } from "node:net";
 import type { Config } from "../config.js";
 import type { ReadinessProbe } from "../db/readiness.js";
 import type { Logger } from "../logging.js";
+import type { ApiRequestRepository } from "../ports/repositories.js";
+import type { AuthorService } from "../services/authors.js";
+import type { BookService } from "../services/books.js";
+import type { ChapterService } from "../services/chapters.js";
 import type { SessionService } from "../services/session.js";
 import {
   METHOD_NOT_ALLOWED_MESSAGE,
   errorEnvelope,
 } from "./api/errors.js";
-import { handleApiRequest, type ApiConfig } from "./api/router.js";
+import { handleApiRequest, type ApiConfig, type ApiRoute } from "./api/router.js";
 import { healthPayload } from "./health.js";
 import { sendJson, sendText } from "./respond.js";
 import { setSecurityHeaders } from "./security.js";
@@ -32,6 +36,16 @@ export interface AppServerDependencies {
   readiness: ReadinessProbe;
   /** Без базы данных API сессии недоступен. */
   session: SessionService | undefined;
+  /** Автор из `initData` → внутренний `authorId` для идемпотентных операций. */
+  authors?: AuthorService;
+  /** Книги автора для `/api/books`; те же, что у бота. */
+  books?: BookService;
+  /** Главы автора для `/api/books/:bookId/chapters` и `/api/chapters/*`. */
+  chapters?: ChapterService;
+  /** Хранилище ключей идемпотентности; без базы отсутствует. */
+  apiRequests?: ApiRequestRepository;
+  /** Подмена таблицы маршрутов для тестов (диктовка/правки/экспорт — T-005…T-007). */
+  routes?: readonly ApiRoute[];
   logger: Logger;
   /** Инъекция часов для тестов. */
   now?: () => number;
@@ -150,6 +164,11 @@ async function dispatch(
 function toApiDependencies(deps: AppServerDependencies): {
   config: ApiConfig;
   session: SessionService | undefined;
+  authors?: AuthorService;
+  books?: BookService;
+  chapters?: ChapterService;
+  apiRequests?: ApiRequestRepository;
+  routes?: readonly ApiRoute[];
   now?: () => number;
 } {
   const config: ApiConfig = {
@@ -163,6 +182,11 @@ function toApiDependencies(deps: AppServerDependencies): {
   return {
     config,
     session: deps.session,
+    ...(deps.authors === undefined ? {} : { authors: deps.authors }),
+    ...(deps.books === undefined ? {} : { books: deps.books }),
+    ...(deps.chapters === undefined ? {} : { chapters: deps.chapters }),
+    ...(deps.apiRequests === undefined ? {} : { apiRequests: deps.apiRequests }),
+    ...(deps.routes === undefined ? {} : { routes: deps.routes }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
   };
 }

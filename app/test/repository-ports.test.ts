@@ -74,6 +74,39 @@ describe("порты репозиториев", () => {
     }
   });
 
+  it("у ключей идемпотентности authorId — первый аргумент, чтения без владельца нет", () => {
+    const methods = interfaceMethods("ApiRequestRepository");
+    expect(methods.length).toBeGreaterThan(0);
+    for (const { method, firstParameter } of methods) {
+      expect(
+        firstParameter,
+        `ApiRequestRepository.${method}: первым аргументом должен быть authorId`,
+      ).toMatch(/^authorId: string/);
+    }
+
+    const names = methods.map((entry) => entry.method);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "reserve",
+        "find",
+        "complete",
+        "release",
+        "takeOverStale",
+        "takeOverExpired",
+        "deleteExpired",
+      ]),
+    );
+    for (const forbidden of ["findById", "findByRequestId", "getByRequestId"]) {
+      expect(names, `в контракте нет ${forbidden}`).not.toContain(forbidden);
+    }
+  });
+
+  it("системная очистка ключей идемпотентности работает без владельца", () => {
+    const methods = interfaceMethods("ApiRequestRetentionRepository");
+    expect(methods.map((entry) => entry.method)).toEqual(["listExpired"]);
+    expect(methods[0]?.firstParameter).toMatch(/^now: Date/);
+  });
+
   it("у автора нет методов чтения по произвольному id", () => {
     const methods = interfaceMethods("AuthorRepository").map((entry) => entry.method);
 

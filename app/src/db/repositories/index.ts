@@ -1,4 +1,6 @@
 import type {
+  ApiRequestRepository,
+  ApiRequestRetentionRepository,
   AudioFileRepository,
   AuthorRepository,
   BookRepository,
@@ -10,6 +12,10 @@ import type {
   RetentionRepository,
 } from "../../ports/repositories.js";
 import type { Queryable } from "../query.js";
+import {
+  createApiRequestRepository,
+  createApiRequestRetentionRepository,
+} from "./api-requests.js";
 import {
   createAudioFileRepository,
   createRetentionRepository,
@@ -34,6 +40,8 @@ export interface Repositories {
   pendingDictations: PendingDictationRepository;
   edits: EditRepository;
   retention: RetentionRepository;
+  apiRequests: ApiRequestRepository;
+  apiRequestRetention: ApiRequestRetentionRepository;
 }
 
 /** Собирает Postgres-репозитории поверх пула (`pg` или `pg-mem` в тестах). */
@@ -48,5 +56,7 @@ export function createRepositories(db: Queryable): Repositories {
     pendingDictations: createPendingDictationRepository(db),
     edits: createEditRepository(db),
     retention: createRetentionRepository(db),
+    apiRequests: createApiRequestRepository(db),
+    apiRequestRetention: createApiRequestRetentionRepository(db),
   };
 }

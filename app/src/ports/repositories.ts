@@ -159,6 +159,84 @@ export interface FragmentRepository {
   create(ownerId: string, input: NewFragment): Promise<Fragment | null>;
 }
 
+/** Запись об идемпотентном запросе: резервирование или готовый ответ. */
+export interface ApiRequestRecord {
+  authorId: string;
+  requestId: string;
+  /** Шаблон маршрута, на котором использован ключ (`/api/books`). */
+  route: string;
+  /** `0` — операция выполняется; иначе сохранённый HTTP-статус ответа. */
+  status: number;
+  /** Сохранённый ответ без `initData`, токенов и аудио; у резервирования `null`. */
+  response: unknown;
+  /** Момент резервирования: по нему вычисляется 120-секундный «зависший» порог. */
+  createdAt: Date;
+  expiresAt: Date;
+}
+
+export interface NewApiRequest {
+  requestId: string;
+  route: string;
+  createdAt: Date;
+  /** `createdAt + 24 ч`. */
+  expiresAt: Date;
+}
+
+/**
+ * Ключи идемпотентности HTTP API. Владелец — `authorId` первым аргументом
+ * каждого метода: ключ одного автора не виден и не блокирует другого, а
+ * «прочитать запрос по одному `requestId` без владельца» метода нет.
+ *
+ * `reserve` — атомарная вставка: `true` — ключ зарезервирован этим запросом;
+ * `false` — строка уже есть (параллельный дубль). `find` читает резервирование
+ * или готовый ответ. `complete`/`release` меняют только своё резервирование:
+ * `createdAt` защищает от того, что перехвативший зависшую строку запрос будет
+ * завершён или освобождён «старым» процессом. `takeOverStale` перехватывает
+ * зависшее резервирование того же маршрута, `takeOverExpired` — истёкшую по TTL
+ * строку (маршрут уже не важен). `deleteExpired` удаляет истёкшую строку
+ * владельца для часовой очистки.
+ */
+export interface ApiRequestRepository {
+  reserve(authorId: string, input: NewApiRequest): Promise<boolean>;
+  find(authorId: string, requestId: string): Promise<ApiRequestRecord | null>;
+  complete(
+    authorId: string,
+    requestId: string,
+    route: string,
+    reservedAt: Date,
+    status: number,
+    response: unknown,
+    expiresAt: Date,
+  ): Promise<boolean>;
+  release(authorId: string, requestId: string, reservedAt: Date): Promise<boolean>;
+  takeOverStale(
+    authorId: string,
+    requestId: string,
+    route: string,
+    createdAt: Date,
+    expiresAt: Date,
+    staleBefore: Date,
+  ): Promise<boolean>;
+  takeOverExpired(
+    authorId: string,
+    requestId: string,
+    route: string,
+    createdAt: Date,
+    expiresAt: Date,
+    expiredBefore: Date,
+  ): Promise<boolean>;
+  deleteExpired(authorId: string, requestId: string, now: Date): Promise<boolean>;
+}
+
+/**
+ * Системная очистка ключей идемпотентности. Как и `RetentionRepository`, метод
+ * работает без `ownerId`: часовой проход обслуживает всех авторов сразу.
+ */
+export interface ApiRequestRetentionRepository {
+  /** Истёкшие строки всех авторов, начиная с самых старых. */
+  listExpired(now: Date, limit?: number): Promise<ApiRequestRecord[]>;
+}
+
 export interface NewEdit {
   chapterId: string;
   /** Инструкция автора; хранится для истории правок. */

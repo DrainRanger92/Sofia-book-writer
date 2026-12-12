@@ -32,6 +32,11 @@ export function createServices(pool: Pool): TestServices {
   };
 }
 
+export interface TestConnection extends TestServices {
+  /** Закрывает только своё соединение; база и данные остаются. */
+  close(): Promise<void>;
+}
+
 export interface TestApp extends TestServices {
   database: TestDatabase;
   /**
@@ -39,6 +44,11 @@ export interface TestApp extends TestServices {
    * выбор книги/главы хранится только в памяти, такой тест это поймает.
    */
   restart(): TestServices;
+  /**
+   * Новое соединение к той же базе (как новый пул после перезапуска
+   * приложения): проверяет, что активная книга читается из Postgres.
+   */
+  reconnect(): Promise<TestConnection>;
   close(): Promise<void>;
 }
 
@@ -51,6 +61,16 @@ export async function createTestApp(): Promise<TestApp> {
     ...services,
     database,
     restart: () => createServices(database.pool),
+    reconnect: async () => {
+      const adapter = database.db.adapters.createPg();
+      const pool = new adapter.Pool() as Pool;
+      return {
+        ...createServices(pool),
+        close: async () => {
+          await pool.end();
+        },
+      };
+    },
     close: () => database.close(),
   };
 }

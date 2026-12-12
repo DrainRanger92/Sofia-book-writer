@@ -3,12 +3,14 @@
  * pg-mem. Сеть, токены и живой Postgres не нужны.
  */
 import { mkdtemp, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFileAudioStorage } from "../src/adapters/audio/store.js";
 import { audioExpiresAt, type AudioFile } from "../src/domain/audio.js";
 import type { AudioStoragePort } from "../src/ports/audio.js";
+import type { ApiRequestRepository } from "../src/ports/repositories.js";
 import {
   createRetentionService,
   RETENTION_INTERVAL_MS,
@@ -101,12 +103,26 @@ describe("очистка аудио по TTL (T-018)", () => {
     return value instanceof Date ? value : new Date(value);
   }
 
+  async function addApiRequest(authorId: string, expiresAt: Date): Promise<string> {
+    const requestId = randomUUID();
+    await app.repositories.apiRequests.reserve(authorId, {
+      requestId,
+      route: "/api/books",
+      createdAt: current,
+      expiresAt,
+    });
+    return requestId;
+  }
+
   function retentionService(
     targetStorage: AudioStoragePort = storage,
+    apiRequests: ApiRequestRepository = app.repositories.apiRequests,
   ): RetentionService {
     return createRetentionService({
       retention: app.repositories.retention,
       storage: targetStorage,
+      apiRequests,
+      apiRequestRetention: app.repositories.apiRequestRetention,
       logger,
       now: clock,
     });
@@ -204,6 +220,73 @@ describe("очистка аудио по TTL (T-018)", () => {
     expect(await retentionService().cleanup()).toEqual({ deleted: 1, failed: 0 });
     expect(await fileExists(broken.path)).toBe(false);
     expect(await deletedAtOf(broken.id)).not.toBeNull();
+  });
+
+  it("удаляет истёкшие ключи идемпотентности, повторный запуск безопасен", async () => {
+    const author = await createAuthor(app, 930_005);
+    const expiredKey = await addApiRequest(
+      author.id,
+      new Date(current.getTime() - 60_000),
+    );
+    const actualKey = await addApiRequest(
+      author.id,
+      new Date(current.getTime() + 60 * 60 * 1000),
+    );
+
+    // Аудио нет: счётчики аудио остаются нулевыми, ключи чистятся отдельно.
+    expect(await retentionService().cleanup()).toEqual({ deleted: 0, failed: 0 });
+    expect(await app.repositories.apiRequests.find(author.id, expiredKey)).toBeNull();
+    expect(await app.repositories.apiRequests.find(author.id, actualKey)).not.toBeNull();
+
+    const summary = logger.entries.filter(
+      (entry) => entry.message === "очистка ключей идемпотентности завершена",
+    );
+    expect(summary.at(-1)?.fields).toEqual({ status: "ok", deleted: 1 });
+    expect(JSON.stringify(logger.entries)).not.toContain(expiredKey);
+
+    // Повторный проход не находит истёкших записей и не падает.
+    expect(await retentionService().cleanup()).toEqual({ deleted: 0, failed: 0 });
+    expect(await app.repositories.apiRequests.find(author.id, actualKey)).not.toBeNull();
+  });
+
+  it("ошибка удаления одного ключа не останавливает остальные и не логирует ключ", async () => {
+    const author = await createAuthor(app, 930_006);
+    const brokenKey = await addApiRequest(
+      author.id,
+      new Date(current.getTime() - 120_000),
+    );
+    const healthyKey = await addApiRequest(
+      author.id,
+      new Date(current.getTime() - 60_000),
+    );
+
+    const failing: ApiRequestRepository = {
+      ...app.repositories.apiRequests,
+      async deleteExpired(authorId, requestId, now) {
+        if (requestId === brokenKey) {
+          throw new Error("сбой удаления в тесте");
+        }
+        return app.repositories.apiRequests.deleteExpired(authorId, requestId, now);
+      },
+    };
+
+    expect(await retentionService(storage, failing).cleanup()).toEqual({
+      deleted: 0,
+      failed: 0,
+    });
+    expect(await app.repositories.apiRequests.find(author.id, brokenKey)).not.toBeNull();
+    expect(await app.repositories.apiRequests.find(author.id, healthyKey)).toBeNull();
+
+    const failures = logger.entries.filter(
+      (entry) => entry.fields.status === "delete-failed",
+    );
+    expect(failures).toHaveLength(1);
+    expect(JSON.stringify(logger.entries)).not.toContain(brokenKey);
+    expect(JSON.stringify(logger.entries)).not.toContain(healthyKey);
+
+    // Следующий проход с рабочим репозиторием добирает неудалённую запись.
+    expect(await retentionService().cleanup()).toEqual({ deleted: 0, failed: 0 });
+    expect(await app.repositories.apiRequests.find(author.id, brokenKey)).toBeNull();
   });
 });
 

@@ -6,6 +6,7 @@ import { runMigrateCommand } from "./helpers/migrate-command.js";
 
 const LIVE_DATABASE_URL = process.env["TEST_DATABASE_URL"];
 const TABLE_NAMES = [
+  "api_requests",
   "audio_files",
   "author_settings",
   "authors",

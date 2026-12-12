@@ -179,6 +179,56 @@ describe("app/README.md: TMA, initData и /ready", () => {
     expect(README).toMatch(/90 с/);
     expect(README).toMatch(/180 с/);
   });
+
+  it("документирует идемпотентность создающих запросов", () => {
+    expect(README).toContain("Idempotency-Key");
+    expect(README).toMatch(/400 validation_error/);
+    expect(README).toMatch(/409 busy/);
+    expect(README).toMatch(/24 ч/);
+    expect(README).toMatch(/120 с/);
+    expect(README).toMatch(/api_requests/);
+    expect(AGENTS).toContain("IDEMPOTENT_ROUTES");
+    expect(AGENTS).toContain("api_requests");
+  });
+
+  it("документирует API книг, активную книгу и контракты", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("/api/books");
+      expect(doc).toContain("activeBookId");
+      expect(doc).toContain("isActive");
+      expect(doc).toContain("author_settings");
+      expect(doc).toMatch(/400 validation_error/);
+      expect(doc).toMatch(/Idempotency-Key/);
+    }
+    expect(README).toContain("/api/books/:bookId/activate");
+    expect(README).toMatch(/1…200 символов/);
+    expect(README).toMatch(/404 not_found/);
+    expect(README).toContain("src/api/contracts.ts");
+    expect(AGENTS).toContain("src/api/contracts.ts");
+    expect(AGENTS).toContain("handlers/books.ts");
+    expect(AGENTS).toContain("test/api-books.test.ts");
+  });
+
+  it("документирует API глав, порядок и активную главу", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("/api/books/:bookId/chapters");
+      expect(doc).toContain("/api/chapters/:chapterId");
+      expect(doc).toContain("/api/chapters/:chapterId/move");
+      expect(doc).toContain("/api/chapters/:chapterId/activate");
+      expect(doc).toContain("totalWords");
+      expect(doc).toContain("activeChapterId");
+      expect(doc).toContain("wordCount");
+      expect(doc).toContain("book_settings");
+      expect(doc).toMatch(/0…N-1/);
+      expect(doc).toMatch(/400 validation_error/);
+      expect(doc).toMatch(/404 not_found/);
+    }
+    expect(README).toContain("Idempotency-Key");
+    expect(AGENTS).toContain("handlers/chapters.ts");
+    expect(AGENTS).toContain("test/api-chapters.test.ts");
+    expect(AGENTS).toContain("chapterTitleRequestSchema");
+    expect(AGENTS).toContain("chapterStructureSchema");
+  });
 });
 
 describe("app/AGENTS.md: финальный стек и правила", () => {

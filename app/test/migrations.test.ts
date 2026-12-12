@@ -12,6 +12,7 @@ import {
 import { createTestDatabase, type TestDatabase } from "./helpers/pg-mem.js";
 
 const TABLES = [
+  "api_requests",
   "audio_files",
   "author_settings",
   "authors",
@@ -26,9 +27,22 @@ const TABLES = [
 ] as const;
 
 /** Ожидаемый порядок версий: каталог миграций применяется по возрастанию. */
-const MIGRATION_VERSIONS = ["001_init", "002_dictation_download_ms"];
+const MIGRATION_VERSIONS = [
+  "001_init",
+  "002_dictation_download_ms",
+  "003_api_requests",
+];
 
 const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
+  api_requests: [
+    "author_id",
+    "request_id",
+    "route",
+    "status",
+    "response",
+    "created_at",
+    "expires_at",
+  ],
   authors: ["id", "telegram_id", "username", "first_name", "created_at", "updated_at"],
   books: ["id", "owner_id", "title", "created_at", "updated_at"],
   chapters: ["id", "book_id", "title", "position", "text", "created_at", "updated_at"],
@@ -291,6 +305,47 @@ describe("миграции", () => {
     }
   });
 
+  it("api_requests: первичный ключ по автору и ключу, каскад от автора", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 450_000_001);
+    const otherId = await insertAuthor(pool, 450_000_002);
+    const requestId = randomUUID();
+
+    await pool.query(
+      `insert into api_requests (author_id, request_id, route, expires_at)
+       values ($1, $2, '/api/books', now() + interval '24 hours')`,
+      [ownerId, requestId],
+    );
+    // Тот же ключ у того же автора — конфликт первичного ключа.
+    await expect(
+      pool.query(
+        `insert into api_requests (author_id, request_id, route, expires_at)
+         values ($1, $2, '/api/books', now() + interval '24 hours')`,
+        [ownerId, requestId],
+      ),
+    ).rejects.toThrow();
+    // Тот же ключ у другого автора — независимая запись.
+    await pool.query(
+      `insert into api_requests (author_id, request_id, route, expires_at)
+       values ($1, $2, '/api/books', now() + interval '24 hours')`,
+      [otherId, requestId],
+    );
+
+    await pool.query("delete from authors where id = $1", [ownerId]);
+
+    const ownerRows = await pool.query<{ n: number }>(
+      "select count(*)::int as n from api_requests where author_id = $1",
+      [ownerId],
+    );
+    expect(ownerRows.rows[0]?.n).toBe(0);
+    const otherRows = await pool.query<{ n: number }>(
+      "select count(*)::int as n from api_requests where author_id = $1",
+      [otherId],
+    );
+    expect(otherRows.rows[0]?.n).toBe(1);
+  });
+
   it("удаление книги сбрасывает активную книгу, не удаляя автора", async () => {
     const pool = database!.pool;
     await runMigrations(pool);
@@ -430,6 +485,9 @@ describe("миграции", () => {
       expect(sql).toContain(`create table if not exists ${table}`);
     }
     expect(sql).toMatch(/owner_id uuid not null references authors \(id\) on delete cascade/);
+    expect(sql).toMatch(
+      /create index if not exists api_requests_expires_at_idx on api_requests \(expires_at\)/,
+    );
     expect(sql).not.toMatch(/postgres(?:ql)?:\/\//);
     expect(sql).not.toMatch(/password|secret|token/i);
   });

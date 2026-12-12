@@ -12,7 +12,12 @@ Postgres-схема и книги, а также Telegram-бот с команд
 окружения, пилотного чек-листа US-1…US-6 и ручной проверки DOCX — `README.md`
 (T-017). Общий HTTP-сервер TMA (спека 003): `/health`, `/ready`, JSON API под
 `/api`, проверка Telegram `initData` на каждом запросе, идемпотентная сессия
-автора и статика с SPA-fallback — T-001.
+автора и статика с SPA-fallback — T-001. Идемпотентность создающих запросов
+через `Idempotency-Key`, таблицу `api_requests`, повтор, `409 busy` и очистку
+по TTL — T-002. API книг TMA: список владельца, создание с валидацией и
+`zod`-контрактами, переключение активной книги — T-003. HTTP-контракт глав:
+структура с объёмами, создание, переименование, перестановка выше/ниже и выбор
+активной главы с непрерывным порядком `0…N-1` — T-004.
 
 ## Стек
 
@@ -48,25 +53,33 @@ src/
   http/api/auth.ts    # HMAC-SHA256 initData (WebAppData → токен бота) и Origin
   http/api/body.ts    # JSON/raw-аудио: лимиты байт, 90 с / 180 с
   http/api/errors.ts  # ApiError, русский конверт ошибки, доменные → HTTP
+  http/api/validation.ts # zod-схема → 400 validation_error с русским текстом
+  http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
   http/api/handlers/session.ts # GET /api/session: публичные данные автора
+  http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
+  http/api/handlers/chapters.ts # структура, создание, переименование, move/activate глав
+  http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId и Date
+  api/contracts.ts    # zod-схемы и типы запросов/ответов книг и глав, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
-  db/migrations/*.sql # схема: один файл = одна версия (002 — download_ms)
+  db/migrations/*.sql # схема: один файл = одна версия (003 — api_requests)
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
   db/transaction.ts   # createTransactionRunner: begin/commit/rollback на соединении
   db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
                       # (+ retention), dictation (fragments, runs), edits,
-                      # pending-dictations, index
+                      # pending-dictations, api-requests, index
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
+  domain/idempotency.ts# ключ UUID, TTL 24 ч, зависание 120 с, санитайзер ответа
   domain/dictation.ts # склейка фрагментов, статусы прогонов, pending, TTL, downloadMs
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
   domain/word-count.ts# объём главы в словах, итог по книге
   domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
   metrics/latency.ts  # p50/p95 по dictation_runs и фикстуре, цель 60 с, отчёт без данных автора
-  ports/repositories.ts # контракты репозиториев: ownerId первым аргументом
+  ports/repositories.ts # контракты репозиториев: ownerId первым аргументом,
+                        # api_requests (+ системная очистка по expires_at)
   ports/transaction.ts # SqlExecutor и TransactionRunner: одна транзакция операции
   ports/messaging.ts  # MessagingPort и клавиатуры; внешние ответы бота
   ports/audio.ts      # AudioStoragePort: сохранить/удалить исходное аудио
@@ -77,12 +90,13 @@ src/
   services/books.ts   # создание/список/переключение/удаление книг
   services/chapters.ts# главы, перестановка, активная глава, структура с объёмом
   services/audio.ts   # доступность аудио по TTL для ASR (T-007)
-  services/retention.ts # часовая очистка аудио по TTL: cleanup и планировщик
+  services/retention.ts # часовая очистка аудио и api_requests по TTL: cleanup и планировщик
   services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
   services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
   services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ, /undo
   services/export.ts  # экспорт книги/главы в Markdown/DOCX: формат из callback
                       # проверяется isExportFormat, рендер, файл, sendDocument, очистка
+  services/idempotency.ts # резервирование ключа, повтор, busy, освобождение
   services/session.ts # TMA-сессия: ensureAuthor + активные книга/глава, публичные данные
   services/router.ts  # команды, текст, callbacks: IncomingEvent → MessagingPort
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
@@ -233,12 +247,82 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   413, таймаут — 408. Access-лог содержит только метод, шаблон пути, статус и
   время; `initData`, тело, текст рукописи и ключи не логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
-  https, в development http — только localhost). Реализован только
-  `/api/session`; книги, главы, диктовка, правки и экспорт — T-002…T-005.
+  https, в development http — только localhost). Реализованы `/api/session`,
+  книги (T-003) и главы (T-004); механизм идемпотентности создающих запросов —
+  T-002, диктовка, правки и экспорт — T-005…T-007.
   Тесты — `test/init-data.test.ts`, `test/api-session.test.ts`,
   `test/http-server.test.ts`, `test/api-body.test.ts` с фейковым `initData`
   (`test/helpers/init-data.ts`), `pg-mem` и сервером на loopback: сеть,
   реальные токены и `.env` не нужны.
+- Книги в API (T-003): `GET /api/books`, `POST /api/books` и
+  `POST /api/books/:bookId/activate` — тонкий HTTP-слой над `BookService`
+  (`src/http/api/handlers/books.ts`), владелец берётся только из проверенной
+  подписи (`context.author()`, один `ensureAuthor` на запрос), бизнес-логики в
+  обработчиках нет. `GET` отдаёт `{ books, activeBookId }`, где каждая книга —
+  `{ id, title, isActive, createdAt }` без `ownerId`; пустой список — валидное
+  состояние. `POST` принимает `{ title }` 1…200 символов после `trim`, создаёт
+  книгу и делает её активной (`201`); `POST .../activate` возвращает
+  `{ book, activeBookId }`. Ошибка схемы — `400 validation_error` с русским
+  сообщением из контракта, невалидный или чужой `bookId` — одинаковый `404
+  not_found` без названий и id (не-UUID отклоняется до SQL, иначе был бы 500).
+  Создание идёт под `Idempotency-Key`: повтор получает сохранённый ответ,
+  параллельный дубль — `409 busy`, без ключа — `400`. Активную книгу пишет и
+  читает `author_settings`, поэтому API, бот и диктовка видят один выбор после
+  повторного запроса, нового пула и рестарта. Схемы запросов и ответов —
+  `src/api/contracts.ts` (`zod` + выведенные типы, общие с UI), разбор тела —
+  `http/api/validation.ts`. Тесты — `test/api-books.test.ts` на `pg-mem`,
+  фейковом `initData` и loopback: список, создание, валидация, идемпотентность,
+  переключение, матрица двух авторов, сохранение после нового пула, `/books`
+  бота и диктовка в главу активной книги; сеть и Telegram не нужны.
+- Главы в API (T-004): `GET /api/books/:bookId/chapters`,
+  `POST /api/books/:bookId/chapters`, `PATCH /api/chapters/:chapterId`,
+  `POST /api/chapters/:chapterId/move` и
+  `POST /api/chapters/:chapterId/activate` — тонкий HTTP-слой над
+  `ChapterService` (`src/http/api/handlers/chapters.ts`), владелец берётся
+  только из проверенной подписи, доменные модели → DTO в `src/http/api/dto.ts`.
+  `GET` отдаёт `{ book, activeChapterId, chapters, totalWords }`: главы в
+  порядке `position`, у каждой `id`, `title`, `position`, `wordCount`; пустая
+  книга — `chapters: []` и `totalWords: 0`, а не ошибка, и активная книга для
+  чтения по явному `bookId` не требуется. `POST` создаёт главу в конце книги
+  (`201`, `{ structure, chapter }`) и делает её активной; `PATCH` и `move`
+  возвращают `{ structure }`, `activate` — `{ structure, activeChapterId }`;
+  структура всегда с пересчитанным объёмом, поэтому UI обновляется без
+  отдельного запроса. Название главы — одна строка 1…200 символов: пустое, с
+  переводом строки и длиннее 200 символов дают `400 validation_error` с русским
+  текстом до записи, порядок и активные настройки не меняются. `move` принимает
+  `{ direction: "up"|"down" }`, нормализует позиции `0…N-1`, на границе списка
+  — no-op. Активная глава пишется в `book_settings`, поэтому API, бот и
+  диктовка видят один выбор после повторного запроса, нового пула и рестарта.
+  Чужая, несуществующая и не-UUID книга/глава дают одинаковый `404 not_found`
+  без названий, текста и id. Создание идёт под `Idempotency-Key`: повтор
+  получает сохранённый ответ и второй главы не создаёт. Схемы запросов и
+  ответов — `src/api/contracts.ts` (`chapterTitleRequestSchema`,
+  `moveChapterRequestSchema`, `chapterStructureSchema` и ответы создания,
+  переименования/перестановки и выбора). Тесты — `test/api-chapters.test.ts` на
+  `pg-mem`, фейковом `initData` и loopback: пустая книга без активной книги,
+  порядок и объёмы, создание и идемпотентность, валидация названия,
+  переименование, перестановка с нормализацией, выбор в `book_settings`,
+  сохранение после нового пула, матрица двух авторов и access-лог без названий;
+  сеть, Telegram и токены не нужны.
+- Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
+  /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,
+  `/api/edits/text|audio` и `/api/export`; без ключа или с невалидным UUID —
+  `400 validation_error` до резервирования и до создания автора. Список —
+  `IDEMPOTENT_ROUTES` в `http/api/idempotency.ts`. `api_requests` хранит
+  `(author_id, request_id)` с `route`, `status`, `response` и
+  `expires_at = now + 24 ч`; `status = 0` — резервирование, иначе сохранённый
+  HTTP-статус. Первый запрос резервирует ключ, завершённый дубль получает
+  сохранённый ответ без повторного side-effect, параллельный дубль — `409 busy`,
+  тот же ключ на другом маршруте — `409 idempotency_conflict`. Ошибка
+  обработчика (ASR/LLM/валидация) освобождает резервирование, поэтому повтор с
+  тем же ключом разрешён. Резервирование старше 120 с перехватывается повторным
+  запросом, истёкшее по TTL — тоже; `created_at` в `complete`/`release` не даёт
+  старому процессу завершить чужой перехват. Ответ сохраняется только после
+  `sanitizeIdempotentResponse`: `initData`, токены и аудио вырезаются, ключ и
+  текст рукописи в логи не попадают. Тесты — `test/api-idempotency.test.ts`,
+  `test/api-requests.test.ts`, очистка — в `test/retention.test.ts`; гонка
+  резервирования — opt-in `test/api-requests-live.test.ts`
+  (`TEST_DATABASE_URL`).
 - Callback-данные недоверенные: формат `book:switch:<uuid>`, `ch:sel|up|dn:<uuid>`,
   `edit:confirm|cancel:<uuid>`, `exp:b|wb|cl|c:<uuid>`, `exp:f:b|c:<uuid>:md|docx`
   и `menu:*`, `exp:x` разбирается и валидируется в `callback-data.ts`, лимит
@@ -419,7 +503,11 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   (`RETENTION_INTERVAL_MS`) при наличии базы, таймер снимается в `shutdown` по
   `SIGINT`/`SIGTERM`. В логах — только статус и число удалённых файлов (плюс
   статус/причина сбоя без содержимого аудио); системный доступ к `audio_files`
-  вынесен в `RetentionRepository` без `ownerId`.
+  вынесен в `RetentionRepository` без `ownerId`. Тот же проход удаляет истёкшие
+  `api_requests` по одной записи: сбой одной строки логируется без `requestId` и
+  не останавливает остальные, повторный запуск безопасен; `listExpired` вынесен
+  в `ApiRequestRetentionRepository` без владельца, удаление идёт по
+  `(authorId, requestId)`.
 - ASR: `AsrPort.transcribe` принимает аудио, MIME и длительность и возвращает
   текст расшифровки и модель. Адаптер Gemini (`gemini-transcribe-1`, inline-аудио
   base64, `language_codes: ['ru-RU']`, режим `verbatim`) передаёт ключ только

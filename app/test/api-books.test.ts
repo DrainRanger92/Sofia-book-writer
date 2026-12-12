@@ -1,0 +1,707 @@
+/**
+ * HTTP-контракт книг TMA (T-003): `GET /api/books`, `POST /api/books`,
+ * `POST /api/books/:bookId/activate` (specs/003-tma/plan.md §4.2).
+ *
+ * Тесты идут на реальном сервере в loopback, `pg-mem` и фейковой `initData`:
+ * сеть, Telegram, токены и `.env` не нужны. Владелец всегда берётся из
+ * подписи, поэтому «два автора» — это две подписи с разными `user.id`.
+ *
+ * Проверяются: пустой список, фильтр по владельцу, создание с нормализацией и
+ * валидацией, `Idempotency-Key` (повтор, параллельный дубль, отсутствие ключа),
+ * переключение активной книги, одинаковый `404` на чужой/несуществующий id,
+ * сохранение активной книги в `author_settings` (повторный запрос, новый пул,
+ * рестарт, бот и диктовка) и матрица двух авторов.
+ */
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  booksResponseSchema,
+  bookResponseSchema,
+} from "../src/api/contracts.js";
+import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
+import type { BookService } from "../src/services/books.js";
+import { createRouter } from "../src/services/router.js";
+import { createTestDictation } from "./helpers/dictation.js";
+import { createFakeEditService } from "./helpers/edits.js";
+import { createFakeExportService } from "./helpers/export.js";
+import {
+  TEST_PUBLIC_URL,
+  buildSignedInitData,
+} from "./helpers/init-data.js";
+import {
+  startTestServer,
+  testConfig,
+  type TestServer,
+} from "./helpers/http.js";
+import {
+  createFakeMessagingPort,
+  createSilentLogger,
+} from "./helpers/messaging.js";
+import { createTestApp, type TestApp } from "./helpers/services.js";
+
+const NOW_MS = 1_810_000_000_000;
+const NOW_SEC = Math.floor(NOW_MS / 1000);
+const ALICE = 810_001;
+const BOB = 810_002;
+const CHAT_ID = 910_001;
+
+function initDataFor(
+  telegramId = ALICE,
+  overrides: Parameters<typeof buildSignedInitData>[0] = {},
+): string {
+  return buildSignedInitData({
+    authDate: NOW_SEC,
+    userId: telegramId,
+    firstName: "София",
+    username: "sofia",
+    ...overrides,
+  });
+}
+
+function authHeaders(telegramId = ALICE): Record<string, string> {
+  return { "x-telegram-init-data": initDataFor(telegramId) };
+}
+
+async function getBooks(
+  server: TestServer,
+  telegramId = ALICE,
+): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/books`, { headers: authHeaders(telegramId) });
+}
+
+interface PostOptions {
+  /** `undefined` — заголовок не отправляется вовсе. */
+  key?: string;
+  telegramId?: number;
+}
+
+function postBooks(
+  server: TestServer,
+  body: unknown,
+  options: PostOptions = {},
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    ...authHeaders(options.telegramId ?? ALICE),
+    origin: TEST_PUBLIC_URL,
+    "content-type": "application/json",
+  };
+  if (options.key !== undefined) {
+    headers["idempotency-key"] = options.key;
+  }
+  return fetch(`${server.baseUrl}/api/books`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+function activateBook(
+  server: TestServer,
+  bookId: string,
+  telegramId = ALICE,
+): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/books/${bookId}/activate`, {
+    method: "POST",
+    headers: { ...authHeaders(telegramId), origin: TEST_PUBLIC_URL },
+  });
+}
+
+async function jsonOf(response: Response): Promise<Record<string, unknown>> {
+  return (await response.json()) as Record<string, unknown>;
+}
+
+function errorOf(body: Record<string, unknown>): {
+  code?: unknown;
+  message?: unknown;
+} {
+  const error = body["error"];
+  return typeof error === "object" && error !== null
+    ? (error as { code?: unknown; message?: unknown })
+    : {};
+}
+
+const CYRILLIC = /[А-Яа-яЁё]/;
+
+async function countRows(app: TestApp, table: string): Promise<number> {
+  const result = await app.database.pool.query<{ n: number }>(
+    `select count(*)::int as n from ${table}`,
+  );
+  return result.rows[0]?.n ?? 0;
+}
+
+function profileOf(author: Author): AuthorProfile {
+  return {
+    telegramId: author.telegramId,
+    username: author.username,
+    firstName: author.firstName,
+  };
+}
+
+/**
+ * Сервис книг с «замораживанием» первого создания: нужен детерминированный
+ * параллельный дубль, иначе второй запрос успевает увидеть уже готовый ответ.
+ */
+function gatedBooks(inner: BookService): {
+  service: BookService;
+  started: Promise<void>;
+  release(): void;
+} {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let signalStarted: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => {
+    signalStarted = resolve;
+  });
+  let held = false;
+  return {
+    service: {
+      ...inner,
+      async createBook(ownerId, title) {
+        if (!held) {
+          held = true;
+          signalStarted();
+          await gate;
+        }
+        return inner.createBook(ownerId, title);
+      },
+    },
+    started,
+    release: () => release(),
+  };
+}
+
+describe("TMA: API книг", () => {
+  let app: TestApp;
+  let server: TestServer;
+  let alice: Author;
+  let bob: Author;
+
+  beforeEach(async () => {
+    app = await createTestApp();
+    alice = await app.authors.ensureAuthor({
+      telegramId: ALICE,
+      username: "sofia",
+      firstName: "София",
+    });
+    bob = await app.authors.ensureAuthor({
+      telegramId: BOB,
+      username: "other",
+      firstName: "Другой",
+    });
+    server = await startTestServer({ app, now: () => NOW_MS });
+  });
+
+  afterEach(async () => {
+    await server.close();
+    await app.close();
+  });
+
+  describe("GET /api/books", () => {
+    it("пустой список — валидное состояние, а не ошибка", async () => {
+      const response = await getBooks(server);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const body = await readContract(booksResponseSchema, response);
+      expect(body).toEqual({ books: [], activeBookId: null });
+    });
+
+    it("показывает книги владельца с признаком активной и activeBookId", async () => {
+      const first = await app.books.createBook(alice.id, "Первая");
+      const second = await app.books.createBook(alice.id, "Вторая");
+
+      const body = await readContract(booksResponseSchema, await getBooks(server));
+
+      expect(body.books.map((book) => book.title)).toEqual(["Первая", "Вторая"]);
+      expect(body.activeBookId).toBe(second.id);
+      expect(body.books.map((book) => book.isActive)).toEqual([false, true]);
+      expect(body.books[0]?.id).toBe(first.id);
+      // Внутренние поля владельца наружу не попадают.
+      expect(JSON.stringify(body)).not.toContain(alice.id);
+      expect(JSON.stringify(body)).not.toContain(String(ALICE));
+    });
+
+    it("не показывает книги другого автора и игнорирует ownerId в query", async () => {
+      await app.books.createBook(bob.id, "ЧУЖАЯ-КНИГА");
+
+      const response = await fetch(
+        `${server.baseUrl}/api/books?ownerId=${bob.id}&telegramId=${BOB}`,
+        { headers: authHeaders(ALICE) },
+      );
+      const body = await readContract(booksResponseSchema, response);
+
+      expect(response.status).toBe(200);
+      expect(body).toEqual({ books: [], activeBookId: null });
+      expect(JSON.stringify(body)).not.toContain("ЧУЖАЯ-КНИГА");
+    });
+  });
+
+  describe("POST /api/books", () => {
+    it("создаёт книгу с обрезанным названием и делает её активной", async () => {
+      const key = randomUUID();
+      const response = await postBooks(server, { title: "  Моя книга  " }, { key });
+
+      expect(response.status).toBe(201);
+      const body = await readContract(bookResponseSchema, response);
+      expect(body.book.title).toBe("Моя книга");
+      expect(body.book.isActive).toBe(true);
+      expect(body.activeBookId).toBe(body.book.id);
+
+      const list = await readContract(booksResponseSchema, await getBooks(server));
+      expect(list.activeBookId).toBe(body.book.id);
+      expect(list.books).toHaveLength(1);
+
+      const settings = await app.database.pool.query<{
+        active_book_id: string | null;
+      }>("select active_book_id from author_settings where author_id = $1", [
+        alice.id,
+      ]);
+      expect(settings.rows[0]?.active_book_id).toBe(body.book.id);
+
+      // В ответе нет внутренних полей и введённого «сырого» названия.
+      const text = JSON.stringify(body);
+      expect(text).not.toContain("ownerId");
+      expect(text).not.toContain(alice.id);
+      expect(text).not.toContain("  Моя книга  ");
+    });
+
+    it("принимает название из 1 и 200 символов", async () => {
+      const short = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Я" }, { key: randomUUID() }),
+      );
+      expect(short.book.title).toBe("Я");
+
+      const long = await readContract(
+        bookResponseSchema,
+        await postBooks(
+          server,
+          { title: `  ${"x".repeat(200)}  ` },
+          { key: randomUUID() },
+        ),
+      );
+      expect(long.book.title).toHaveLength(200);
+    });
+
+    it("ошибка валидации — 400 с русским текстом и без создания книги", async () => {
+      const cases: { body: unknown; message: string }[] = [
+        { body: {}, message: "Введите название книги." },
+        { body: { title: "   " }, message: "Введите название книги." },
+        { body: { title: 42 }, message: "Введите название книги." },
+        { body: { title: "x".repeat(201) }, message: "Название книги длиннее 200 символов." },
+        { body: null, message: "Некорректный запрос." },
+        { body: ["Книга"], message: "Некорректный запрос." },
+      ];
+
+      for (const { body: requestBody, message } of cases) {
+        const response = await postBooks(server, requestBody, { key: randomUUID() });
+        const text = await response.text();
+        const parsed = JSON.parse(text) as Record<string, unknown>;
+
+        expect(response.status, JSON.stringify(requestBody)).toBe(400);
+        expect(errorOf(parsed), JSON.stringify(requestBody)).toEqual({
+          code: "validation_error",
+          message,
+        });
+        expect(message).toMatch(CYRILLIC);
+        // Введённое название не эхом возвращается: клиент хранит его сам.
+        expect(text).not.toContain("x".repeat(201));
+      }
+
+      expect(await countRows(app, "books")).toBe(0);
+      // Ключ освобождён: неуспешный запрос не занимает `api_requests`.
+      expect(await countRows(app, "api_requests")).toBe(0);
+    });
+
+    it("без Idempotency-Key отвечает 400 и не создаёт книгу", async () => {
+      const response = await postBooks(server, { title: "Книга" });
+      const body = await jsonOf(response);
+
+      expect(response.status).toBe(400);
+      expect(errorOf(body)).toEqual({
+        code: "validation_error",
+        message: "Не хватает ключа идемпотентности.",
+      });
+      expect(await countRows(app, "books")).toBe(0);
+    });
+
+    it("повтор с тем же Idempotency-Key возвращает ту же книгу", async () => {
+      const key = randomUUID();
+      const first = await postBooks(server, { title: "Книга" }, { key });
+      const second = await postBooks(server, { title: "Книга" }, { key });
+
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      expect(await jsonOf(second)).toEqual(await jsonOf(first));
+      expect(await countRows(app, "books")).toBe(1);
+
+      const stored = await app.database.pool.query<{ status: number }>(
+        "select status from api_requests",
+      );
+      expect(Number(stored.rows[0]?.status)).toBe(201);
+    });
+
+    it("разные ключи создают разные книги", async () => {
+      const first = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Книга" }, { key: randomUUID() }),
+      );
+      const second = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Книга" }, { key: randomUUID() }),
+      );
+
+      expect(second.book.id).not.toBe(first.book.id);
+      expect(await countRows(app, "books")).toBe(2);
+    });
+
+    it("параллельный дубль не создаёт вторую книгу", async () => {
+      const key = randomUUID();
+      const responses = await Promise.all([
+        postBooks(server, { title: "Книга" }, { key }),
+        postBooks(server, { title: "Книга" }, { key }),
+      ]);
+
+      const statuses = responses.map((response) => response.status).sort();
+      // Один запрос создаёт книгу, второй получает готовый ответ или 409 busy.
+      expect(statuses[0]).toBe(201);
+      for (const status of statuses) {
+        expect([201, 409]).toContain(status);
+      }
+      expect(await countRows(app, "books")).toBe(1);
+    });
+
+    it("параллельный дубль при незавершённом создании получает 409 busy", async () => {
+      const gate = gatedBooks(app.books);
+      const booksServer = await startTestServer({
+        app,
+        books: gate.service,
+        now: () => NOW_MS,
+      });
+      try {
+        const key = randomUUID();
+        const firstPromise = postBooks(booksServer, { title: "Книга" }, { key });
+        await gate.started;
+
+        const duplicate = await postBooks(booksServer, { title: "Книга" }, { key });
+        expect(duplicate.status).toBe(409);
+        expect(errorOf(await jsonOf(duplicate))["code"]).toBe("busy");
+
+        gate.release();
+        expect((await firstPromise).status).toBe(201);
+        expect(await countRows(app, "books")).toBe(1);
+      } finally {
+        gate.release();
+        await booksServer.close();
+      }
+    });
+  });
+
+  describe("POST /api/books/:bookId/activate", () => {
+    it("переключает активную книгу владельца и возвращает её", async () => {
+      const first = await app.books.createBook(alice.id, "Первая");
+      const second = await app.books.createBook(alice.id, "Вторая");
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(second.id);
+
+      const response = await activateBook(server, first.id);
+      expect(response.status).toBe(200);
+      const body = await readContract(bookResponseSchema, response);
+      expect(body.book.id).toBe(first.id);
+      expect(body.book.isActive).toBe(true);
+      expect(body.activeBookId).toBe(first.id);
+
+      const list = await readContract(booksResponseSchema, await getBooks(server));
+      expect(list.activeBookId).toBe(first.id);
+      expect(list.books.map((book) => book.isActive)).toEqual([true, false]);
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(first.id);
+    });
+
+    it("повторная активация той же книги идемпотентна", async () => {
+      const book = await app.books.createBook(alice.id, "Книга");
+
+      const first = await activateBook(server, book.id);
+      const second = await activateBook(server, book.id);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(await jsonOf(second)).toEqual(await jsonOf(first));
+      expect(await countRows(app, "books")).toBe(1);
+      const settings = await app.database.pool.query<{ n: number }>(
+        "select count(*)::int as n from author_settings where author_id = $1",
+        [alice.id],
+      );
+      expect(settings.rows[0]?.n).toBe(1);
+    });
+
+    it("чужой и несуществующий id дают одинаковый 404 без названий и id", async () => {
+      const bobBook = await app.books.createBook(bob.id, "ЧУЖАЯ-КНИГА");
+      const aliceBook = await app.books.createBook(alice.id, "СВОЯ-КНИГА");
+
+      const foreign = await activateBook(server, bobBook.id);
+      const missing = await activateBook(server, randomUUID());
+      const malformed = await activateBook(server, "not-a-uuid");
+
+      const bodies = await Promise.all(
+        [foreign, missing, malformed].map((response) => jsonOf(response)),
+      );
+      for (const [index, response] of [foreign, missing, malformed].entries()) {
+        expect(response.status, `случай ${index}`).toBe(404);
+        expect(bodies[index], `случай ${index}`).toEqual({
+          error: { code: "not_found", message: "Не найдено." },
+        });
+      }
+      expect(bodies[0]).toEqual(bodies[1]);
+      expect(bodies[0]).toEqual(bodies[2]);
+
+      const text = JSON.stringify(bodies);
+      expect(text).not.toContain("ЧУЖАЯ-КНИГА");
+      expect(text).not.toContain(bobBook.id);
+      expect(text).not.toContain(bob.id);
+
+      // Активные книги обоих авторов не изменились.
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(aliceBook.id);
+      expect((await app.books.getActiveBook(bob.id))?.id).toBe(bobBook.id);
+    });
+
+    it("на неподдерживаемый метод отвечает 405 с Allow", async () => {
+      const book = await app.books.createBook(alice.id, "Книга");
+
+      const listPut = await fetch(`${server.baseUrl}/api/books`, {
+        method: "PUT",
+        headers: { ...authHeaders(ALICE), origin: TEST_PUBLIC_URL },
+      });
+      const activateGet = await fetch(
+        `${server.baseUrl}/api/books/${book.id}/activate`,
+        { headers: authHeaders(ALICE) },
+      );
+
+      expect(listPut.status).toBe(405);
+      expect(listPut.headers.get("allow")).toBe("GET, POST");
+      expect(activateGet.status).toBe(405);
+      expect(activateGet.headers.get("allow")).toBe("POST");
+    });
+  });
+
+  describe("активная книга общая с ботом и переживает перезапуск", () => {
+    it("сохраняется в author_settings и видна после нового пула и рестарта", async () => {
+      const first = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Первая" }, { key: randomUUID() }),
+      );
+      const second = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Вторая" }, { key: randomUUID() }),
+      );
+      expect((await activateBook(server, first.book.id)).status).toBe(200);
+
+      // Повторный HTTP-запрос читает то же состояние из Postgres.
+      const repeated = await readContract(
+        booksResponseSchema,
+        await getBooks(server),
+      );
+      expect(repeated.activeBookId).toBe(first.book.id);
+
+      // Новое соединение к той же базе: выбор не в памяти процесса.
+      const connection = await app.reconnect();
+      try {
+        expect((await connection.books.getActiveBook(alice.id))?.id).toBe(
+          first.book.id,
+        );
+        const settings = await connection.repositories.books.getActiveBookId(alice.id);
+        expect(settings).toBe(first.book.id);
+      } finally {
+        await connection.close();
+      }
+
+      // Рестарт приложения (новые сервисы поверх пула).
+      const restarted = app.restart();
+      expect((await restarted.books.getActiveBook(alice.id))?.id).toBe(first.book.id);
+      expect((await restarted.books.listBooks(alice.id)).activeBookId).toBe(
+        first.book.id,
+      );
+      expect(second.book.id).not.toBe(first.book.id);
+    });
+
+    it("бот показывает ту же активную книгу", async () => {
+      const first = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Первая" }, { key: randomUUID() }),
+      );
+      await postBooks(server, { title: "Вторая" }, { key: randomUUID() });
+      await activateBook(server, first.book.id);
+
+      const messaging = createFakeMessagingPort();
+      const logger = createSilentLogger();
+      const dictation = createTestDictation({ app, messaging, logger });
+      const router = createRouter({
+        authors: app.authors,
+        books: app.books,
+        chapters: app.chapters,
+        dictation: dictation.service,
+        edits: createFakeEditService(),
+        exporter: createFakeExportService(),
+        messaging,
+        logger,
+      });
+
+      const event: IncomingEvent = {
+        author: profileOf(alice),
+        chatId: CHAT_ID,
+        text: "/books",
+        voice: null,
+        callback: null,
+      };
+      await router.handle(event);
+
+      const text = messaging.lastMessage()?.text ?? "";
+      expect(text).toContain("✅ «Первая» — активная");
+      expect(text).toContain("▫️ «Вторая»");
+    });
+
+    it("новая диктовка попадает в главу активной книги", async () => {
+      const first = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Первая" }, { key: randomUUID() }),
+      );
+      const second = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Вторая" }, { key: randomUUID() }),
+      );
+
+      const firstChapter = await app.chapters.addChapter(alice.id, {
+        title: "Глава первой",
+        bookId: first.book.id,
+      });
+      const secondChapter = await app.chapters.addChapter(alice.id, {
+        title: "Глава второй",
+        bookId: second.book.id,
+      });
+      if (firstChapter.kind !== "created" || secondChapter.kind !== "created") {
+        throw new Error("главы не созданы");
+      }
+
+      await activateBook(server, first.book.id);
+
+      const logger = createSilentLogger();
+      const dictation = createTestDictation({
+        app,
+        messaging: createFakeMessagingPort(),
+        logger,
+      });
+      const result = await dictation.service.handleText(alice, "Новая мысль.");
+
+      expect(result).toMatchObject({ kind: "saved", chapterTitle: "Глава первой" });
+      const firstText = await app.repositories.chapters.findById(
+        alice.id,
+        firstChapter.chapter.id,
+      );
+      const secondText = await app.repositories.chapters.findById(
+        alice.id,
+        secondChapter.chapter.id,
+      );
+      expect(firstText?.text).toContain("Новая мысль.");
+      expect(secondText?.text).toBe("");
+    });
+  });
+
+  describe("матрица двух авторов", () => {
+    it("каждый видит только свои книги, активная книга своя у каждого", async () => {
+      const aliceFirst = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Алиса-1" }, { key: randomUUID() }),
+      );
+      const aliceSecond = await readContract(
+        bookResponseSchema,
+        await postBooks(server, { title: "Алиса-2" }, { key: randomUUID() }),
+      );
+      const bobBook = await readContract(
+        bookResponseSchema,
+        await postBooks(
+          server,
+          { title: "Боб-1" },
+          { telegramId: BOB, key: randomUUID() },
+        ),
+      );
+
+      // Алиса возвращается к первой книге, у Боба активна своя.
+      expect((await activateBook(server, aliceFirst.book.id)).status).toBe(200);
+
+      const aliceList = await readContract(
+        booksResponseSchema,
+        await getBooks(server, ALICE),
+      );
+      const bobList = await readContract(
+        booksResponseSchema,
+        await getBooks(server, BOB),
+      );
+
+      expect(aliceList.books.map((book) => book.title)).toEqual([
+        "Алиса-1",
+        "Алиса-2",
+      ]);
+      expect(aliceList.activeBookId).toBe(aliceFirst.book.id);
+      expect(aliceList.books.map((book) => book.isActive)).toEqual([true, false]);
+
+      expect(bobList.books.map((book) => book.title)).toEqual(["Боб-1"]);
+      expect(bobList.activeBookId).toBe(bobBook.book.id);
+
+      // Чужая активация отклоняется в обе стороны и ничего не меняет.
+      const aliceToBob = await activateBook(server, bobBook.book.id, ALICE);
+      const bobToAlice = await activateBook(server, aliceSecond.book.id, BOB);
+      expect(aliceToBob.status).toBe(404);
+      expect(bobToAlice.status).toBe(404);
+
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(
+        aliceFirst.book.id,
+      );
+      expect((await app.books.getActiveBook(bob.id))?.id).toBe(bobBook.book.id);
+
+      // Строк ровно столько, сколько создали: ни дублей, ни чужих книг.
+      expect(await countRows(app, "books")).toBe(3);
+      expect(await countRows(app, "author_settings")).toBe(2);
+    });
+  });
+
+  it("без базы данных книги недоступны и отвечают 503 tma_unavailable", async () => {
+    await server.close();
+    server = await startTestServer({ now: () => NOW_MS });
+
+    const response = await getBooks(server);
+    expect(response.status).toBe(503);
+    expect(errorOf(await jsonOf(response))).toEqual({
+      code: "tma_unavailable",
+      message: "Мини-приложение недоступно.",
+    });
+  });
+
+  it("в access-логе нет названия книги, initData и ключа идемпотентности", async () => {
+    const key = randomUUID();
+    const title = "СЕКРЕТНОЕ-НАЗВАНИЕ-КНИГИ";
+    expect(
+      (await postBooks(server, { title }, { key })).status,
+    ).toBe(201);
+    expect((await getBooks(server)).status).toBe(200);
+
+    const logs = JSON.stringify(server.logs);
+    for (const forbidden of [title, key, initDataFor()]) {
+      expect(logs, forbidden).not.toContain(forbidden);
+    }
+    for (const entry of server.logs) {
+      expect(Object.keys(entry.fields).sort()).toEqual(["durationMs", "method", "route", "status"]);
+    }
+  });
+});
+
+/**
+ * Читает JSON-ответ и проверяет его схемой контракта: тест ловит расхождение
+ * между `src/api/contracts.ts` и фактическим телом.
+ */
+async function readContract<T>(
+  schema: { parse(value: unknown): T },
+  response: Response,
+): Promise<T> {
+  expect(response.headers.get("content-type")).toContain("application/json");
+  return schema.parse(await response.json());
+}

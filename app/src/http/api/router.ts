@@ -8,7 +8,12 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Config } from "../../config.js";
-import type { AuthorProfile } from "../../domain/types.js";
+import type { Author, AuthorProfile } from "../../domain/types.js";
+import type { ApiRequestRepository } from "../../ports/repositories.js";
+import type { AuthorService } from "../../services/authors.js";
+import type { BookService } from "../../services/books.js";
+import type { ChapterService } from "../../services/chapters.js";
+import { createIdempotencyService } from "../../services/idempotency.js";
 import type { SessionService } from "../../services/session.js";
 import {
   INIT_DATA_HEADER,
@@ -31,7 +36,14 @@ import {
   describeHttpError,
   errorEnvelope,
 } from "./errors.js";
+import { createBookRoutes } from "./handlers/books.js";
+import { createChapterRoutes } from "./handlers/chapters.js";
 import { createSessionHandler } from "./handlers/session.js";
+import {
+  handleIdempotentRequest,
+  requireIdempotencyKey,
+  requiresIdempotencyKey,
+} from "./idempotency.js";
 import { sendJson } from "../respond.js";
 
 /** Поля конфига, которые нужны HTTP-слою (секреты не покидают процесс). */
@@ -49,6 +61,19 @@ export interface ApiDependencies {
   config: ApiConfig;
   /** Без базы сессии нет: данные TMA недоступны. */
   session: SessionService | undefined;
+  /** Автор из `initData` → внутренний `authorId` для ключей идемпотентности. */
+  authors?: AuthorService;
+  /** Книги автора; без него маршруты книг отвечают 503. */
+  books?: BookService;
+  /** Главы автора; без него маршруты глав отвечают 503. */
+  chapters?: ChapterService;
+  /** Хранилище ключей; без него создающие операции отвечают 503. */
+  apiRequests?: ApiRequestRepository;
+  /**
+   * Тестовая замена таблицы маршрутов (полная): обработчики диктовки, правок и
+   * экспорта добавляются задачами T-005…T-007.
+   */
+  routes?: readonly ApiRoute[];
   /** Инъекция часов для тестов; по умолчанию `Date.now`. */
   now?: () => number;
 }
@@ -59,6 +84,12 @@ export interface ApiRequestContext {
   params: Readonly<Record<string, string>>;
   /** Автор из проверенной подписи; единственный источник владельца. */
   identity: AuthorProfile;
+  /**
+   * Автор в базе, созданный/найденный по `identity`. Один запрос — один
+   * `ensureAuthor`: идемпотентная обёртка и обработчик получают того же
+   * автора, а `ownerId` нигде не приходит от клиента.
+   */
+  author(): Promise<Author>;
   /** JSON-тело с лимитом `TMA_JSON_MAX_BYTES`; бросает `BodyReadError`. */
   jsonBody(): Promise<unknown>;
   /** Сырое аудио с лимитом `TMA_AUDIO_MAX_BYTES`; бросает `BodyReadError`. */
@@ -72,7 +103,7 @@ export interface ApiResponse {
 
 export type ApiHandler = (context: ApiRequestContext) => Promise<ApiResponse>;
 
-interface ApiRoute {
+export interface ApiRoute {
   method: string;
   /** Шаблон пути: сегменты `:name` становятся параметрами. */
   pattern: string;
@@ -85,16 +116,23 @@ type RouteMatch =
   | { kind: "none" };
 
 /**
- * Роуты API. Пока реализован только `/api/session` (T-001); книги, главы,
- * диктовка, правки и экспорт добавляются следующими задачами.
+ * Роуты API: сессия (T-001), книги (T-003) и главы (T-004); диктовка, правки и
+ * экспорт добавляются задачами T-005…T-007. Тесты подменяют таблицу целиком
+ * через `deps.routes`, чтобы проверить механизм идемпотентности независимо от
+ * обработчиков.
  */
 function createRoutes(deps: ApiDependencies): ApiRoute[] {
+  if (deps.routes !== undefined) {
+    return [...deps.routes];
+  }
   return [
     {
       method: "GET",
       pattern: "/api/session",
       handler: createSessionHandler({ session: deps.session, config: deps.config }),
     },
+    ...createBookRoutes({ books: deps.books }),
+    ...createChapterRoutes({ chapters: deps.chapters, books: deps.books }),
   ];
 }
 
@@ -146,14 +184,7 @@ export async function handleApiRequest(
       ...(now === undefined ? {} : { now }),
     });
 
-    const result = await match.route.handler({
-      request,
-      url,
-      params: match.params,
-      identity,
-      jsonBody: () => readJsonBody(request, { maxBytes: deps.config.tmaJsonMaxBytes }),
-      rawBody: () => readRawBody(request, { maxBytes: deps.config.tmaAudioMaxBytes }),
-    });
+    const result = await dispatchRoute(deps, match.route, match.params, request, url, identity, now);
     sendJson(response, result.status, result.body);
     return;
   } catch (error) {
@@ -173,6 +204,81 @@ export async function handleApiRequest(
     sendError(response, mapped.status, mapped.code, mapped.message);
     return;
   }
+}
+
+/**
+ * Вызывает обработчик, при необходимости оборачивая его идемпотентностью.
+ * Ключ проверяется до резервирования и до `ensureAuthor`: невалидный запрос не
+ * создаёт ни автора, ни строки в `api_requests`.
+ */
+async function dispatchRoute(
+  deps: ApiDependencies,
+  route: ApiRoute,
+  params: Readonly<Record<string, string>>,
+  request: IncomingMessage,
+  url: URL,
+  identity: AuthorProfile,
+  now: number | undefined,
+): Promise<ApiResponse> {
+  const context = createContext(deps, request, url, params, identity);
+
+  if (!requiresIdempotencyKey(route.method, route.pattern)) {
+    return route.handler(context);
+  }
+
+  const key = requireIdempotencyKey(request);
+  // Автор нужен ключу идемпотентности: `api_requests` привязан к `author_id`.
+  // Обработчик получит того же автора из замыкания `context.author()`.
+  const author = await context.author();
+  const service =
+    deps.apiRequests === undefined
+      ? undefined
+      : createIdempotencyService({
+          repository: deps.apiRequests,
+          ...(now === undefined ? {} : { now: () => new Date(now) }),
+        });
+
+  return handleIdempotentRequest({
+    context,
+    route: route.pattern,
+    authorId: author.id,
+    key,
+    service,
+    handler: route.handler,
+  });
+}
+
+/**
+ * Контекст запроса. Автор разрешается лениво и ровно один раз: обработчику и
+ * идемпотентной обёртке нужен один и тот же `authorId`, а запрос без базы
+ * получает `503 tma_unavailable`, а не падение.
+ */
+function createContext(
+  deps: ApiDependencies,
+  request: IncomingMessage,
+  url: URL,
+  params: Readonly<Record<string, string>>,
+  identity: AuthorProfile,
+): ApiRequestContext {
+  let authorPromise: Promise<Author> | undefined;
+  return {
+    request,
+    url,
+    params,
+    identity,
+    author() {
+      const authors = deps.authors;
+      if (authors === undefined) {
+        return Promise.reject(
+          new ApiError(503, "tma_unavailable", TMA_UNAVAILABLE_MESSAGE),
+        );
+      }
+      authorPromise ??= authors.ensureAuthor(identity);
+      return authorPromise;
+    },
+    jsonBody: () => readJsonBody(request, { maxBytes: deps.config.tmaJsonMaxBytes }),
+    rawBody: () => readRawBody(request, { maxBytes: deps.config.tmaAudioMaxBytes }),
+  };
 }
 
 function verifyIdentity(

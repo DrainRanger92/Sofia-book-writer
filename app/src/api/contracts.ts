@@ -1,0 +1,186 @@
+/**
+ * Контракты JSON API TMA (specs/003-tma/plan.md §3–§4): `zod`-схемы запросов и
+ * ответов, общие для HTTP-слоя и UI.
+ *
+ * Файл — единственный источник DTO книг и глав: сервер валидирует вход схемами
+ * и собирает по ним ответы, а UI берёт отсюда только типы (`import type`),
+ * поэтому бандл не тянет серверный код. Русские тексты ошибок лежат здесь же,
+ * чтобы клиент и сервер показывали одинаковые сообщения.
+ *
+ * Каждая проверка схемы обязана иметь русское сообщение: HTTP-слой отдаёт
+ * первое сообщение `zod` как текст ошибки `400`, а не технический код.
+ */
+import { z } from "zod";
+import { TITLE_MAX_LENGTH } from "../domain/title.js";
+
+/** Предел названия книги/главы — тот же, что у схемы БД (`char_length(btrim(...))`). */
+export const BOOK_TITLE_MAX_LENGTH = TITLE_MAX_LENGTH;
+
+export const BOOK_TITLE_REQUIRED_MESSAGE = "Введите название книги.";
+export const BOOK_TITLE_TOO_LONG_MESSAGE = `Название книги длиннее ${BOOK_TITLE_MAX_LENGTH} символов.`;
+export const INVALID_REQUEST_MESSAGE = "Некорректный запрос.";
+
+/**
+ * `{ title }` создания книги: 1…200 символов после `trim`. Перевод строки не
+ * запрещён отдельной проверкой — сервис схлопывает пробелы, поэтому название с
+ * переносом становится одной строкой, а не ломает список книг.
+ */
+export const createBookRequestSchema = z.object(
+  {
+    title: z
+      .string({ error: BOOK_TITLE_REQUIRED_MESSAGE })
+      .trim()
+      .min(1, BOOK_TITLE_REQUIRED_MESSAGE)
+      .refine(
+        (title) => [...title].length <= BOOK_TITLE_MAX_LENGTH,
+        BOOK_TITLE_TOO_LONG_MESSAGE,
+      ),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type CreateBookRequest = z.output<typeof createBookRequestSchema>;
+
+/** Параметр пути `:bookId`; невалидный UUID обрабатывается как «не найдено». */
+export const bookIdParamSchema = z.string().uuid();
+
+/** Книга в ответе API: признак активной считается по `author_settings`. */
+export const apiBookSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string().min(1),
+  /** `true` — книга активна у этого автора прямо сейчас. */
+  isActive: z.boolean(),
+  /** Момент создания в ISO 8601 (UTC); нужен UI для порядка в списке. */
+  createdAt: z.string(),
+});
+
+export type ApiBook = z.output<typeof apiBookSchema>;
+
+/** `GET /api/books`: книги только владельца и id активной книги. */
+export const booksResponseSchema = z.object({
+  books: z.array(apiBookSchema),
+  activeBookId: z.string().uuid().nullable(),
+});
+
+export type BooksResponse = z.output<typeof booksResponseSchema>;
+
+/**
+ * Ответ создания и переключения: созданная/выбранная книга и активная книга.
+ * Сервис всегда делает созданную книгу активной, поэтому `activeBookId`
+ * совпадает с `book.id`; поле остаётся явным, чтобы UI обновлял кэш одним
+ * присваиванием.
+ */
+export const bookResponseSchema = z.object({
+  book: apiBookSchema,
+  activeBookId: z.string().uuid(),
+});
+
+export type BookResponse = z.output<typeof bookResponseSchema>;
+
+/**
+ * Контракты глав (T-004): название, структура книги, создание/переименование,
+ * перестановка и выбор активной главы.
+ *
+ * В отличие от названия книги, название главы обязано быть одной строкой:
+ * перевод строки в заголовке раздела рукописи создаёт поддельную структуру в
+ * экспорте, поэтому проверка отвергает его до сервиса и до записи в базу.
+ */
+export const CHAPTER_TITLE_REQUIRED_MESSAGE = "Введите название главы.";
+export const CHAPTER_TITLE_SINGLE_LINE_MESSAGE =
+  "Название главы должно быть в одну строку.";
+export const CHAPTER_TITLE_TOO_LONG_MESSAGE = `Название главы длиннее ${BOOK_TITLE_MAX_LENGTH} символов.`;
+export const MOVE_DIRECTION_MESSAGE =
+  "Направление перестановки — up или down.";
+
+/**
+ * Название главы: одна строка 1…200 символов. Перевод строки проверяется на
+ * исходном значении (до `trim`), чтобы «Глава\nвторая» не стала валидной после
+ * обрезки.
+ */
+export const chapterTitleSchema = z
+  .string({ error: CHAPTER_TITLE_REQUIRED_MESSAGE })
+  .refine(
+    (title) => !/[\r\n]/u.test(title),
+    CHAPTER_TITLE_SINGLE_LINE_MESSAGE,
+  )
+  .trim()
+  .min(1, CHAPTER_TITLE_REQUIRED_MESSAGE)
+  .refine(
+    (title) => [...title].length <= BOOK_TITLE_MAX_LENGTH,
+    CHAPTER_TITLE_TOO_LONG_MESSAGE,
+  );
+
+/** `{ title }` создания и переименования главы; схема одна у `POST` и `PATCH`. */
+export const chapterTitleRequestSchema = z.object(
+  { title: chapterTitleSchema },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type ChapterTitleRequest = z.output<typeof chapterTitleRequestSchema>;
+
+/** Параметр пути `:chapterId`; невалидный UUID обрабатывается как «не найдено». */
+export const chapterIdParamSchema = z.string().uuid();
+
+/** `POST /api/chapters/:chapterId/move`: направление перестановки. */
+export const moveChapterRequestSchema = z.object(
+  {
+    direction: z.enum(["up", "down"], { error: MOVE_DIRECTION_MESSAGE }),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type MoveChapterRequest = z.output<typeof moveChapterRequestSchema>;
+
+/** Глава в структуре: без текста, с позицией и объёмом в словах. */
+export const apiChapterSummarySchema = z.object({
+  id: z.string().uuid(),
+  title: z.string().min(1),
+  /** Позиция 0…N-1: порядок глав в книге непрерывен. */
+  position: z.number().int().nonnegative(),
+  wordCount: z.number().int().nonnegative(),
+});
+
+export type ApiChapterSummary = z.output<typeof apiChapterSummarySchema>;
+
+/**
+ * Структура книги: главы по `position`, объём каждой и итог по книге.
+ * `book.isActive` — выбрана ли эта книга у автора; `activeChapterId` — активная
+ * глава именно этой книги (в `book_settings`), `null` — главу ещё не выбирали.
+ */
+export const chapterStructureSchema = z.object({
+  book: apiBookSchema,
+  activeChapterId: z.string().uuid().nullable(),
+  chapters: z.array(apiChapterSummarySchema),
+  totalWords: z.number().int().nonnegative(),
+});
+
+export type ChapterStructure = z.output<typeof chapterStructureSchema>;
+
+/** `POST /api/books/:bookId/chapters`: созданная глава и обновлённая структура. */
+export const chapterCreatedResponseSchema = z.object({
+  structure: chapterStructureSchema,
+  chapter: apiChapterSummarySchema,
+});
+
+export type ChapterCreatedResponse = z.output<
+  typeof chapterCreatedResponseSchema
+>;
+
+/** Ответ переименования и перестановки: только актуальная структура. */
+export const chapterStructureResponseSchema = z.object({
+  structure: chapterStructureSchema,
+});
+
+export type ChapterStructureResponse = z.output<
+  typeof chapterStructureResponseSchema
+>;
+
+/** `POST /api/chapters/:chapterId/activate`: выбор и структура с новым выбором. */
+export const chapterActivatedResponseSchema = z.object({
+  structure: chapterStructureSchema,
+  activeChapterId: z.string().uuid(),
+});
+
+export type ChapterActivatedResponse = z.output<
+  typeof chapterActivatedResponseSchema
+>;

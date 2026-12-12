@@ -21,6 +21,13 @@ export const PAYLOAD_TOO_LARGE_MESSAGE = "Слишком большой запр
 export const REQUEST_TIMEOUT_MESSAGE = "Превышено время ожидания запроса.";
 export const SERVICE_UNAVAILABLE_MESSAGE = "Сервис временно недоступен.";
 export const INTERNAL_ERROR_MESSAGE = "Внутренняя ошибка сервиса.";
+export const IDEMPOTENCY_KEY_MISSING_MESSAGE = "Не хватает ключа идемпотентности.";
+export const IDEMPOTENCY_KEY_INVALID_MESSAGE =
+  "Ключ идемпотентности должен быть UUID.";
+export const IDEMPOTENCY_BUSY_MESSAGE =
+  "Запрос уже выполняется. Попробуйте ещё раз.";
+export const IDEMPOTENCY_CONFLICT_MESSAGE =
+  "Ключ уже использован для другого запроса.";
 
 /** Единый конверт ошибки API: `{ error: { code, message } }`. */
 export interface ApiErrorEnvelope {

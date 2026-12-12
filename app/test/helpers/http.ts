@@ -13,7 +13,10 @@ import {
   closeServer,
   type AppServerHandle,
 } from "../../src/http/server.js";
+import type { ApiRoute } from "../../src/http/api/router.js";
 import type { Logger } from "../../src/logging.js";
+import type { BookService } from "../../src/services/books.js";
+import type { ChapterService } from "../../src/services/chapters.js";
 import { createSessionService, type SessionService } from "../../src/services/session.js";
 import { TEST_BOT_TOKEN, TEST_PUBLIC_URL } from "./init-data.js";
 import type { TestApp } from "./services.js";
@@ -78,6 +81,12 @@ export interface TestServerOptions {
   staticDir?: string;
   now?: () => number;
   startedAt?: number;
+  /** Полная подмена таблицы маршрутов: проверка механизма роутера. */
+  routes?: readonly ApiRoute[];
+  /** Подмена сервиса книг: детерминированная проверка `409 busy`. */
+  books?: BookService;
+  /** Подмена сервиса глав: структура и операции с главами в тестах. */
+  chapters?: ChapterService;
 }
 
 export interface TestServer {
@@ -101,6 +110,8 @@ export async function startTestServer(
   const logger = createRecordingLogger(logs);
   const session = options.app === undefined ? undefined : createSession(options.app);
   const now = options.now;
+  const books = options.books ?? options.app?.books;
+  const chapters = options.chapters ?? options.app?.chapters;
 
   const handle = await startAppServer(
     {
@@ -109,6 +120,15 @@ export async function startTestServer(
       session,
       logger,
       ...(now === undefined ? {} : { now }),
+      ...(options.app === undefined
+        ? {}
+        : {
+            authors: options.app.authors,
+            apiRequests: options.app.repositories.apiRequests,
+          }),
+      ...(books === undefined ? {} : { books }),
+      ...(chapters === undefined ? {} : { chapters }),
+      ...(options.routes === undefined ? {} : { routes: options.routes }),
     },
     {
       host: "127.0.0.1",
