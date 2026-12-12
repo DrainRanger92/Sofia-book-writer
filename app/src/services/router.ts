@@ -11,6 +11,7 @@
  * - в логи не попадают текст сообщения и содержимое callback.
  */
 import { NotFoundError, ValidationError } from "../domain/errors.js";
+import { exportEmptyBookText } from "../domain/export.js";
 import { normalizeTitle } from "../domain/title.js";
 import type {
   Author,
@@ -95,7 +96,6 @@ import {
   exportChooseChapterText,
   exportChooseFormatText,
   exportChooseScopeText,
-  exportEmptyBookText,
   invalidTitleText,
   pendingAppliedText,
   pendingEmptyBookText,
@@ -558,6 +558,8 @@ export function createRouter(deps: RouterDeps): Router {
   /**
    * Шаг 4: сервис экспорта сам читает книгу/главу с `ownerId`, рендерит формат и
    * удаляет временный файл после `sendDocument`. Чужой id даёт `NotFoundError`.
+   * Пустая книга — не файл, а сообщение: сервис не отправляет его сам (T-013),
+   * поэтому бот показывает текст результата в чате.
    */
   async function exportByCallback(
     author: Author,
@@ -567,7 +569,10 @@ export function createRouter(deps: RouterDeps): Router {
     format: ExportFormat,
   ): Promise<void> {
     if (scope === "book") {
-      await exporter.exportBook(author.id, chatId, targetId, format);
+      const result = await exporter.exportBook(author.id, chatId, targetId, format);
+      if (result.kind === "empty-book") {
+        await send(chatId, result.message);
+      }
       return;
     }
     await exporter.exportChapter(author.id, chatId, targetId, format);

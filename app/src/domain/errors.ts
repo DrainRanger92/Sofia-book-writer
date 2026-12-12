@@ -78,3 +78,21 @@ export class PlanningError extends Error {
     super("не удалось получить ответ модели");
   }
 }
+
+/**
+ * Файл не удалось доставить во внешний канал (Telegram). Отличается от сбоя
+ * внутри приложения: HTTP-слой отвечает `502 export_failed` («попробуйте ещё
+ * раз»), а не `500`, и не выдаёт причину за внутреннюю ошибку. Сообщение
+ * сохраняет исходную причину для диагностики, но наружу не отдаётся.
+ */
+export class ExportDeliveryError extends Error {
+  override readonly name = "ExportDeliveryError";
+
+  constructor(readonly reason: unknown) {
+    super(
+      reason instanceof Error
+        ? reason.message
+        : "не удалось отправить файл в чат",
+    );
+  }
+}

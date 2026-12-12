@@ -9,12 +9,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Config } from "../../config.js";
 import type { Author, AuthorProfile } from "../../domain/types.js";
+import type { Logger } from "../../logging.js";
 import type { ApiRequestRepository } from "../../ports/repositories.js";
 import type { AuthorService } from "../../services/authors.js";
 import type { BookService } from "../../services/books.js";
 import type { ChapterService } from "../../services/chapters.js";
 import type { DictationService } from "../../services/dictation.js";
 import type { EditService } from "../../services/edits.js";
+import type { ExportService } from "../../services/export.js";
 import { createIdempotencyService } from "../../services/idempotency.js";
 import type { SessionService } from "../../services/session.js";
 import {
@@ -49,6 +51,7 @@ import { createBookRoutes } from "./handlers/books.js";
 import { createChapterRoutes } from "./handlers/chapters.js";
 import { createDictationRoutes } from "./handlers/dictation.js";
 import { createEditRoutes } from "./handlers/edits.js";
+import { createExportRoutes } from "./handlers/export.js";
 import { createSessionHandler } from "./handlers/session.js";
 import {
   handleIdempotentRequest,
@@ -82,6 +85,10 @@ export interface ApiDependencies {
   dictation?: DictationService;
   /** Правки (T-011); без сервиса маршруты правок отвечают 503. */
   edits?: EditService;
+  /** Экспорт (T-013); без сервиса маршрут экспорта отвечает 503. */
+  exporter?: ExportService;
+  /** Структурный логгер: причина внутреннего сбоя обработчика, без данных автора. */
+  logger: Logger;
   /** Хранилище ключей; без него создающие операции отвечают 503. */
   apiRequests?: ApiRequestRepository;
   /**
@@ -146,7 +153,7 @@ type RouteMatch =
 
 /**
  * Роуты API: сессия (T-001), книги (T-003), главы (T-004, текст главы — T-005),
- * диктовка (T-010) и предпросмотр правки (T-011); экспорт добавляется T-013.
+ * диктовка (T-010), предпросмотр правки (T-011) и экспорт (T-013).
  * Тесты подменяют таблицу целиком через `deps.routes`, чтобы проверить механизм
  * идемпотентности независимо от обработчиков.
  */
@@ -164,6 +171,7 @@ function createRoutes(deps: ApiDependencies): ApiRoute[] {
     ...createChapterRoutes({ chapters: deps.chapters, books: deps.books }),
     ...createDictationRoutes({ dictation: deps.dictation }),
     ...createEditRoutes({ edits: deps.edits }),
+    ...createExportRoutes({ exporter: deps.exporter, logger: deps.logger }),
   ];
 }
 

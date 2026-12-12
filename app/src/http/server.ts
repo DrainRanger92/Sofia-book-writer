@@ -22,6 +22,7 @@ import type { BookService } from "../services/books.js";
 import type { ChapterService } from "../services/chapters.js";
 import type { DictationService } from "../services/dictation.js";
 import type { EditService } from "../services/edits.js";
+import type { ExportService } from "../services/export.js";
 import type { SessionService } from "../services/session.js";
 import {
   METHOD_NOT_ALLOWED_MESSAGE,
@@ -49,6 +50,8 @@ export interface AppServerDependencies {
   dictation?: DictationService;
   /** Предпросмотр правки для `/api/edits/*` (T-011). */
   edits?: EditService;
+  /** Экспорт для `POST /api/export`: файл уходит в чат автора (T-013). */
+  exporter?: ExportService;
   /** Хранилище ключей идемпотентности; без базы отсутствует. */
   apiRequests?: ApiRequestRepository;
   /**
@@ -183,7 +186,9 @@ function toApiDependencies(deps: AppServerDependencies): {
   chapters?: ChapterService;
   dictation?: DictationService;
   edits?: EditService;
+  exporter?: ExportService;
   apiRequests?: ApiRequestRepository;
+  logger: Logger;
   uploadTmpDir: string;
   audioBodyTimeoutMs?: number;
   routes?: readonly ApiRoute[];
@@ -200,11 +205,13 @@ function toApiDependencies(deps: AppServerDependencies): {
   return {
     config,
     session: deps.session,
+    logger: deps.logger,
     ...(deps.authors === undefined ? {} : { authors: deps.authors }),
     ...(deps.books === undefined ? {} : { books: deps.books }),
     ...(deps.chapters === undefined ? {} : { chapters: deps.chapters }),
     ...(deps.dictation === undefined ? {} : { dictation: deps.dictation }),
     ...(deps.edits === undefined ? {} : { edits: deps.edits }),
+    ...(deps.exporter === undefined ? {} : { exporter: deps.exporter }),
     ...(deps.apiRequests === undefined ? {} : { apiRequests: deps.apiRequests }),
     uploadTmpDir: deps.uploadTmpDir ?? join(deps.config.audioDir, "incoming"),
     ...(deps.audioBodyTimeoutMs === undefined

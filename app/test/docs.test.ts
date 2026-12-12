@@ -274,6 +274,21 @@ describe("app/README.md: TMA, initData и /ready", () => {
     expect(AGENTS).toContain("test/api-edit-decisions.test.ts");
     expect(AGENTS).toContain("edit-transaction-live.test.ts");
   });
+
+  it("документирует экспорт TMA и его контракт", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("/api/export");
+      expect(doc).toContain("exportRequestSchema");
+      expect(doc).toContain("exportResponseSchema");
+      expect(doc).toContain("empty-book");
+      expect(doc).toContain("export_failed");
+      expect(doc).toContain("409 busy");
+      expect(doc).toContain("404 not_found");
+    }
+    expect(AGENTS).toContain("handlers/export.ts");
+    expect(AGENTS).toContain("test/api-export.test.ts");
+    expect(AGENTS).toContain("createTelegramMessagingPort");
+  });
 });
 
 describe("app/AGENTS.md: финальный стек и правила", () => {

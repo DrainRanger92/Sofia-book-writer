@@ -305,14 +305,18 @@ describe("ExportService: DOCX (T-013)", () => {
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 
-  it("пустую книгу отдаёт сообщением, без пустого DOCX", async () => {
+  it("пустую книгу отдаёт сообщением, без пустого DOCX и без сообщения в чат", async () => {
     const book = await app.books.createBook(author.id, "Пустая книга");
 
     const result = await service.exportBook(author.id, CHAT_ID, book.id, "docx");
 
-    expect(result).toEqual({ kind: "empty-book", bookTitle: "Пустая книга" });
+    expect(result).toEqual({
+      kind: "empty-book",
+      bookTitle: "Пустая книга",
+      message: expect.stringContaining("нет глав"),
+    });
+    expect(messaging.sent).toHaveLength(0);
     expect(messaging.documents).toHaveLength(0);
-    expect(messaging.lastMessage()?.text).toContain("нет глав");
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 

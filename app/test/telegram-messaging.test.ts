@@ -1,4 +1,4 @@
-import { InputFile, type Api } from "grammy";
+import type { Api } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TELEGRAM_TEXT_LIMIT,
@@ -11,7 +11,6 @@ interface FakeApi {
   sendMessage: ReturnType<typeof vi.fn>;
   editMessageText: ReturnType<typeof vi.fn>;
   answerCallbackQuery: ReturnType<typeof vi.fn>;
-  sendDocument: ReturnType<typeof vi.fn>;
   getFile: ReturnType<typeof vi.fn>;
 }
 
@@ -21,7 +20,6 @@ function createFakeApi(): FakeApi {
     sendMessage: vi.fn(async () => ({ message_id: 77 })),
     editMessageText: vi.fn(async () => true),
     answerCallbackQuery: vi.fn(async () => true),
-    sendDocument: vi.fn(async () => ({ message_id: 78 })),
     getFile: vi.fn(async () => ({
       file_id: "voice-file",
       file_unique_id: "voice-unique",
@@ -29,6 +27,19 @@ function createFakeApi(): FakeApi {
       file_size: 4,
     })),
   };
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function createFetchMock(
+  handler: (url: string, init?: RequestInit) => Promise<Response>,
+): ReturnType<typeof vi.fn> {
+  return vi.fn(handler);
 }
 
 function asApi(fake: FakeApi): Api {
@@ -124,7 +135,9 @@ describe("MessagingPort поверх grammY", () => {
     await expect(port.editMessage(10, 5, "Текст")).rejects.toBe(failure);
   });
 
-  it("отправляет документ через InputFile", async () => {
+  it("отправляет документ multipart-частью с MIME рендерера", async () => {
+    const fetchMock = createFetchMock(async () => jsonResponse({ ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
     const fake = createFakeApi();
     const port = createGrammyMessagingPort(asApi(fake));
 
@@ -134,13 +147,42 @@ describe("MessagingPort поверх grammY", () => {
       data: new Uint8Array([1, 2, 3]),
     });
 
-    const file = fake.sendDocument.mock.calls[0]?.[1];
-    expect(file).toBeInstanceOf(InputFile);
-    expect((file as InputFile).filename).toBe("книга.md");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api.telegram.org/botTOKEN/sendDocument");
+    expect(init.method).toBe("POST");
+    const form = init.body as FormData;
+    expect(form.get("chat_id")).toBe("10");
+    const file = form.get("document") as File;
+    // MIME из порта уходит в content-type части, а не теряется в имени файла.
+    expect(file.type).toBe("text/markdown");
+    expect(file.name).toBe("книга.md");
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3]);
+  });
+
+  it("ошибка Bot API не раскрывает токен и содержит описание", async () => {
+    const fetchMock = createFetchMock(async () =>
+      jsonResponse({ ok: false, description: "Bad Request: chat not found" }, 400),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const fake = createFakeApi();
+    const port = createGrammyMessagingPort(asApi(fake));
+
+    const failure = await port
+      .sendDocument(10, {
+        filename: "книга.md",
+        mimeType: "text/markdown",
+        data: new Uint8Array([1]),
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("chat not found");
+    expect((failure as Error).message).not.toContain("TOKEN");
   });
 
   it("скачивает файл по file_path без логирования токена", async () => {
-    const fetchMock = vi.fn(
+    const fetchMock = createFetchMock(
       async () => new Response(new Uint8Array([9, 8]), { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);

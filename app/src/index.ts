@@ -5,6 +5,7 @@ import { createAsrAdapter } from "./adapters/asr.js";
 import { createFileAudioStorage } from "./adapters/audio/store.js";
 import { createFileExportStorage } from "./adapters/export/store.js";
 import { createLlmAdapter } from "./adapters/llm.js";
+import { createTelegramMessagingPort } from "./adapters/telegram/messaging.js";
 import { ConfigError, describeConfig, loadConfig, type Config } from "./config.js";
 import { closePool, createPool } from "./db/pool.js";
 import { runMigrations } from "./db/migrator.js";
@@ -178,6 +179,23 @@ export async function main(): Promise<void> {
         });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
+  // Экспорт TMA (T-013): та же реализация `ExportService`, что у меню бота, но
+  // доставка идёт через отдельный `MessagingPort` без запуска второго long
+  // polling. Без токена и базы отправлять некуда — маршрут отвечает 503.
+  const apiMessaging =
+    config.telegramBotToken === undefined
+      ? undefined
+      : createTelegramMessagingPort(config.telegramBotToken);
+  const apiExporter =
+    repositories === undefined || apiMessaging === undefined
+      ? undefined
+      : createExportService({
+          books: repositories.books,
+          chapters: repositories.chapters,
+          storage: createFileExportStorage(config.exportDir),
+          messaging: apiMessaging,
+          logger,
+        });
   let handle: Awaited<ReturnType<typeof startAppServer>>;
   try {
     handle = await startAppServer({
@@ -190,6 +208,7 @@ export async function main(): Promise<void> {
       ...(chapters === undefined ? {} : { chapters }),
       ...(apiDictation === undefined ? {} : { dictation: apiDictation }),
       ...(apiEdits === undefined ? {} : { edits: apiEdits }),
+      ...(apiExporter === undefined ? {} : { exporter: apiExporter }),
       ...(repositories === undefined ? {} : { apiRequests: repositories.apiRequests }),
     });
   } catch (error) {

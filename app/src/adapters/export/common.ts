@@ -6,7 +6,10 @@
  * переиспользуются обоими рендерерами, поэтому структура имени файла и защита
  * от поддельных заголовков одинаковы для всех форматов.
  */
+import type { ExportScope } from "../../domain/export.js";
 import type { Chapter } from "../../domain/types.js";
+
+export type { ExportScope } from "../../domain/export.js";
 
 /** Длина слага: имя файла остаётся коротким даже для длинного названия. */
 const MAX_SLUG_LENGTH = 60;
@@ -54,13 +57,6 @@ const TRANSLITERATION: Record<string, string> = {
 
 /** Глава в объёме, который нужен рендерерам; текст уже канонический. */
 export type RenderableChapter = Pick<Chapter, "title" | "position" | "text">;
-
-/**
- * Что экспортируем: всю книгу или одну главу. Один тип на меню (T-014),
- * рендереры (имя файла) и сервис экспорта, чтобы «book»/«chapter» не
- * дублировались в трёх местах.
- */
-export type ExportScope = "book" | "chapter";
 
 /** Куда падает имя файла, если в названии нет ни букв, ни цифр. */
 export type FileNameFallback = ExportScope;

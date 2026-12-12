@@ -37,7 +37,9 @@ Postgres-схема и книги, а также Telegram-бот с команд
 изменения текста главы — T-011. HTTP-решение по правке TMA: применение плана,
 отказ и отмена последней правки одной транзакцией с блокировкой главы,
 обновлённая глава в ответе и `409` на повтор, устаревший план и изменённую
-главу — T-012.
+главу — T-012. Экспорт TMA: `POST /api/export` собирает книгу или главу
+владельца и отправляет Markdown/DOCX в его личный чат, не отдавая содержимое
+мини-приложению, — T-013.
 
 ## Стек
 
@@ -87,9 +89,10 @@ src/
                       # однократное применение (T-010)
   http/api/handlers/edits.ts # правки: предпросмотр (T-011), apply/reject/undo
                       # с блокировкой главы и CAS (T-012)
+  http/api/handlers/export.ts # POST /api/export: ExportService → файл в чат автора (T-013)
   http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
-  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки и
-                      # правок, общие для API и UI
+  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки,
+                      # правок и экспорта, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
@@ -100,7 +103,10 @@ src/
                       # (+ retention), dictation (fragments, runs), edits,
                       # pending-dictations, api-requests, index
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
-  domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError без чужих данных
+  domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError,
+                      # ExportDeliveryError без чужих данных
+  domain/export.ts    # EXPORT_FORMATS/EXPORT_SCOPES, ExportResult/ExportSummary,
+                      # summarizeExport и текст пустой книги — общий для бота и API
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
   domain/edit-preview.ts # предпросмотр правки: детерминированный затронутый абзац
                       # (shorten_paragraph, move_block, delete_last, replace_text)
@@ -140,7 +146,7 @@ src/
     common.ts         # заголовки, нормализация текста, слаг и имя файла для форматов
     markdown.ts       # чистый рендерер Markdown: `# Книга`/`## Глава`, имя файла
     docx.ts           # чистый рендерер DOCX через `docx`: Heading1/2, абзацы, MIME/имя
-    renderers.ts      # ExportRenderer, ExportFormat, реестр markdown/docx
+    renderers.ts      # ExportRenderer, реестр markdown/docx; формат из domain/export.ts
     store.ts          # EXPORT_DIR, временный файл 0600, каталог 0700, удаление
   adapters/asr.ts     # ASR: Gemini + один повтор по бюджету p95 + fallback Groq
   adapters/asr-http.ts # ASR-исходы попытки поверх общих HTTP-хелперов
@@ -155,7 +161,8 @@ src/
   adapters/telegram/
     bot.ts            # Bot, long polling, dispatch update без бизнес-логики
     update.ts         # update grammY → IncomingEvent, без сети
-    messaging.ts      # MessagingPort поверх Bot API (send/edit/callback/file)
+    messaging.ts      # MessagingPort поверх Bot API (send/edit/callback/file);
+                      # sendDocument — multipart с MIME рендерера
     texts.ts          # все русские тексты интерфейса (включая шаги меню экспорта)
     keyboards.ts      # главное меню, книги/главы, экспорт, решение по правке
     callback-data.ts  # book:switch, ch:sel|up|dn, edit:confirm|cancel, menu:*, exp:*;
@@ -624,21 +631,27 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   Имя файла — транслит-слаг названия и дата UTC (`moya-kniga-2026-02-14.md` или
   `.docx`), MIME — `text/markdown` либо
   `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
-  отправка идёт через `MessagingPort.sendDocument`. Временный файл пишется в
-  `EXPORT_DIR` (`./data/exports`, файл 0600, каталог 0700) и удаляется в
-  `finally` после отправки и при её ошибке, поэтому мусора в каталоге не
-  остаётся. Пустая книга (нет глав) даёт понятное сообщение без файла;
-  чужая/неизвестная книга или глава — `NotFoundError` до создания файла и без
-  раскрытия данных. В логах только тип экспорта, формат, число глав и объём, без
-  названий и текста рукописи. Тесты — `test/export.test.ts` и
-  `test/export-docx.test.ts` на `pg-mem`, фейковом `MessagingPort` и временном
-  каталоге, без сети и токенов: DOCX распаковывается помощником
-  `test/helpers/zip.ts` (ZIP на `node:zlib`), проверяются
-  `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, well-formed XML,
-  заголовки/текст, имя и MIME, очистка и изоляция. LibreOffice в автоматических
-  гейтах не нужен: ручная проверка открытия Writer без предупреждения о
-  повреждении описана в `app/README.md` и входит в пилотный чек-лист. Зависимость
-  `docx` зафиксирована в `package-lock.json`.
+  отправка идёт через `MessagingPort.sendDocument`, а адаптер Telegram шлёт
+  файл multipart-частью с этим `content-type`, поэтому MIME рендерера доходит
+  до Bot API, а не подменяется `application/octet-stream`. Временный файл
+  пишется в `EXPORT_DIR` (`./data/exports`, файл 0600, каталог 0700) и удаляется
+  в `finally` после отправки и при её ошибке, поэтому мусора в каталоге не
+  остаётся. Пустая книга (нет глав) возвращает `{ kind: "empty-book", message }`
+  без файла и без самостоятельной отправки в чат: сообщение показывает бот
+  (T-014) или TMA (T-013), иначе автор получил бы дубль; текст сообщения —
+  `exportEmptyBookText` в `domain/export.ts`, общий для обоих каналов; чужая или
+  неизвестная книга/глава — `NotFoundError` до создания файла и без раскрытия
+  данных. Сбой доставки сервис оборачивает в `ExportDeliveryError`, поэтому
+  HTTP-слой отвечает `502`, а не выдаёт внешнюю ошибку за внутреннюю.
+  В логах только тип экспорта, формат, число глав и объём, без названий и текста
+  рукописи. Тесты — `test/export.test.ts` и `test/export-docx.test.ts` на
+  `pg-mem`, фейковом `MessagingPort` и временном каталоге, без сети и токенов:
+  DOCX распаковывается помощником `test/helpers/zip.ts` (ZIP на `node:zlib`),
+  проверяются `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`,
+  well-formed XML, заголовки/текст, имя и MIME, очистка и изоляция. LibreOffice
+  в автоматических гейтах не нужен: ручная проверка открытия Writer без
+  предупреждения о повреждении описана в `app/README.md` и входит в пилотный
+  чек-лист. Зависимость `docx` зафиксирована в `package-lock.json`.
 - Меню экспорта (T-014): `/export` и кнопка «📤 Экспорт» показывают только книги
   владельца; шаги идут кнопками `exp:b` → `exp:wb`/`exp:cl` → `exp:c` →
   `exp:f`, и каждый шаг читает объект с `ownerId` (`chapters.getStructure` с
@@ -654,6 +667,41 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   фейковым `MessagingPort` и временным каталогом: полный путь для книги и главы
   в обоих форматах, отмена на трёх шагах, подделанные callback двух авторов и
   пустая книга; сеть, токены и живой Postgres не нужны.
+- Экспорт в API (T-013): `POST /api/export` принимает
+  `{ scope: "book"|"chapter", targetId, format: "markdown"|"docx" }`, требует
+  `Idempotency-Key` и вызывает ту же реализацию `ExportService`, что у бота
+  (в composition root это второй экземпляр с отдельным `MessagingPort` без
+  запуска long polling), с `chatId = author.telegramId`; владелец берётся
+  только из проверенной подписи. Обработчик `http/api/handlers/export.ts`
+  тонкий: разбор тела `exportRequestSchema` из `src/api/contracts.ts`, выбор
+  `exportBook`/`exportChapter`, `summarizeExport` отбрасывает байты файла до
+  HTTP-слоя и маппинг в `exportResponseSchema`. Успех —
+  `{ kind: "sent", filename, format }`: имя и MIME берутся у рендерера MVP,
+  файл уходит в личный чат, а байты, `mimeType` и путь TMA не получает и не
+  скачивает. `MessagingPort.sendDocument` адаптера Telegram передаёт MIME
+  multipart-частью, поэтому `.md` не уходит как `application/octet-stream`.
+  Пустая книга — `{ kind: "empty-book", message }` без пустого файла и без
+  отдельного сообщения в чат; текст живёт в `domain/export.ts`, а не в
+  адаптере Telegram, и одинаков для бота и TMA. Чужая, несуществующая и
+  не-UUID книга/глава — одинаковый `404 not_found` без названий и id; неверный
+  формат/scope и отсутствие ключа — `400 validation_error`; сбой доставки —
+  `502 export_failed` с русским сообщением и освобождённым ключом, причина —
+  `warn` в логе; внутренний сбой (пул, диск, рендерер) — `500 internal_error` с
+  причиной в логе (`describeError`), чтобы не выдавать его за проблему канала;
+  без сервиса экспорта — `503 tma_unavailable`. Экспорт не читает и не пишет
+  активные настройки, текст и `updated_at` рукописи. В composition root (`src/index.ts`)
+  канал доставки — `createTelegramMessagingPort` (экземпляр `Api` без второго
+  long polling) и `createFileExportStorage(config.exportDir)`. Схемы —
+  `exportRequestSchema`, `exportSentResponseSchema`,
+  `exportEmptyBookResponseSchema`, `exportResponseSchema`; значения форматов и
+  целей — `EXPORT_FORMATS`/`EXPORT_SCOPES` в `domain/export.ts`, из них же
+  собраны `zod`-схемы и реестр рендереров. Тесты —
+  `test/api-export.test.ts` (loopback, `pg-mem`, фейковый `MessagingPort`,
+  временный `EXPORT_DIR`): книга и глава в обоих форматах, `chatId` из
+  `telegramId`, ответ без содержимого, пустая книга без сообщения в чат, 404 и
+  два автора, повтор и `409 busy`, `502` и очистка временного файла,
+  `500` с причиной в логе, `503` без сервиса, экспорт без активной книги и
+  главы, неизменность активных настроек и `updated_at`; сеть и токены не нужны.
 
 ## Документация
 

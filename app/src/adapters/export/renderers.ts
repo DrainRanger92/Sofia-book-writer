@@ -6,7 +6,8 @@
  * файла. Markdown отдаёт UTF-8 строку, DOCX — OOXML-архив; оба варианта
  * асинхронные, потому что `Packer.toBuffer` у `docx` асинхронный.
  */
-import type { ExportScope, RenderableChapter } from "./common.js";
+import type { ExportFormat, ExportScope } from "../../domain/export.js";
+import type { RenderableChapter } from "./common.js";
 import {
   DOCX_EXTENSION,
   DOCX_MIME_TYPE,
@@ -23,7 +24,10 @@ import {
 } from "./markdown.js";
 
 /** Формат файла в меню экспорта (T-014) и в сервисе. */
-export type ExportFormat = "markdown" | "docx";
+export type { ExportFormat } from "../../domain/export.js";
+
+/** Проверка формата — доменное правило, общее с контрактом HTTP API. */
+export { isExportFormat } from "../../domain/export.js";
 
 /** Всё, что сервису экспорта нужно знать о формате. */
 export interface ExportRenderer {
@@ -60,17 +64,11 @@ const docxRenderer: ExportRenderer = {
   fileName: docxFileName,
 };
 
-/** Рендереры по формату; ключи совпадают с `ExportFormat`. */
+/**
+ * Рендереры по формату; ключи совпадают с `ExportFormat`, поэтому новый формат
+ * в `domain/export.ts` не скомпилируется без записи в реестре.
+ */
 export const EXPORT_RENDERERS: Readonly<Record<ExportFormat, ExportRenderer>> = {
   markdown: markdownRenderer,
   docx: docxRenderer,
 };
-
-/**
- * Проверка формата из недоверенного источника (callback меню экспорта, T-014).
- * Формат приходит из update, поэтому реестр индексируется только после этой
- * проверки; сюда попадают ровно `markdown` и `docx`.
- */
-export function isExportFormat(value: string): value is ExportFormat {
-  return value === "markdown" || value === "docx";
-}

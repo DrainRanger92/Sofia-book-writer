@@ -16,6 +16,12 @@ import {
   editPreviewFragmentSchema,
   type EditPreviewFragment,
 } from "../domain/edit-preview.js";
+import {
+  EXPORT_FORMATS,
+  EXPORT_SCOPES,
+  type ExportFormat,
+  type ExportScope,
+} from "../domain/export.js";
 import { TITLE_MAX_LENGTH } from "../domain/title.js";
 
 /** Предел названия книги/главы — тот же, что у схемы БД (`char_length(btrim(...))`). */
@@ -412,3 +418,82 @@ export const editUndoResponseSchema = z.object({
 });
 
 export type EditUndoResponse = z.output<typeof editUndoResponseSchema>;
+
+/**
+ * Экспорт TMA (T-013): `POST /api/export` отправляет файл в личный чат автора.
+ *
+ * TMA выбирает только цель и формат: `scope: "book"|"chapter"`, `targetId` и
+ * `format: "markdown"|"docx"`. Владелец берётся из проверенной подписи, поэтому
+ * `ownerId` в теле нет. Успех возвращает имя файла и формат, но не содержимое:
+ * файл приходит в чат бота, и мини-приложение его не скачивает. Пустая книга —
+ * отдельный результат с готовым сообщением для UI, без пустого файла.
+ */
+export const EXPORT_SCOPE_MESSAGE = "Выберите, что экспортировать: книгу или главу.";
+export const EXPORT_TARGET_MESSAGE = "Выберите книгу или главу.";
+export const EXPORT_FORMAT_MESSAGE = "Выберите формат: Markdown или DOCX.";
+
+/** Что экспортируем: всю книгу или одну главу. */
+export const exportScopeSchema = z.enum(EXPORT_SCOPES, {
+  error: EXPORT_SCOPE_MESSAGE,
+});
+
+/** Тип цели совпадает с доменным `ExportScope`, а не дублирует литералы. */
+export type ApiExportScope = ExportScope;
+
+/**
+ * Формат файла; значения берутся из доменного `EXPORT_FORMATS`, поэтому новый
+ * формат нельзя добавить в API, не добавив рендерер в реестр.
+ */
+export const exportFormatSchema = z.enum(EXPORT_FORMATS, {
+  error: EXPORT_FORMAT_MESSAGE,
+});
+
+export type ApiExportFormat = ExportFormat;
+
+/**
+ * Идентификатор цели экспорта. Не-UUID проверяется обработчиком и даёт тот же
+ * `404 not_found`, что чужая книга/глава: клиент не узнаёт, существует ли id и
+ * верного ли он формата.
+ */
+export const exportTargetIdSchema = z.string().uuid();
+
+/** Тело `POST /api/export`: цель и формат, без владельца и служебных полей. */
+export const exportRequestSchema = z.object(
+  {
+    scope: exportScopeSchema,
+    targetId: z
+      .string({ error: EXPORT_TARGET_MESSAGE })
+      .min(1, EXPORT_TARGET_MESSAGE),
+    format: exportFormatSchema,
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type ExportRequest = z.output<typeof exportRequestSchema>;
+
+/** Файл отправлен в чат бота: только имя и формат, без байтов и MIME. */
+export const exportSentResponseSchema = z.object({
+  kind: z.literal("sent"),
+  filename: z.string().min(1),
+  format: exportFormatSchema,
+});
+
+export type ExportSentResponse = z.output<typeof exportSentResponseSchema>;
+
+/** Пустая книга: готовое сообщение для TMA, файл и сообщение в чат не создаются. */
+export const exportEmptyBookResponseSchema = z.object({
+  kind: z.literal("empty-book"),
+  message: z.string().min(1),
+});
+
+export type ExportEmptyBookResponse = z.output<
+  typeof exportEmptyBookResponseSchema
+>;
+
+/** Ответ `POST /api/export`: отправлено или пустая книга. */
+export const exportResponseSchema = z.discriminatedUnion("kind", [
+  exportSentResponseSchema,
+  exportEmptyBookResponseSchema,
+]);
+
+export type ExportResponse = z.output<typeof exportResponseSchema>;

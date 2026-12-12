@@ -259,6 +259,24 @@ curl http://127.0.0.1:3000/ready
   отказ его не содержат. Схемы — `editApplyResponseSchema`,
   `editRejectResponseSchema` и `editUndoResponseSchema` в
   `src/api/contracts.ts`.
+- Экспорт: `POST /api/export` принимает
+  `{ scope: "book"|"chapter", targetId, format: "markdown"|"docx" }` и требует
+  `Idempotency-Key`. Владелец берётся только из подписи, а файл уходит в личный
+  чат автора (`chatId = telegramId`): TMA не получает содержимое и не скачивает
+  его. Успех — `{ kind: "sent", filename, format }`; имя и MIME — из рендерера
+  MVP (`.md`/`text/markdown` или `.docx`/OOXML), и адаптер Telegram передаёт MIME
+  multipart-частью, поэтому файл не уходит как `application/octet-stream`.
+  Пустая книга возвращает `{ kind: "empty-book", message }` без пустого файла и
+  без отдельного сообщения в чат: текст показывает мини-приложение. Экспорт не
+  требует активной книги или главы и не меняет активные настройки, текст и
+  `updated_at` рукописи. Чужая, несуществующая и не-UUID цель даёт одинаковый
+  `404 not_found` без названий и id; неверный формат — `400 validation_error`;
+  сбой доставки — `502 export_failed` с русским сообщением; внутренняя ошибка
+  (пул, диск, рендерер) — `500 internal_error` с причиной в логе, а без сервиса
+  экспорта — `503 tma_unavailable`. Схемы запроса и ответа —
+  `exportRequestSchema` и `exportResponseSchema` в `src/api/contracts.ts`;
+  значения форматов и целей — `EXPORT_FORMATS`/`EXPORT_SCOPES` в
+  `src/domain/export.ts`.
 - Origin: `POST`/`PATCH`/`DELETE` принимаются только с `Origin`, равным origin
   `TMA_PUBLIC_URL`; чужой или отсутствующий Origin даёт `403`. `GET` без Origin
   допускается. Если `TMA_PUBLIC_URL` не задан, `/api` отвечает

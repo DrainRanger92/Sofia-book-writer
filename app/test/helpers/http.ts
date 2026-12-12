@@ -19,6 +19,7 @@ import type { BookService } from "../../src/services/books.js";
 import type { ChapterService } from "../../src/services/chapters.js";
 import type { DictationService } from "../../src/services/dictation.js";
 import type { EditService } from "../../src/services/edits.js";
+import type { ExportService } from "../../src/services/export.js";
 import { createSessionService, type SessionService } from "../../src/services/session.js";
 import { TEST_BOT_TOKEN, TEST_PUBLIC_URL } from "./init-data.js";
 import type { TestApp } from "./services.js";
@@ -93,6 +94,8 @@ export interface TestServerOptions {
   dictation?: DictationService;
   /** Предпросмотр правки TMA (T-011): тот же сервис, что у бота. */
   edits?: EditService;
+  /** Экспорт TMA (T-013): настоящий сервис с фейковым `MessagingPort`. */
+  exporter?: ExportService;
   /** Каталог временных загрузок аудио: тест проверяет его пустоту. */
   uploadTmpDir?: string;
   /** Короткий таймаут загрузки для проверки `408` без ожидания 180 с. */
@@ -140,6 +143,7 @@ export async function startTestServer(
       ...(chapters === undefined ? {} : { chapters }),
       ...(options.dictation === undefined ? {} : { dictation: options.dictation }),
       ...(options.edits === undefined ? {} : { edits: options.edits }),
+      ...(options.exporter === undefined ? {} : { exporter: options.exporter }),
       ...(options.uploadTmpDir === undefined ? {} : { uploadTmpDir: options.uploadTmpDir }),
       ...(options.audioBodyTimeoutMs === undefined
         ? {}

@@ -5,6 +5,7 @@
  * ключей: для чужого и несуществующего объекта ответ одинаковый.
  */
 import {
+  ExportDeliveryError,
   NotFoundError,
   PlanningError,
   TranscriptionError,
@@ -59,6 +60,13 @@ export const EDIT_NOT_ACTIVE_CHAPTER_MESSAGE =
 export const CHAPTER_CHANGED_MESSAGE =
   "Глава изменилась после правки. Отмена невозможна.";
 export const NOTHING_TO_UNDO_MESSAGE = "Нечего отменять.";
+
+/**
+ * Экспорт TMA (T-013). Ошибка отправки файла в чат — внешний сбой, а не ошибка
+ * запроса: `502` с русским текстом, без названия книги, пути и деталей Telegram.
+ */
+export const EXPORT_FAILED_MESSAGE =
+  "Не удалось отправить файл в чат. Попробуйте ещё раз.";
 
 /** Единый конверт ошибки API: `{ error: { code, message } }`. */
 export interface ApiErrorEnvelope {
@@ -120,6 +128,13 @@ export function describeHttpError(error: unknown): HttpErrorDescription {
       status: 502,
       code: "planning_failed",
       message: "Не удалось получить ответ модели.",
+    };
+  }
+  if (error instanceof ExportDeliveryError) {
+    return {
+      status: 502,
+      code: "export_failed",
+      message: EXPORT_FAILED_MESSAGE,
     };
   }
   return {

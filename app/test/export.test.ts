@@ -18,6 +18,7 @@ import {
   type ExportStorageFs,
 } from "../src/adapters/export/store.js";
 import { NotFoundError, ValidationError } from "../src/domain/errors.js";
+import { summarizeExport } from "../src/domain/export.js";
 import type { ExportFormat } from "../src/adapters/export/renderers.js";
 import type { Author, Book, Chapter } from "../src/domain/types.js";
 import { createExportService, type ExportService } from "../src/services/export.js";
@@ -296,17 +297,19 @@ describe("ExportService (T-012)", () => {
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 
-  it("пустую книгу отдаёт сообщением, без пустого файла", async () => {
+  it("пустую книгу отдаёт сообщением, без пустого файла и без сообщения в чат", async () => {
     const book = await app.books.createBook(author.id, "Пустая книга");
 
     const result = await service.exportBook(author.id, CHAT_ID, book.id);
 
-    expect(result).toEqual({ kind: "empty-book", bookTitle: "Пустая книга" });
+    expect(result).toEqual({
+      kind: "empty-book",
+      bookTitle: "Пустая книга",
+      message: expect.stringContaining("нет глав"),
+    });
+    // Сервис не пишет в чат: сообщение покажет вызывающая сторона (бот или TMA).
+    expect(messaging.sent).toHaveLength(0);
     expect(messaging.documents).toHaveLength(0);
-    const message = messaging.lastMessage();
-    expect(message?.chatId).toBe(CHAT_ID);
-    expect(message?.text).toContain("нет глав");
-    expect(message?.text).toContain("Пустая книга");
     await expect(readdir(directory)).resolves.toEqual([]);
   });
 
@@ -349,5 +352,37 @@ describe("ExportService (T-012)", () => {
     expect(messaging.documents).toHaveLength(0);
     expect(messaging.sent).toHaveLength(0);
     await expect(readdir(directory)).resolves.toEqual([]);
+  });
+
+  it("неизвестный формат пустой книги — ValidationError, а не empty-book", async () => {
+    const book = await app.books.createBook(author.id, "Пустая книга");
+
+    // Формат проверяется до ветки «нет глав»: контракт сервиса не зависит от
+    // содержимого книги, иначе ошибка запроса маскировалась бы пустым ответом.
+    await expect(
+      service.exportBook(author.id, CHAT_ID, book.id, "pdf" as ExportFormat),
+    ).rejects.toBeInstanceOf(ValidationError);
+
+    expect(messaging.documents).toHaveLength(0);
+    expect(messaging.sent).toHaveLength(0);
+    await expect(readdir(directory)).resolves.toEqual([]);
+  });
+
+  it("summary для HTTP не содержит байтов файла", async () => {
+    const { book } = await createBookWithChapters("Книга", [
+      { title: "Глава", text: "Текст." },
+    ]);
+
+    const result = await service.exportBook(author.id, CHAT_ID, book.id);
+    const summary = summarizeExport(result);
+
+    // HTTP-слой получает только имя, формат и MIME: содержимое остаётся в сервисе.
+    expect(summary).toEqual({
+      kind: "sent",
+      format: "markdown",
+      filename: `kniga-${DATE}.md`,
+      mimeType: MARKDOWN_MIME_TYPE,
+    });
+    expect(summary).not.toHaveProperty("data");
   });
 });
