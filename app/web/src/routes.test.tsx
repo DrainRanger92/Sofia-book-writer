@@ -1,18 +1,75 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { ApiClient } from "./api/client";
+import { ApiClientProvider } from "./api/context";
+import { createAppQueryClient } from "./api/query";
 import { PATHS, routes } from "./routes";
 
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
 const EDIT_ID = "33333333-3333-4333-8333-333333333333";
 
+/**
+ * Фейковый API: пустой список книг, пустая структура главам и текст одной главы,
+ * сеть не используется. Ответ зависит от пути, поэтому экраны «Главы» и «Глава»
+ * получают валидные данные, а не список книг.
+ */
+const fakeClient = (): ApiClient =>
+  new ApiClient({
+    getInitData: () => "test-init-data",
+    fetchImpl: async (input) => {
+      const url = String(input);
+      let body: string;
+      if (/^\/api\/books\/[^/]+\/chapters$/u.test(url)) {
+        body = JSON.stringify({
+          book: {
+            id: BOOK_ID,
+            title: "Тестовая книга",
+            isActive: true,
+            createdAt: "2026-02-14T10:00:00.000Z",
+          },
+          activeChapterId: null,
+          chapters: [],
+          totalWords: 0,
+        });
+      } else if (/^\/api\/chapters\/[^/]+$/u.test(url)) {
+        body = JSON.stringify({
+          book: {
+            id: BOOK_ID,
+            title: "Тестовая книга",
+            isActive: true,
+            createdAt: "2026-02-14T10:00:00.000Z",
+          },
+          chapter: {
+            id: CHAPTER_ID,
+            title: "Тестовая глава",
+            position: 0,
+            text: "Текст главы.",
+            wordCount: 2,
+          },
+          activeChapterId: CHAPTER_ID,
+        });
+      } else {
+        body = JSON.stringify({ books: [], activeBookId: null });
+      }
+      return { ok: true, status: 200, text: async () => body } as Response;
+    },
+  });
+
 async function open(path: string): Promise<ReturnType<typeof createMemoryRouter>> {
   // В одном тесте проверяется несколько путей — предыдущий рендер снимаем,
   // чтобы заголовки не дублировались в DOM.
   cleanup();
   const router = createMemoryRouter(routes, { initialEntries: [path] });
-  render(<RouterProvider router={router} />);
+  render(
+    <ApiClientProvider client={fakeClient()}>
+      <QueryClientProvider client={createAppQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ApiClientProvider>,
+  );
   return router;
 }
 
@@ -60,12 +117,24 @@ describe("маршруты мини-приложения", () => {
   it("открывает экран «Главы» с возвратом к книгам", async () => {
     await open(PATHS.chapters(BOOK_ID));
     expect(await screen.findByRole("heading", { level: 1, name: "Главы" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Назад" })).toHaveAttribute("href", PATHS.books);
+    expect(await screen.findByText("Тестовая книга")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Назад к книгам" })).toHaveAttribute(
+      "href",
+      PATHS.books,
+    );
   });
 
-  it("открывает экран «Глава»", async () => {
+  it("открывает экран «Глава» с возвратом к главам книги", async () => {
     await open(PATHS.chapter(CHAPTER_ID));
+
     expect(await screen.findByRole("heading", { level: 1, name: "Глава" })).toBeInTheDocument();
+    // Название главы и книги приходят из GET /api/chapters/:chapterId.
+    expect(await screen.findByText("Тестовая глава")).toBeInTheDocument();
+    expect(screen.getByText("Тестовая книга")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Назад к главам книги" })).toHaveAttribute(
+      "href",
+      PATHS.chapters(BOOK_ID),
+    );
   });
 
   it("открывает диктовку с возвратом к главе", async () => {

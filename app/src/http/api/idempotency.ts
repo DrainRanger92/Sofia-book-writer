@@ -28,6 +28,16 @@ import type { ApiHandler, ApiRequestContext, ApiResponse } from "./router.js";
 /** Заголовок ключа; node приводит имена заголовков к нижнему регистру. */
 export const IDEMPOTENCY_KEY_HEADER = "idempotency-key";
 
+/**
+ * Дочитывает тело, которое обработчик уже не будет читать (повтор, `busy`,
+ * `conflict`): большой запрос не должен обрываться сбросом соединения.
+ */
+function drainRequest(context: ApiRequestContext): void {
+  if (!context.request.readableEnded) {
+    context.request.resume();
+  }
+}
+
 export interface IdempotentRoute {
   method: string;
   /** Шаблон пути, а не запрошенный URL: в `api_requests.route` нет id объектов. */
@@ -96,16 +106,22 @@ export async function handleIdempotentRequest(
   const { context, route, authorId, key, service, handler } = options;
   if (service === undefined) {
     // Без базы негде хранить ключи: создающие операции недоступны целиком.
+    drainRequest(context);
     throw new ApiError(503, "tma_unavailable", TMA_UNAVAILABLE_MESSAGE);
   }
 
   const decision = await service.begin(authorId, key, route);
   switch (decision.kind) {
     case "replay":
+      // Обработчик не выполняется и тело не читает: загрузку аудио в 20 МБ
+      // нужно дренировать, иначе клиент получит сброс соединения.
+      drainRequest(context);
       return { status: decision.status, body: decision.response };
     case "busy":
+      drainRequest(context);
       throw new ApiError(409, "busy", IDEMPOTENCY_BUSY_MESSAGE);
     case "conflict":
+      drainRequest(context);
       throw new ApiError(409, "idempotency_conflict", IDEMPOTENCY_CONFLICT_MESSAGE);
     case "execute": {
       let result: ApiResponse;

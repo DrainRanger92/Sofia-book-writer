@@ -113,6 +113,45 @@ export async function main(): Promise<void> {
     authors === undefined || books === undefined || chapters === undefined
       ? undefined
       : createSessionService({ authors, books, chapters });
+  // ASR и LLM — адаптеры с инъекцией fetch: в приложении сеть, в тестах фейк.
+  // Один экземпляр на процесс: им пользуются и бот, и HTTP API.
+  const asr = createAsrAdapter({ config, fetch: globalThis.fetch, logger });
+  const llm = createLlmAdapter({ config, fetch: globalThis.fetch, logger });
+  // Один слой доступности аудио для диктовки и правок: TTL проверяется до ASR
+  // в обоих сценариях.
+  const audio =
+    repositories === undefined
+      ? undefined
+      : createAudioService({ audioFiles: repositories.audioFiles });
+  // Блокировка «одна диктовка на автора» общая для бота и TMA: каналы делят
+  // её в одном процессе, поэтому два одновременных запроса не перемешают текст.
+  const dictationInFlight = new Set<string>();
+  // Диктовка TMA (T-010): то же аудиохранилище, те же ASR/LLM и главы, что у
+  // бота. Вход — сырое тело запроса, поэтому MessagingPort здесь не нужен.
+  const apiDictation =
+    repositories === undefined ||
+    audioStorage === undefined ||
+    audio === undefined ||
+    chapters === undefined
+      ? undefined
+      : createDictationService({
+          intake: createIntakeService({
+            audioFiles: repositories.audioFiles,
+            storage: audioStorage,
+            logger,
+            audioTtlHours: config.audioTtlHours,
+          }),
+          audio,
+          asr,
+          llm,
+          chapters,
+          fragments: repositories.fragments,
+          runs: repositories.dictationRuns,
+          pending: repositories.pendingDictations,
+          pendingTtlMinutes: config.pendingTtlMinutes,
+          inFlight: dictationInFlight,
+          logger,
+        });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
 
@@ -126,6 +165,7 @@ export async function main(): Promise<void> {
       ...(authors === undefined ? {} : { authors }),
       ...(books === undefined ? {} : { books }),
       ...(chapters === undefined ? {} : { chapters }),
+      ...(apiDictation === undefined ? {} : { dictation: apiDictation }),
       ...(repositories === undefined ? {} : { apiRequests: repositories.apiRequests }),
     });
   } catch (error) {
@@ -165,13 +205,11 @@ export async function main(): Promise<void> {
     repositories !== undefined &&
     transactions !== undefined &&
     audioStorage !== undefined &&
+    audio !== undefined &&
     authors !== undefined &&
     books !== undefined &&
     chapters !== undefined
   ) {
-    // ASR и LLM — адаптеры с инъекцией fetch: в приложении сеть, в тестах фейк.
-    const asr = createAsrAdapter({ config, fetch: globalThis.fetch, logger });
-    const llm = createLlmAdapter({ config, fetch: globalThis.fetch, logger });
     bot = createTelegramBot({
       token: plan.token,
       logger,
@@ -183,9 +221,6 @@ export async function main(): Promise<void> {
           logger,
           audioTtlHours: config.audioTtlHours,
         });
-        // Один слой доступности аудио для диктовки и правок: TTL проверяется
-        // до ASR в обоих сценариях.
-        const audio = createAudioService({ audioFiles: repositories.audioFiles });
         return createRouter({
           authors,
           books,
@@ -200,6 +235,7 @@ export async function main(): Promise<void> {
             runs: repositories.dictationRuns,
             pending: repositories.pendingDictations,
             pendingTtlMinutes: config.pendingTtlMinutes,
+            inFlight: dictationInFlight,
             logger,
           }),
           edits: createEditService({

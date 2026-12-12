@@ -74,6 +74,34 @@ export function isVoiceDurationAllowed(durationSec: number): boolean {
 }
 
 /**
+ * Длительность загруженного из TMA аудио: 1…600 с. Пустая запись (0 с) — не
+ * диктовка, поэтому нижняя граница строгая, в отличие от голосового Telegram,
+ * где `duration` может быть 0 у слишком короткого сообщения.
+ */
+export function isAudioUploadDurationAllowed(durationSec: number): boolean {
+  return (
+    Number.isInteger(durationSec) &&
+    durationSec >= 1 &&
+    durationSec <= MAX_VOICE_DURATION_SEC
+  );
+}
+
+/** MIME-типы, которые TMA присылает из MediaRecorder: только они принимаются. */
+export const TMA_AUDIO_MIME_TYPES = ["audio/webm", "audio/mp4", "audio/ogg"] as const;
+
+/**
+ * Нормализует `Content-Type` загрузки: отбрасывает параметры (`;codecs=opus`),
+ * регистр и пробелы. `null` — тип не поддерживается: тело не читается и файл не
+ * создаётся.
+ */
+export function normalizeAudioMimeType(raw: string | null | undefined): string | null {
+  const normalized = (raw ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  return (TMA_AUDIO_MIME_TYPES as readonly string[]).includes(normalized)
+    ? normalized
+    : null;
+}
+
+/**
  * Длительность из update: Telegram присылает целые секунды, но для защиты от
  * мусора значение приводится к целому и неотрицательному виду.
  */

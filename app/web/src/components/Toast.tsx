@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export type ToastTone = "info" | "error";
 
 export interface ToastProps {
-  message?: string;
+  message?: string | undefined;
   tone?: ToastTone;
   onClose?: () => void;
 }

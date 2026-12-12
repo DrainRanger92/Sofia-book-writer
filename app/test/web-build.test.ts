@@ -149,19 +149,33 @@ describe("исходники UI: границы адаптера и безопа
     }
   });
 
-  it("все экраны объявлены в routes.tsx с русскими заголовками", () => {
+  it("все экраны объявлены в routes.tsx, а URL-пути — в paths.ts", () => {
     const routes = readText(join(WEB_ROOT, "src", "routes.tsx"));
+    const paths = readText(join(WEB_ROOT, "src", "paths.ts"));
+
+    // Шаблоны маршрутов с параметрами остаются в таблице маршрутов.
+    for (const path of [
+      "/books/:bookId/chapters",
+      "/chapters/:chapterId",
+      "/chapters/:chapterId/dictate",
+      "/chapters/:chapterId/edit",
+      "/edits/:editId",
+    ]) {
+      expect(routes).toContain(`"${path}"`);
+    }
+    expect(routes).toContain('path: "*"');
+    expect(routes).toContain("PATHS.books");
+    expect(routes).toContain("PATHS.export");
+
+    // Ссылки экранов строятся из PATHS, а не из строк по месту.
     for (const path of [
       '"/books"',
-      '"/books/:bookId/chapters"',
-      '"/chapters/:chapterId"',
-      '"/chapters/:chapterId/dictate"',
-      '"/chapters/:chapterId/edit"',
-      '"/edits/:editId"',
       '"/export"',
-      '"*"',
+      "`/books/${bookId}/chapters`",
+      "`/chapters/${chapterId}`",
+      "`/edits/${editId}`",
     ]) {
-      expect(routes).toContain(path);
+      expect(paths).toContain(path);
     }
   });
 });

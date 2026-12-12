@@ -78,6 +78,15 @@ export interface ApiRequestOptions {
   headers?: Readonly<Record<string, string>>;
 }
 
+/**
+ * Опции запроса для модулей API экранов: сейчас только `AbortSignal`, который
+ * передаёт TanStack Query при уходе с экрана. Общий тип, чтобы `books.ts` и
+ * `chapters.ts` не дублировали форму и её не пришлось править в двух местах.
+ */
+export interface RequestOptions {
+  signal?: AbortSignal;
+}
+
 export interface ApiClientOptions {
   /** Тот же origin по умолчанию; в dev:web запросы проксирует Vite. */
   baseUrl?: string;

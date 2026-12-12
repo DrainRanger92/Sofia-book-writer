@@ -1,4 +1,4 @@
-import { useId, type ChangeEvent, type ReactNode } from "react";
+import { useId, type ChangeEvent, type ReactNode, type Ref } from "react";
 
 export interface FieldProps {
   label: string;
@@ -6,7 +6,7 @@ export interface FieldProps {
   onChange: (value: string) => void;
   placeholder?: string;
   hint?: string;
-  error?: string;
+  error?: string | undefined;
   multiline?: boolean;
   rows?: number;
   maxLength?: number;
@@ -14,6 +14,8 @@ export interface FieldProps {
   required?: boolean;
   name?: string;
   inputMode?: "text" | "numeric" | "tel" | "url";
+  /** Ссылка на поле ввода: экран может вернуть фокус, не теряя ввод. */
+  inputRef?: Ref<HTMLInputElement | HTMLTextAreaElement>;
 }
 
 /**
@@ -35,6 +37,7 @@ export function Field({
   required = false,
   name,
   inputMode,
+  inputRef,
 }: FieldProps): ReactNode {
   const id = useId();
   const hintId = hint ? `${id}-hint` : undefined;
@@ -62,9 +65,18 @@ export function Field({
         {label}
       </label>
       {multiline ? (
-        <textarea {...shared} rows={rows} />
+        <textarea
+          {...shared}
+          ref={inputRef as Ref<HTMLTextAreaElement>}
+          rows={rows}
+        />
       ) : (
-        <input {...shared} type="text" inputMode={inputMode} />
+        <input
+          {...shared}
+          ref={inputRef as Ref<HTMLInputElement>}
+          type="text"
+          inputMode={inputMode}
+        />
       )}
       {error ? (
         <p className="field__error" id={errorId} role="alert">

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Navigate, useParams, type RouteObject } from "react-router-dom";
 import { isUuid } from "./lib/uuid";
+import { FALLBACK_PATH, PATHS } from "./paths";
 import { BooksScreen } from "./screens/BooksScreen";
 import { ChapterScreen } from "./screens/ChapterScreen";
 import { ChaptersScreen } from "./screens/ChaptersScreen";
@@ -17,18 +18,7 @@ import { ExportScreen } from "./screens/ExportScreen";
  *   отправляет на ближайший родительский экран, а не показывает пустоту;
  * - у каждого экрана есть возврат к родителю.
  */
-export const PATHS = {
-  books: "/books",
-  chapters: (bookId: string) => `/books/${bookId}/chapters`,
-  chapter: (chapterId: string) => `/chapters/${chapterId}`,
-  dictate: (chapterId: string) => `/chapters/${chapterId}/dictate`,
-  edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
-  editPreview: (editId: string) => `/edits/${editId}`,
-  export: "/export",
-} as const;
-
-/** Родительский экран для невалидного id — ближайший объявленный маршрут. */
-export const FALLBACK_PATH = PATHS.books;
+export { FALLBACK_PATH, PATHS } from "./paths";
 
 interface GuardProps {
   children: ReactNode;

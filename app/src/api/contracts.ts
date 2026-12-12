@@ -11,10 +11,14 @@
  * первое сообщение `zod` как текст ошибки `400`, а не технический код.
  */
 import { z } from "zod";
+import { MAX_VOICE_DURATION_SEC } from "../domain/audio.js";
 import { TITLE_MAX_LENGTH } from "../domain/title.js";
 
 /** Предел названия книги/главы — тот же, что у схемы БД (`char_length(btrim(...))`). */
 export const BOOK_TITLE_MAX_LENGTH = TITLE_MAX_LENGTH;
+
+/** Предел длительности загрузки TMA: те же 600 с, что и у голосового бота. */
+export const MAX_AUDIO_UPLOAD_DURATION_SEC = MAX_VOICE_DURATION_SEC;
 
 export const BOOK_TITLE_REQUIRED_MESSAGE = "Введите название книги.";
 export const BOOK_TITLE_TOO_LONG_MESSAGE = `Название книги длиннее ${BOOK_TITLE_MAX_LENGTH} символов.`;
@@ -220,3 +224,103 @@ export const chapterTextResponseSchema = z.object({
 });
 
 export type ChapterTextResponse = z.output<typeof chapterTextResponseSchema>;
+
+/**
+ * Диктовка TMA (T-010): голос телом запроса и текст.
+ *
+ * Голосовой запрос — сырое аудио, поэтому вместо JSON-схемы проверяются
+ * заголовки: `Content-Type` (только `audio/webm`, `audio/mp4`, `audio/ogg`,
+ * параметры `codecs` отбрасываются) и `X-Audio-Duration-Sec` (1…600, из
+ * таймера MediaRecorder). Пустое тело — отказ, а не пустая диктовка.
+ *
+ * Успешный ответ общий для голоса и текста: обновлённая глава с полным текстом
+ * и объёмом, число добавленных слов и статус. Если активной главы нет, текст
+ * сохраняется в `pending_dictations`, `chapter` равен `null`, а `pending`
+ * сообщает TTL — его применяет `POST /api/dictation/pending/apply`.
+ */
+export const AUDIO_DURATION_HEADER = "x-audio-duration-sec";
+
+export const DICTATION_TEXT_REQUIRED_MESSAGE = "Введите текст.";
+export const AUDIO_DURATION_MESSAGE = "Длительность записи — от 1 до 600 секунд.";
+export const AUDIO_MIME_MESSAGE =
+  "Поддерживаются записи audio/webm, audio/mp4 и audio/ogg.";
+export const AUDIO_EMPTY_MESSAGE = "Запись пустая. Попробуйте ещё раз.";
+export const PENDING_CHAPTER_MESSAGE = "Выберите главу.";
+
+/** Длительность голосовой загрузки: целые секунды 1…600 из заголовка. */
+export const audioDurationHeaderSchema = z.coerce
+  .number({ error: AUDIO_DURATION_MESSAGE })
+  .int(AUDIO_DURATION_MESSAGE)
+  .min(1, AUDIO_DURATION_MESSAGE)
+  .max(MAX_AUDIO_UPLOAD_DURATION_SEC, AUDIO_DURATION_MESSAGE);
+
+/** `{ text }` текстовой диктовки: пустой текст — `400 validation_error`. */
+export const dictationTextRequestSchema = z.object(
+  {
+    text: z
+      .string({ error: DICTATION_TEXT_REQUIRED_MESSAGE })
+      .trim()
+      .min(1, DICTATION_TEXT_REQUIRED_MESSAGE),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type DictationTextRequest = z.output<typeof dictationTextRequestSchema>;
+
+/** Итог успешной диктовки: текст в главе или в `pending_dictations`. */
+export const dictationOutcomeSchema = z.enum(["ok", "pending"]);
+
+export type DictationOutcome = z.output<typeof dictationOutcomeSchema>;
+
+/** Отложенный текст в ответе: когда истекает TTL и сколько в нём слов. */
+export const pendingDictationInfoSchema = z.object({
+  expiresAt: z.string(),
+  words: z.number().int().nonnegative(),
+});
+
+export type PendingDictationInfo = z.output<typeof pendingDictationInfoSchema>;
+
+/**
+ * Ответ `POST /api/dictation/text|audio`: `chapter` — обновлённая глава при
+ * `status: "ok"`, `pending` — сохранённый текст при `status: "pending"`.
+ * Аудио и путь к файлу в ответ не входят.
+ */
+export const dictationResponseSchema = z.object({
+  status: dictationOutcomeSchema,
+  addedWords: z.number().int().nonnegative(),
+  chapter: apiChapterTextSchema.nullable(),
+  pending: pendingDictationInfoSchema.nullable(),
+});
+
+export type DictationResponse = z.output<typeof dictationResponseSchema>;
+
+/** `GET /api/dictation/pending`: есть ли у автора отложенный текст. */
+export const pendingDictationStateSchema = z.object({
+  kind: z.enum(["none", "active", "expired"]),
+  /** Когда текст перестанет применяться; `null` — текста нет. */
+  expiresAt: z.string().nullable(),
+});
+
+export type PendingDictationState = z.output<typeof pendingDictationStateSchema>;
+
+/** `POST /api/dictation/pending/apply`: глава, к которой применяется текст. */
+export const pendingApplyRequestSchema = z.object(
+  { chapterId: z.string({ error: PENDING_CHAPTER_MESSAGE }).uuid(PENDING_CHAPTER_MESSAGE) },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type PendingApplyRequest = z.output<typeof pendingApplyRequestSchema>;
+
+/**
+ * Ответ применения отложенного текста: `applied` возвращает обновлённую главу,
+ * `expired` — просроченный TTL (глава не менялась), `none` — применять нечего
+ * (уже применено или текста не было).
+ */
+export const pendingApplyResponseSchema = z.object({
+  kind: z.enum(["applied", "expired", "none"]),
+  chapter: apiChapterTextSchema.nullable(),
+  addedWords: z.number().int().nonnegative(),
+  expiresAt: z.string().nullable(),
+});
+
+export type PendingApplyResponse = z.output<typeof pendingApplyResponseSchema>;

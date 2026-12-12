@@ -12,6 +12,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import type { Config } from "../config.js";
 import type { ReadinessProbe } from "../db/readiness.js";
 import type { Logger } from "../logging.js";
@@ -19,6 +20,7 @@ import type { ApiRequestRepository } from "../ports/repositories.js";
 import type { AuthorService } from "../services/authors.js";
 import type { BookService } from "../services/books.js";
 import type { ChapterService } from "../services/chapters.js";
+import type { DictationService } from "../services/dictation.js";
 import type { SessionService } from "../services/session.js";
 import {
   METHOD_NOT_ALLOWED_MESSAGE,
@@ -42,9 +44,18 @@ export interface AppServerDependencies {
   books?: BookService;
   /** Главы автора для `/api/books/:bookId/chapters` и `/api/chapters/*`. */
   chapters?: ChapterService;
+  /** Диктовка для `/api/dictation/*` (T-010). */
+  dictation?: DictationService;
   /** Хранилище ключей идемпотентности; без базы отсутствует. */
   apiRequests?: ApiRequestRepository;
-  /** Подмена таблицы маршрутов для тестов (диктовка/правки/экспорт — T-010, T-011, T-013). */
+  /**
+   * Каталог временных загрузок аудио. По умолчанию `AUDIO_DIR/incoming`:
+   * `.part`-файл удаляется до ответа, поэтому каталог остаётся пустым.
+   */
+  uploadTmpDir?: string;
+  /** Инъекция таймаута загрузки аудио для тестов; по умолчанию 180 с. */
+  audioBodyTimeoutMs?: number;
+  /** Подмена таблицы маршрутов для тестов (правки/экспорт — T-011, T-013). */
   routes?: readonly ApiRoute[];
   logger: Logger;
   /** Инъекция часов для тестов. */
@@ -167,7 +178,10 @@ function toApiDependencies(deps: AppServerDependencies): {
   authors?: AuthorService;
   books?: BookService;
   chapters?: ChapterService;
+  dictation?: DictationService;
   apiRequests?: ApiRequestRepository;
+  uploadTmpDir: string;
+  audioBodyTimeoutMs?: number;
   routes?: readonly ApiRoute[];
   now?: () => number;
 } {
@@ -185,7 +199,12 @@ function toApiDependencies(deps: AppServerDependencies): {
     ...(deps.authors === undefined ? {} : { authors: deps.authors }),
     ...(deps.books === undefined ? {} : { books: deps.books }),
     ...(deps.chapters === undefined ? {} : { chapters: deps.chapters }),
+    ...(deps.dictation === undefined ? {} : { dictation: deps.dictation }),
     ...(deps.apiRequests === undefined ? {} : { apiRequests: deps.apiRequests }),
+    uploadTmpDir: deps.uploadTmpDir ?? join(deps.config.audioDir, "incoming"),
+    ...(deps.audioBodyTimeoutMs === undefined
+      ? {}
+      : { audioBodyTimeoutMs: deps.audioBodyTimeoutMs }),
     ...(deps.routes === undefined ? {} : { routes: deps.routes }),
     ...(deps.now === undefined ? {} : { now: deps.now }),
   };

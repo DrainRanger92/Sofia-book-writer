@@ -13,6 +13,7 @@ import type { ApiRequestRepository } from "../../ports/repositories.js";
 import type { AuthorService } from "../../services/authors.js";
 import type { BookService } from "../../services/books.js";
 import type { ChapterService } from "../../services/chapters.js";
+import type { DictationService } from "../../services/dictation.js";
 import { createIdempotencyService } from "../../services/idempotency.js";
 import type { SessionService } from "../../services/session.js";
 import {
@@ -22,10 +23,17 @@ import {
   isOriginAllowed,
   verifyTelegramInitData,
 } from "./auth.js";
-import { BodyReadError, readJsonBody, readRawBody } from "./body.js";
+import {
+  AUDIO_BODY_TIMEOUT_MS,
+  BodyReadError,
+  readAudioBody,
+  readJsonBody,
+  type AudioBody,
+} from "./body.js";
 import {
   ApiError,
   FORBIDDEN_ORIGIN_MESSAGE,
+  INTERNAL_ERROR_MESSAGE,
   METHOD_NOT_ALLOWED_MESSAGE,
   NOT_FOUND_MESSAGE,
   PAYLOAD_TOO_LARGE_MESSAGE,
@@ -38,6 +46,7 @@ import {
 } from "./errors.js";
 import { createBookRoutes } from "./handlers/books.js";
 import { createChapterRoutes } from "./handlers/chapters.js";
+import { createDictationRoutes } from "./handlers/dictation.js";
 import { createSessionHandler } from "./handlers/session.js";
 import {
   handleIdempotentRequest,
@@ -67,11 +76,23 @@ export interface ApiDependencies {
   books?: BookService;
   /** Главы автора; без него маршруты глав отвечают 503. */
   chapters?: ChapterService;
+  /** Диктовка (T-010); без неё маршруты диктовки отвечают 503. */
+  dictation?: DictationService;
   /** Хранилище ключей; без него создающие операции отвечают 503. */
   apiRequests?: ApiRequestRepository;
   /**
-   * Тестовая замена таблицы маршрутов (полная): обработчики диктовки, правок и
-   * экспорта добавляются задачами T-010, T-011 и T-013.
+   * Каталог временных загрузок аудио: `.part`-файл удаляется до ответа.
+   * В приложении — `AUDIO_DIR/incoming`, в тестах — временный каталог.
+   */
+  uploadTmpDir: string;
+  /**
+   * Инъекция таймаута загрузки аудио для тестов; по умолчанию
+   * `AUDIO_BODY_TIMEOUT_MS` (180 с).
+   */
+  audioBodyTimeoutMs?: number;
+  /**
+   * Тестовая замена таблицы маршрутов (полная): проверка механизма роутера и
+   * идемпотентности независимо от обработчиков.
    */
   routes?: readonly ApiRoute[];
   /** Инъекция часов для тестов; по умолчанию `Date.now`. */
@@ -92,8 +113,12 @@ export interface ApiRequestContext {
   author(): Promise<Author>;
   /** JSON-тело с лимитом `TMA_JSON_MAX_BYTES`; бросает `BodyReadError`. */
   jsonBody(): Promise<unknown>;
-  /** Сырое аудио с лимитом `TMA_AUDIO_MAX_BYTES`; бросает `BodyReadError`. */
-  rawBody(): Promise<Buffer>;
+  /**
+   * Сырое аудио с лимитом `TMA_AUDIO_MAX_BYTES`. Тело пишется во временный
+   * `.part`-файл, который удаляется до возврата результата (и до ответа), а
+   * `413`/`408`/обрыв приходят как `BodyReadError` уже после уборки.
+   */
+  audioBody(): Promise<AudioBody>;
 }
 
 export interface ApiResponse {
@@ -116,9 +141,9 @@ type RouteMatch =
   | { kind: "none" };
 
 /**
- * Роуты API: сессия (T-001), книги (T-003) и главы (T-004, текст главы — T-005);
- * диктовка, правки и экспорт добавляются задачами T-010, T-011 и T-013. Тесты
- * подменяют таблицу целиком через `deps.routes`, чтобы проверить механизм
+ * Роуты API: сессия (T-001), книги (T-003), главы (T-004, текст главы — T-005)
+ * и диктовка (T-010); правки и экспорт добавляются задачами T-011 и T-013.
+ * Тесты подменяют таблицу целиком через `deps.routes`, чтобы проверить механизм
  * идемпотентности независимо от обработчиков.
  */
 function createRoutes(deps: ApiDependencies): ApiRoute[] {
@@ -133,6 +158,7 @@ function createRoutes(deps: ApiDependencies): ApiRoute[] {
     },
     ...createBookRoutes({ books: deps.books }),
     ...createChapterRoutes({ chapters: deps.chapters, books: deps.books }),
+    ...createDictationRoutes({ dictation: deps.dictation }),
   ];
 }
 
@@ -277,7 +303,12 @@ function createContext(
       return authorPromise;
     },
     jsonBody: () => readJsonBody(request, { maxBytes: deps.config.tmaJsonMaxBytes }),
-    rawBody: () => readRawBody(request, { maxBytes: deps.config.tmaAudioMaxBytes }),
+    audioBody: () =>
+      readAudioBody(request, {
+        maxBytes: deps.config.tmaAudioMaxBytes,
+        tempDir: deps.uploadTmpDir,
+        timeoutMs: deps.audioBodyTimeoutMs ?? AUDIO_BODY_TIMEOUT_MS,
+      }),
   };
 }
 
@@ -317,6 +348,14 @@ function mapBodyError(
         code: "validation_error",
         message: VALIDATION_ERROR_MESSAGE,
         closeConnection: false,
+      };
+    case "storage_failed":
+      // Сбой файловой системы при приёме аудио: детали в ответ не идут.
+      return {
+        status: 500,
+        code: "internal_error",
+        message: INTERNAL_ERROR_MESSAGE,
+        closeConnection: true,
       };
   }
 }

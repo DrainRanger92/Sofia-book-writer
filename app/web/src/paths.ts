@@ -1,0 +1,19 @@
+/**
+ * Пути экранов мини-приложения (specs/003-tma/plan.md §5.1).
+ *
+ * Отдельный модуль без React и экранов: и `routes.tsx`, и экраны берут пути
+ * отсюда, поэтому ссылка «Главы» не создаёт циклический импорт
+ * `screens → routes → screens`.
+ */
+export const PATHS = {
+  books: "/books",
+  chapters: (bookId: string) => `/books/${bookId}/chapters`,
+  chapter: (chapterId: string) => `/chapters/${chapterId}`,
+  dictate: (chapterId: string) => `/chapters/${chapterId}/dictate`,
+  edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
+  editPreview: (editId: string) => `/edits/${editId}`,
+  export: "/export",
+} as const;
+
+/** Родительский экран для невалидного id — ближайший объявленный маршрут. */
+export const FALLBACK_PATH = PATHS.books;

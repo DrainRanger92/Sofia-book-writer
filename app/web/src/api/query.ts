@@ -6,6 +6,7 @@
  * данные: книгу, структуру книги, главу или правку.
  */
 import { QueryClient } from "@tanstack/react-query";
+import { ApiError } from "./client";
 
 export const queryKeys = {
   session: ["session"] as const,
@@ -16,11 +17,24 @@ export const queryKeys = {
   edit: (editId: string) => ["edit", editId] as const,
 };
 
+/**
+ * Автоматический повтор не дублирует запросы с побочным эффектом и не крутит
+ * `401`: клиент уже превратил любой сбой в `ApiError`, поэтому повтор — явная
+ * кнопка «Повторить» на экране. Так ошибка видна сразу, а не после паузы
+ * второго запроса, и приложение не устраивает шторм запросов при 401.
+ */
+function shouldRetry(failureCount: number, error: unknown): boolean {
+  if (error instanceof ApiError) {
+    return false;
+  }
+  return failureCount < 1;
+}
+
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        retry: 1,
+        retry: shouldRetry,
         staleTime: 30_000,
         gcTime: 300_000,
         refetchOnWindowFocus: false,

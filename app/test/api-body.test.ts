@@ -1,12 +1,26 @@
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rm,
+  unlink,
+} from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   AUDIO_BODY_TIMEOUT_MS,
+  AUDIO_TEMP_FILE_MODE,
   BodyReadError,
   JSON_BODY_TIMEOUT_MS,
+  readAudioBody,
   readJsonBody,
   readRawBody,
+  type AudioTempFs,
 } from "../src/http/api/body.js";
 import { closeServer } from "../src/http/server.js";
 
@@ -152,5 +166,192 @@ describe("лимиты тела запроса", () => {
     expect(response.statusCode).toBe(408);
 
     request.destroy();
+  });
+});
+
+/**
+ * Временные загрузки аудио (T-010): `.part`-файл удаляется до ответа на успехе,
+ * `413`, `408`, обрыве клиента и ошибке записи. Проверка каталога идёт сразу
+ * после ответа (для обрыва — после завершения обработчика), без `sleep` и
+ * поллинга.
+ */
+describe("временные загрузки аудио (T-010)", () => {
+  let server: BodyServer | undefined;
+  let tempDir: string;
+
+  afterEach(async () => {
+    if (server !== undefined) {
+      await server.close();
+      server = undefined;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  function startTempDir(): Promise<void> {
+    return mkdtemp(join(tmpdir(), "sofia-upload-")).then((dir) => {
+      tempDir = dir;
+    });
+  }
+
+  it("успех: возвращает содержимое и время приёма, .part удалён до ответа", async () => {
+    await startTempDir();
+    let seenPath = "";
+    let seenMode = 0;
+    const fs: AudioTempFs = {
+      mkdir,
+      open: async (path, flags, mode) => {
+        seenPath = path;
+        seenMode = mode;
+        return open(path, flags, mode);
+      },
+      readFile,
+      unlink,
+    };
+    server = await startBodyServer((request) =>
+      readAudioBody(request, { maxBytes: 1_024, tempDir, fs }).then((body) => ({
+        content: Buffer.from(body.data).toString("utf8"),
+        sizeBytes: body.sizeBytes,
+        hasReceivedMs: Number.isFinite(body.receivedMs) && body.receivedMs >= 0,
+      })),
+    );
+
+    const payload = new TextEncoder().encode("audio-bytes");
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: payload,
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      ok: true,
+      body: {
+        content: "audio-bytes",
+        sizeBytes: payload.byteLength,
+        hasReceivedMs: true,
+      },
+    });
+    // Дескриптор открывается заранее, с правами 0600 и суффиксом .part.
+    expect(seenMode).toBe(AUDIO_TEMP_FILE_MODE);
+    expect(seenPath.startsWith(tempDir)).toBe(true);
+    expect(seenPath.endsWith(".part")).toBe(true);
+    // Каталог пуст сразу после ответа: уборка закончилась до response.end().
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
+  it("413: лимит байт оставляет каталог пустым", async () => {
+    await startTempDir();
+    server = await startBodyServer((request) =>
+      readAudioBody(request, { maxBytes: 64, tempDir }),
+    );
+
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: new Uint8Array(65).fill(1),
+    });
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toEqual({ error: "too_large" });
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
+  it("408: таймаут оставляет каталог пустым", async () => {
+    await startTempDir();
+    server = await startBodyServer((request) =>
+      readAudioBody(request, { maxBytes: 1_024, timeoutMs: 50, tempDir }),
+    );
+
+    const request = httpRequest(`${server.url}/`, {
+      method: "POST",
+      headers: { "content-type": "audio/webm", "content-length": "100" },
+    });
+    const responsePromise = new Promise<IncomingMessage>((resolve, reject) => {
+      request.once("response", resolve);
+      request.once("error", reject);
+    });
+    request.write("partial");
+
+    const response = await responsePromise;
+    expect(response.statusCode).toBe(408);
+    response.resume();
+    request.destroy();
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
+  it("обрыв клиента удаляет .part до завершения обработчика", async () => {
+    await startTempDir();
+    let created: () => void = () => undefined;
+    const fileCreated = new Promise<void>((resolve) => {
+      created = resolve;
+    });
+    let handled: () => void = () => undefined;
+    const handlerFinished = new Promise<void>((resolve) => {
+      handled = resolve;
+    });
+    const fs: AudioTempFs = {
+      mkdir,
+      open: async (path, flags, mode) => {
+        const file = await open(path, flags, mode);
+        created();
+        return file;
+      },
+      readFile,
+      unlink,
+    };
+    server = await startBodyServer(async (request) => {
+      try {
+        return await readAudioBody(request, { maxBytes: 1_024, tempDir, fs });
+      } finally {
+        handled();
+      }
+    });
+
+    const request = httpRequest(`${server.url}/`, {
+      method: "POST",
+      headers: { "content-type": "audio/webm", "content-length": "100" },
+    });
+    request.on("error", () => undefined);
+    request.write("partial");
+    // Дожидаемся открытия .part: обрыв должен застать файл на диске.
+    await fileCreated;
+    request.destroy();
+
+    // Барьер — завершение обработчика (уборка идёт до reject), без поллинга.
+    await handlerFinished;
+    expect(await readdir(tempDir)).toEqual([]);
+  });
+
+  it("ошибка записи удаляет .part и не оставляет мусора", async () => {
+    await startTempDir();
+    const fs: AudioTempFs = {
+      mkdir,
+      open: async (path, flags, mode) => {
+        const file = await open(path, flags, mode);
+        return {
+          write: async () => {
+            throw new Error("диск переполнен");
+          },
+          close: () => file.close(),
+        };
+      },
+      readFile,
+      unlink,
+    };
+    server = await startBodyServer((request) =>
+      readAudioBody(request, { maxBytes: 1_024, tempDir, fs }),
+    );
+
+    const response = await fetch(server.url, {
+      method: "POST",
+      headers: { "content-type": "audio/webm" },
+      body: new Uint8Array(32).fill(1),
+    });
+
+    // BodyReadError("storage_failed") в тестовом сервере — 400, но главное:
+    // файла не осталось. Сам статус 500 проверяет HTTP-слой диктовки.
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: "storage_failed" });
+    expect(await readdir(tempDir)).toEqual([]);
   });
 });

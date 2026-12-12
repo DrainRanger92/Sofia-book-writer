@@ -57,6 +57,17 @@ describe("вёрстка компонентов", () => {
   it("расширяет отступы на экранах от 380 px", () => {
     expect(COMPONENTS).toContain("@media (min-width: 380px)");
   });
+
+  it("сохраняет переводы строк в тексте главы и не обрезает его", () => {
+    // Критерий T-009: длинный текст доступен целиком, `white-space: pre-wrap`.
+    expect(COMPONENTS).toMatch(
+      /\.chapter-view__text\s*\{[^}]*white-space:\s*pre-wrap/s,
+    );
+    // Высота блока не ограничена и текст не скрыт: прокручивается страница.
+    expect(COMPONENTS).not.toMatch(
+      /\.chapter-view__text\s*\{[^}]*(max-height|overflow:\s*hidden)/s,
+    );
+  });
 });
 
 describe("index.html", () => {

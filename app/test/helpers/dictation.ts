@@ -92,6 +92,8 @@ export interface TestDictationOptions {
   clockMs?: () => number;
   /** TTL отложенной расшифровки; по умолчанию 60 минут, как в конфиге. */
   pendingTtlMinutes?: number;
+  /** Общая блокировка «одна диктовка на автора» для бота и TMA. */
+  inFlight?: Set<string>;
 }
 
 export interface TestDictation {
@@ -135,6 +137,7 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
     runs: options.app.repositories.dictationRuns,
     pending: options.app.repositories.pendingDictations,
     pendingTtlMinutes: options.pendingTtlMinutes ?? 60,
+    ...(options.inFlight === undefined ? {} : { inFlight: options.inFlight }),
     logger: options.logger,
     clockMs: options.clockMs ?? (() => 0),
     ...(options.now === undefined ? {} : { now: options.now }),

@@ -21,7 +21,18 @@ Postgres-схема и книги, а также Telegram-бот с команд
 её книга и активная глава для экрана «Глава» — T-005. Каркас мини-приложения
 `web/`: Vite + React + TypeScript + React Router + TanStack Query, дизайн-токены
 и базовые компоненты, единственный адаптер Telegram, API-клиент с `initData`,
-маршруты экранов и `dev:web` — T-006.
+маршруты экранов и `dev:web` — T-006. Первый рабочий экран TMA «Книги»: список
+владельца с активной книгой, создание с валидацией и `Idempotency-Key`,
+переключение активной, загрузка/пустое состояние/ошибка с повтором, 401 без
+запросов к данным и компонентный тест на фейковом API — T-007. Экран «Главы»:
+структура книги с объёмами и итогом, активной главой, добавлением,
+переименованием, перестановкой «выше/ниже», выбором и переходом в главу — T-008.
+Экран «Глава»: название книги и главы, объём, полный текст с сохранёнными
+переносами строк и без обрезки, состояния загрузки/пустого текста/ошибки с
+повтором и возврат к главам книги — T-009. API диктовки TMA: приём загруженного
+аудио тем же аудиослоем с лимитами 600 с/20 МБ и TTL 24 ч, голос и текст через
+тот же ASR → LLM → активную главу, отложенный текст и его однократное
+применение — T-010.
 
 ## Стек
 
@@ -57,7 +68,8 @@ src/
   http/respond.ts     # JSON/text ответы HTTP-слоя
   http/api/router.ts  # method+path → handler, Origin, initData, JSON-ошибки
   http/api/auth.ts    # HMAC-SHA256 initData (WebAppData → токен бота) и Origin
-  http/api/body.ts    # JSON/raw-аудио: лимиты байт, 90 с / 180 с
+  http/api/body.ts    # JSON/raw-аудио: лимиты байт, 90 с / 180 с; readAudioBody
+                      # пишет .part-файл и удаляет его до ответа (413/408/abort/сбой)
   http/api/errors.ts  # ApiError, русский конверт ошибки, доменные → HTTP
   http/api/validation.ts # zod-схема → 400 validation_error с русским текстом
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
@@ -65,8 +77,11 @@ src/
   http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
   http/api/handlers/chapters.ts # структура, создание, переименование, move/activate
                       # глав и полный текст главы (T-005)
+  http/api/handlers/dictation.ts # голос/текст диктовки, pending: состояние и
+                      # однократное применение (T-010)
   http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
-  api/contracts.ts    # zod-схемы и типы запросов/ответов книг и глав, общие для API и UI
+  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав и диктовки,
+                      # общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
@@ -99,8 +114,9 @@ src/
                       # контекст экрана «Глава» (getChapterContext)
   services/audio.ts   # доступность аудио по TTL для ASR (T-007)
   services/retention.ts # часовая очистка аудио и api_requests по TTL: cleanup и планировщик
-  services/intake.ts  # вход голоса и текста: лимит, скачивание, запись, TTL
-  services/dictation.ts # сквозной сценарий: ASR/LLM → конец активной главы, метрики
+  services/intake.ts  # вход голоса, загрузки TMA и текста: лимиты, MIME, запись, TTL
+  services/dictation.ts # сквозной сценарий: голос/загрузка TMA/текст → ASR/LLM →
+                      # конец активной главы, pending, метрики
   services/edits.ts   # правки: режим /edit с TTL, план, подтверждение, отказ, /undo
   services/export.ts  # экспорт книги/главы в Markdown/DOCX: формат из callback
                       # проверяется isExportFormat, рендер, файл, sendDocument, очистка
@@ -154,18 +170,30 @@ web/
   tsconfig.json         # strict + jsx react-jsx + DOM; проверяется `npm run lint`
   src/
     main.tsx            # createRoot + стили tokens/global/components
-    App.tsx             # адаптер, QueryClient, RouterProvider, 401 → «Откройте из бота»
-    routes.tsx          # PATHS, guard id, catch-all на /books, родительские экраны
+    App.tsx             # адаптер и API-клиент, QueryClient, RouterProvider,
+                        # без initData/401 → «Откройте из бота» без запросов
+    paths.ts            # PATHS экранов без React (ссылки без циклических импортов)
+    routes.tsx          # реэкспорт PATHS, guard id, catch-all на /books, родительские экраны
     telegram/adapter.ts # единственное чтение window.Telegram.WebApp; мост __SOFIA_NATIVE__
     telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
-    api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized
+    api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
+    api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi
+    api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
+    api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
-    api/query.ts        # ключи и настройки TanStack Query
+    api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
     components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
-    screens/            # books, chapters, chapter, dictation, edit, edit-preview, export, open-from-bot
-    styles/             # tokens.css (light/dark, safe-area, 44px), global.css, components.css
-    lib/uuid.ts         # проверка id из URL до запроса
+    screens/            # books (T-007), chapters (T-008), chapter (T-009),
+                        # dictation, edit, edit-preview, export, open-from-bot
+    styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
+                        # components.css (.chapter-view__text — pre-wrap, без обрезки)
+    lib/validation.ts   # названия книги и главы 1…200 символов, русские тексты как у API
+    lib/errors.ts       # describeError/isNotFound: русский текст ошибки и 404 без повтора
+    lib/words.ts        # объём в словах (1 слово, 2 слова, 5 слов), как на сервере
+    lib/uuid.ts         # проверка id из URL и Idempotency-Key (UUID v4)
     test/setup.ts       # jsdom, jest-dom, cleanup
+    test/fakes.ts       # фейковые Response, Deferred, TelegramContext и управляемая
+                        # back-кнопка для компонентных тестов
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -176,6 +204,66 @@ web/
 в `vitest.config.ts`), сборка и границы адаптера — `test/web-build.test.ts`:
 `vite build` во временный каталог, имена секретных переменных, отсутствие
 Telegram SDK и значений `initData`.
+
+Экран «Книги» (T-007) берёт `ApiClient` из `ApiClientProvider`, поэтому
+компонентные тесты и будущая оболочка подменяют клиент целиком: `fetchImpl`
+фейковый, сеть не используется. `<App telegram client>` без `initData`
+показывает «Откройте из бота» и не делает запросов к данным; `401` с сервера
+переводит на тот же экран и не повторяется (в `api/query.ts` повтор — только
+явной кнопкой «Повторить»). Создание книги идёт под одним `Idempotency-Key` на
+попытку: ключ сбрасывается при изменении названия и после успеха, поэтому
+двойное нажатие и повтор после обрыва не создают вторую книгу. Проверки —
+`web/src/screens/BooksScreen.test.tsx` (список, создание, валидация,
+блокировка и двойное нажатие, переключение с повторным открытием, пустое
+состояние, длинный список, ошибки сети/API с повтором, 401 и отсутствие
+`initData`), без сети и токенов.
+
+Экран «Главы» (T-008, `web/src/screens/ChaptersScreen.tsx`) читает
+`GET /api/books/:bookId/chapters` по `bookId` из маршрута и показывает название
+книги, главы в порядке `position` с объёмом в словах, итог по книге и активную
+главу (`activeChapterId` книги из `book_settings`, выделена бейджем). Создание
+главы проверяет название 1…200 символов и одну строку (`lib/validation.ts`),
+блокирует кнопку на время запроса, идёт под одним `Idempotency-Key` на попытку и
+берёт новую структуру из ответа `201`, где новая глава уже активна, — без
+полной перезагрузки и без второго `GET`. Переименование (инлайн-форма в строке
+главы), «выше»/«ниже» и выбор активной вызывают `PATCH /api/chapters/:id`,
+`POST /api/chapters/:id/move|activate` и кладут `structure` из ответа в
+`["structure", bookId]`; порядок и непрерывные позиции `0…N-1` приходят с
+сервера, а на границах списка кнопки перестановки отключены. Каждая операция
+структуры блокирует остальные, чтобы параллельные ответы не перетирали кэш;
+ошибка мутации показывается русским текстом в `Toast` и не меняет список.
+Пустая книга показывает «Добавьте первую главу» с фокусом в форму, отсутствие
+`bookId` — «Книга не выбрана» со ссылкой на книги, а чужой/несуществующий
+`bookId` — «Не найдено.» без названий и id и без кнопки повтора
+(`lib/errors.ts`). Ссылка «Открыть» ведёт на `/chapters/:chapterId` (экран T-009),
+а возврат шапки самого списка глав — на `/books`. Проверки — `web/src/screens/ChaptersScreen.test.tsx` на
+фейковом сервере глав (`web/src/test/fakes.ts`): структура, итог и активная
+глава, создание с валидацией/блокировкой/идемпотентностью, переименование,
+«выше»/«ниже» с непрерывным порядком, выбор, пустая книга, «книга не выбрана»,
+чужой id, ошибки сети/API с повтором и 401 — без сети и токенов.
+
+Экран «Глава» (T-009, `web/src/screens/ChapterScreen.tsx`) читает
+`GET /api/chapters/:chapterId` по `chapterId` из маршрута через
+`ChaptersApi.text` (`api/chapters.ts`, тип `ChapterTextResponse` из
+`@contracts`) и показывает в шапке «Глава» и название книги, в теле — название
+главы, позицию и объём в словах (`lib/words.ts`), затем полный текст. Текст
+выводится одним блоком `.chapter-view__text` с `white-space: pre-wrap`
+(`styles/components.css`): переводы строк и крайние пробелы сохраняются, высота
+не ограничивается и данные не обрезаются — длинная глава прокручивается
+страницей (это же проверяет `styles/tokens.test.ts`). Полей ручного
+редактирования нет и экран только для чтения: кнопки действий появятся вместе с
+T-014, T-015 и T-016, поэтому мёртвых кнопок в текущем инкременте нет. Пустой и
+пробельный текст дают «Глава пока пустая», загрузка — «Загрузка главы…», сбой —
+русский текст с кнопкой «Повторить», а чужой/несуществующий `chapterId` —
+«Не найдено.» без названий, текста и id и без повтора (`lib/errors.ts`).
+Возврат ведёт на `/books/:bookId/chapters` той книги, чья глава прочитана; пока
+книга неизвестна (загрузка, ошибка, `404`) — на `/books`. Ссылка в шапке и
+Telegram BackButton используют один `backTo` в `Header`, поэтому ведут в одно
+место. Проверки — `web/src/screens/ChapterScreen.test.tsx` на фейковом сервере
+главы: загрузка, полный текст и объём, 800 абзацев без обрезки, пустой текст,
+«глава не выбрана», ошибка сети с повтором, чужой/несуществующий id и возврат
+ссылкой и back-кнопкой (управляемый адаптер `fakeTelegramWithBack` из
+`test/fakes.ts`) — без сети и токенов.
 
 ## Команды
 
@@ -290,8 +378,13 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   время; `initData`, тело, текст рукописи и ключи не логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
-  книги (T-003), главы (T-004) и текст главы (T-005); механизм идемпотентности
-  создающих запросов — T-002, диктовка, правки и экспорт — T-010, T-011, T-013.
+  книги (T-003), главы (T-004), текст главы (T-005) и диктовка (T-010);
+  механизм идемпотентности создающих запросов — T-002, правки и экспорт —
+  T-011, T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
+  каталога `AUDIO_DIR/incoming`, лимит `TMA_AUDIO_MAX_BYTES`; файл удаляется до
+  ответа при успехе, `413`, `408`, обрыве клиента и ошибке записи (дескриптор
+  открыт заранее и закрыт раньше `unlink`, поэтому гонка «unlink раньше
+  отложенного open» исключена), поэтому каталог пуст сразу после ответа.
   Тесты — `test/init-data.test.ts`, `test/api-session.test.ts`,
   `test/http-server.test.ts`, `test/api-body.test.ts` с фейковым `initData`
   (`test/helpers/init-data.ts`), `pg-mem` и сервером на loopback: сеть,
@@ -369,6 +462,35 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   одинаковый `404` (байт-в-байт) на чужую/отсутствующую/невалидную главу,
   матрица двух авторов и access-лог без названия, текста и id; сеть, Telegram и
   токены не нужны.
+- Диктовка в API (T-010): `POST /api/dictation/audio` принимает сырое аудио
+  WebView (`Content-Type: audio/webm|audio/mp4|audio/ogg`, параметры `codecs`
+  отбрасываются) и `X-Audio-Duration-Sec` (1…600), `POST /api/dictation/text` —
+  `{ text }`; оба требуют `Idempotency-Key` и идут через тот же
+  `DictationService`, что голосовое бота. `IntakeService.handleAudioUpload`
+  проверяет длительность 1…600, MIME и размер 20 МБ до записи, сохраняет файл
+  тем же аудиослоем (0600, UUID-имя) и регистрирует `audio_files` с
+  `telegram_file_id = null`, `expires_at = now + AUDIO_TTL_HOURS`; `download_ms`
+  прогона равен `uploadMs` (времени приёма загрузки). `DictationService.handleAudio`
+  проходит тот же ASR → LLM и дописывает текст в активную главу или в pending.
+  Ответ — `{ status: "ok"|"pending", addedWords, chapter, pending }`: глава с
+  полным текстом и объёмом приходит одним ответом, аудио и путь не отдаются.
+  Ошибки: лимиты/ MIME/пустое тело — `400`/`413` без файла и записи, ошибка
+  ASR/LLM — `502` (`asr_failed`/`llm_failed`) без изменения главы, параллельная
+  диктовка — `409 busy`, повтор с тем же ключом — сохранённый ответ. Без
+  активной главы текст лежит в `pending_dictations`: `GET /api/dictation/pending`
+  отдаёт `{ kind, expiresAt }`, `POST /api/dictation/pending/apply` с
+  `{ chapterId }` применяет его один раз (`applied`/`expired`/`none`),
+  просроченный текст не применяется, чужая глава — `404 not_found`. Логи
+  TMA-загрузки содержат только длительность, размер, MIME, `uploadMs`, статус и
+  время — без аудио, пути, `initData` и ключа; голосовой путь бота логирует
+  прежние поля, включая `path`. Схемы — `dictationTextRequestSchema`,
+  `audioDurationHeaderSchema`, `dictationResponseSchema`,
+  `pendingDictationStateSchema`, `pendingApplyRequestSchema` и их типы в
+  `src/api/contracts.ts`. Тесты — `test/api-dictation.test.ts` (loopback,
+  `pg-mem`, фейковые ASR/LLM/часы, два автора, `busy`, идемпотентность,
+  `pending`, `502`, пустой каталог после `413`/`408`/обрыва),
+  `test/api-body.test.ts` (`readAudioBody`) и `test/audio-intake.test.ts`
+  (`handleAudioUpload`); сеть и токены не нужны.
 - Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
   /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,
   `/api/edits/text|audio` и `/api/export`; без ключа или с невалидным UUID —
@@ -536,6 +658,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `dangerouslySetInnerHTML` запрещены, тексты интерфейса — на русском.
   `api/client.ts` шлёт `X-Telegram-Init-Data`, ставит таймаут, разбирает конверт
   в `ApiError { status, code, message }` и на 401 показывает «Откройте из бота»;
+  пустой `initData` даёт тот же экран до первого запроса, а `401` не повторяется;
+  экраны берут клиент из `ApiClientProvider`, поэтому компонентные тесты
+  подменяют `fetchImpl` и не выходят в сеть;
   `api/upload.ts` — XHR с прогрессом и `abort`. Неизвестный маршрут ведёт на
   `/books`, невалидный или отсутствующий id — на родительский экран. В
   клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,

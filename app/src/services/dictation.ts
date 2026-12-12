@@ -2,6 +2,7 @@
  * Сквозной сценарий диктовки (specs/002-mvp/plan.md §5.2–§5.4, T-009, T-019).
  *
  * Голосовое: приём (лимит 10 минут, TTL аудио) → ASR → LLM-форматирование.
+ * Загрузка TMA: приём тела (те же лимиты и TTL) → тот же ASR → LLM.
  * Текст: приём → LLM-нормализация. Результат дописывается в конец активной
  * главы активной книги владельца, создаётся фрагмент (`voice`/`text`) и строка
  * метрик в `dictation_runs`.
@@ -26,6 +27,7 @@
  * - в логи идут только метрики и статусы: ни текста рукописи, ни расшифровки,
  *   ни аудио.
  */
+import type { AudioFile } from "../domain/audio.js";
 import {
   appendFragment,
   fragmentWordCount,
@@ -46,7 +48,12 @@ import type {
 } from "../ports/repositories.js";
 import type { AudioUnavailableReason, AudioService } from "./audio.js";
 import type { ChapterService } from "./chapters.js";
-import type { IntakeService, VoiceIntakeResult } from "./intake.js";
+import type {
+  AudioUploadInput,
+  AudioUploadResult,
+  IntakeService,
+  VoiceIntakeResult,
+} from "./intake.js";
 
 /** Отказ входного слоя: лимит, отсутствующий файл, ошибка скачивания. */
 export type VoiceIntakeRejection = Exclude<
@@ -54,13 +61,22 @@ export type VoiceIntakeRejection = Exclude<
   { kind: "voice-saved" }
 >;
 
+/** Отказ приёма загрузки TMA: лимит, MIME, пустое тело, ошибка записи. */
+export type AudioIntakeRejection = Exclude<
+  AudioUploadResult,
+  { kind: "audio-saved" }
+>;
+
 /**
  * Результат диктовки для UI. Ошибки распознавания/форматирования — явные
  * варианты, а не исключения: глава в них уже не меняется, автору нужен
  * понятный русский текст.
+ *
+ * У `saved` есть сама обновлённая глава: HTTP API отдаёт её текст и объём
+ * одним ответом, без второго запроса (T-010).
  */
 export type DictationResult =
-  | { kind: "saved"; chapterTitle: string; addedWords: number }
+  | { kind: "saved"; chapter: Chapter; chapterTitle: string; addedWords: number }
   | {
       kind: "pending-saved";
       savedWords: number;
@@ -76,7 +92,8 @@ export type DictationResult =
   | { kind: "llm-failed" }
   | { kind: "empty-result" }
   | { kind: "text-empty" }
-  | { kind: "voice-rejected"; reason: VoiceIntakeRejection };
+  | { kind: "voice-rejected"; reason: VoiceIntakeRejection }
+  | { kind: "audio-rejected"; reason: AudioIntakeRejection };
 
 /** Состояние отложенной расшифровки автора для выбора книги и главы. */
 export type PendingState =
@@ -90,7 +107,12 @@ export type PendingState =
  * изменилась.
  */
 export type ApplyPendingResult =
-  | { kind: "applied"; chapterTitle: string; addedWords: number }
+  | {
+      kind: "applied";
+      chapter: Chapter;
+      chapterTitle: string;
+      addedWords: number;
+    }
   | { kind: "expired"; expiresAt: Date }
   | { kind: "none" };
 
@@ -108,6 +130,12 @@ export interface DictationServiceDeps {
   pending: PendingDictationRepository;
   /** TTL отложенной расшифровки в минутах (`PENDING_TTL_MINUTES`). */
   pendingTtlMinutes: number;
+  /**
+   * Общий набор авторов с обрабатываемой диктовкой. Бот и HTTP API в одном
+   * процессе делят его, поэтому «одна диктовка на автора» действует и между
+   * каналами; без инъекции создаётся свой набор.
+   */
+  inFlight?: Set<string>;
   logger: Logger;
   /** Монотонные миллисекунды для метрик; в тестах — управляемые. */
   clockMs?: () => number;
@@ -118,6 +146,11 @@ export interface DictationServiceDeps {
 export interface DictationService {
   /** Голосовое: ASR → форматирование → активная глава или pending. */
   handleVoice(author: Author, voice: IncomingVoice): Promise<DictationResult>;
+  /**
+   * Загрузка из TMA: тот же ASR → LLM и та же активная глава, что у голосового
+   * бота. Отличается только вход: сырое тело вместо `file_id` Telegram.
+   */
+  handleAudio(author: Author, upload: AudioUploadInput): Promise<DictationResult>;
   /** Текст: нормализация → активная глава или pending. */
   handleText(author: Author, text: string): Promise<DictationResult>;
   /** Есть ли у автора отложенный текст и не истёк ли он. */
@@ -148,9 +181,9 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
   /**
    * Авторы с обрабатываемой диктовкой. Второе сообщение не ждёт в очереди, а
    * получает «дождитесь окончания»: так текст двух диктовок не перемешивается,
-   * даже если первая ещё в ASR.
+   * даже если первая ещё в ASR. Набор может быть общим для бота и TMA.
    */
-  const inFlight = new Set<string>();
+  const inFlight = deps.inFlight ?? new Set<string>();
 
   async function runExclusive<T>(
     authorId: string,
@@ -387,7 +420,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       llmMs: input.llmMs,
       totalMs,
     });
-    return { kind: "saved", chapterTitle: chapter.title, addedWords };
+    return { kind: "saved", chapter, chapterTitle: chapter.title, addedWords };
   }
 
   /**
@@ -446,6 +479,117 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     });
   }
 
+  /**
+   * Общий конвейер аудио: слой доступности (TTL/`deleted_at`) → ASR → LLM →
+   * активная глава или pending. Голосовое бота и загрузка TMA отличаются только
+   * входом (скачивание из Telegram против сырого тела), поэтому после
+   * сохранения файла идут одним путём — с тем же ASR/LLM и теми же метриками.
+   */
+  async function runAudioPipeline(input: {
+    authorId: string;
+    audioFile: AudioFile;
+    data: Uint8Array;
+    ttlHours: number;
+    downloadMs: number;
+    startedAt: number;
+  }): Promise<DictationResult> {
+    const { authorId, audioFile, data, ttlHours, downloadMs, startedAt } = input;
+    // Даже свежесохранённое аудио проходит слой доступности: истёкшая или
+    // помеченная удалённой запись не уходит в ASR (T-006/T-007).
+    const lookup = await audio.getForTranscription(authorId, audioFile.id);
+    if (lookup.kind === "unavailable") {
+      const totalMs = elapsed(clock, startedAt);
+      await recordRun(authorId, {
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs: null,
+        llmMs: null,
+        totalMs,
+        status: "asr-error",
+      });
+      logger.warn("диктовка: аудио недоступно для ASR", {
+        status: "audio-unavailable",
+        reason: lookup.reason,
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+        downloadMs,
+        totalMs,
+      });
+      return { kind: "audio-unavailable", reason: lookup.reason };
+    }
+
+    const asrStartedAt = clock();
+    let transcript;
+    try {
+      transcript = await asr.transcribe({
+        data,
+        mimeType: audioFile.mimeType ?? "audio/ogg",
+        durationSec: audioFile.durationSec,
+      });
+    } catch (error) {
+      const asrMs = elapsed(clock, asrStartedAt);
+      const totalMs = elapsed(clock, startedAt);
+      await recordRun(authorId, {
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs,
+        llmMs: null,
+        totalMs,
+        status: "asr-error",
+      });
+      logger.warn("диктовка: ASR не удался", {
+        status: "asr-error",
+        reason: errorName(error),
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+        downloadMs,
+        asrMs,
+        totalMs,
+      });
+      return { kind: "asr-failed", ttlHours };
+    }
+    const asrMs = elapsed(clock, asrStartedAt);
+
+    const llmStartedAt = clock();
+    let formatted: string;
+    try {
+      formatted = await llm.formatTranscript(transcript.text);
+    } catch (error) {
+      const llmMs = elapsed(clock, llmStartedAt);
+      const totalMs = elapsed(clock, startedAt);
+      await recordRun(authorId, {
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs,
+        llmMs,
+        totalMs,
+        status: "llm-error",
+      });
+      logger.warn("диктовка: форматирование не удалось", {
+        status: "llm-error",
+        reason: errorName(error),
+        downloadMs,
+        asrMs,
+        llmMs,
+        totalMs,
+      });
+      return { kind: "llm-failed" };
+    }
+    const llmMs = elapsed(clock, llmStartedAt);
+
+    return finishFormatted({
+      authorId,
+      formatted,
+      source: "voice",
+      asrModel: transcript.model,
+      audioFileId: audioFile.id,
+      downloadMs,
+      asrMs,
+      llmMs,
+      startedAt,
+    });
+  }
+
   async function handleVoice(
     author: Author,
     voice: IncomingVoice,
@@ -457,99 +601,39 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         return { kind: "voice-rejected", reason: received };
       }
 
-      const { audioFile, ttlHours, downloadMs } = received;
-      // Даже свежесохранённое аудио проходит слой доступности: истёкшая или
-      // помеченная удалённой запись не уходит в ASR (T-006/T-007).
-      const lookup = await audio.getForTranscription(author.id, audioFile.id);
-      if (lookup.kind === "unavailable") {
-        const totalMs = elapsed(clock, startedAt);
-        await recordRun(author.id, {
-          audioFileId: audioFile.id,
-          downloadMs,
-          asrMs: null,
-          llmMs: null,
-          totalMs,
-          status: "asr-error",
-        });
-        logger.warn("диктовка: аудио недоступно для ASR", {
-          status: "audio-unavailable",
-          reason: lookup.reason,
-          durationSec: audioFile.durationSec,
-          sizeBytes: audioFile.sizeBytes,
-          downloadMs,
-          totalMs,
-        });
-        return { kind: "audio-unavailable", reason: lookup.reason };
-      }
-
-      const asrStartedAt = clock();
-      let transcript;
-      try {
-        transcript = await asr.transcribe({
-          data: received.data,
-          mimeType: audioFile.mimeType ?? "audio/ogg",
-          durationSec: audioFile.durationSec,
-        });
-      } catch (error) {
-        const asrMs = elapsed(clock, asrStartedAt);
-        const totalMs = elapsed(clock, startedAt);
-        await recordRun(author.id, {
-          audioFileId: audioFile.id,
-          downloadMs,
-          asrMs,
-          llmMs: null,
-          totalMs,
-          status: "asr-error",
-        });
-        logger.warn("диктовка: ASR не удался", {
-          status: "asr-error",
-          reason: errorName(error),
-          durationSec: audioFile.durationSec,
-          sizeBytes: audioFile.sizeBytes,
-          downloadMs,
-          asrMs,
-          totalMs,
-        });
-        return { kind: "asr-failed", ttlHours };
-      }
-      const asrMs = elapsed(clock, asrStartedAt);
-
-      const llmStartedAt = clock();
-      let formatted: string;
-      try {
-        formatted = await llm.formatTranscript(transcript.text);
-      } catch (error) {
-        const llmMs = elapsed(clock, llmStartedAt);
-        const totalMs = elapsed(clock, startedAt);
-        await recordRun(author.id, {
-          audioFileId: audioFile.id,
-          downloadMs,
-          asrMs,
-          llmMs,
-          totalMs,
-          status: "llm-error",
-        });
-        logger.warn("диктовка: форматирование не удалось", {
-          status: "llm-error",
-          reason: errorName(error),
-          downloadMs,
-          asrMs,
-          llmMs,
-          totalMs,
-        });
-        return { kind: "llm-failed" };
-      }
-      const llmMs = elapsed(clock, llmStartedAt);
-
-      return finishFormatted({
+      return runAudioPipeline({
         authorId: author.id,
-        formatted,
-        source: "voice",
-        asrModel: transcript.model,
-        audioFileId: audioFile.id,
-        downloadMs,
-        asrMs,
-        llmMs,
+        audioFile: received.audioFile,
+        data: received.data,
+        ttlHours: received.ttlHours,
+        downloadMs: received.downloadMs,
+        startedAt,
+      });
+    });
+  }
+
+  /**
+   * Загрузка из TMA: тот же сценарий, что у голосового бота (ASR → LLM →
+   * активная глава/pending), но вход — сырое тело запроса. `downloadMs` в
+   * метриках равен времени приёма загрузки.
+   */
+  async function handleAudio(
+    author: Author,
+    upload: AudioUploadInput,
+  ): Promise<DictationResult> {
+    return runExclusive<DictationResult>(author.id, { kind: "busy" }, async () => {
+      const startedAt = clock();
+      const received = await intake.handleAudioUpload(author, upload);
+      if (received.kind !== "audio-saved") {
+        return { kind: "audio-rejected", reason: received };
+      }
+
+      return runAudioPipeline({
+        authorId: author.id,
+        audioFile: received.audioFile,
+        data: received.data,
+        ttlHours: received.ttlHours,
+        downloadMs: received.downloadMs,
         startedAt,
       });
     });
@@ -717,8 +801,13 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       addedWords,
       pendingId: latest.id,
     });
-    return { kind: "applied", chapterTitle: chapter.title, addedWords };
+    return {
+      kind: "applied",
+      chapter,
+      chapterTitle: chapter.title,
+      addedWords,
+    };
   }
 
-  return { handleVoice, handleText, getPendingState, applyPending };
+  return { handleVoice, handleAudio, handleText, getPendingState, applyPending };
 }

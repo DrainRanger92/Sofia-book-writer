@@ -29,6 +29,17 @@ export const IDEMPOTENCY_BUSY_MESSAGE =
 export const IDEMPOTENCY_CONFLICT_MESSAGE =
   "Ключ уже использован для другого запроса.";
 
+/**
+ * Диктовка TMA (T-010). Тексты — часть контракта: клиент показывает их как
+ * есть и не разбирает коды. Детали провайдера, аудио и текста в них не попадают.
+ */
+export const DICTATION_BUSY_MESSAGE = "Дождитесь окончания обработки.";
+export const ASR_FAILED_MESSAGE = "Не удалось расшифровать аудио.";
+export const LLM_FAILED_MESSAGE = "Не удалось получить ответ модели.";
+export const EMPTY_RESULT_MESSAGE = "Не удалось получить текст. Попробуйте ещё раз.";
+export const AUDIO_UNAVAILABLE_MESSAGE = "Аудио недоступно. Запишите ещё раз.";
+export const AUDIO_UPLOAD_FAILED_MESSAGE = "Не удалось принять аудио.";
+
 /** Единый конверт ошибки API: `{ error: { code, message } }`. */
 export interface ApiErrorEnvelope {
   error: {

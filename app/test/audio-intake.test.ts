@@ -402,4 +402,184 @@ describe("вход голоса и текста (T-006)", () => {
     expect(replies).not.toContain(TEXT_MARKER);
     expect(messaging.documents).toEqual([]);
   });
+
+  /**
+   * Загрузка аудио из TMA (T-010): то же хранилище и та же таблица, что у
+   * голосового бота, но `telegram_file_id = null`, а `download_ms` берётся из
+   * времени приёма загрузки. Проверки идут до записи файла: отклонённая
+   * загрузка не оставляет ни файла, ни строки в `audio_files`.
+   */
+  describe("приём загрузки из TMA (T-010)", () => {
+    const UPLOAD_MARKER = "SECRET-TMA-AUDIO-CONTENT";
+    const uploadBytes = new TextEncoder().encode(UPLOAD_MARKER);
+
+    function buildIntake() {
+      return createTestDictation({
+        app,
+        messaging,
+        logger,
+        storage,
+        audioFiles: app.repositories.audioFiles,
+        now: clock,
+      }).intake;
+    }
+
+    it("600 с сохраняется с правами 0600, telegram_file_id = null и TTL 24 ч", async () => {
+      const author = await createAuthor(app, 920_201);
+
+      const saved = await buildIntake().handleAudioUpload(author, {
+        data: uploadBytes,
+        mimeType: "audio/webm",
+        durationSec: MAX_VOICE_DURATION_SEC,
+        uploadMs: 1_234,
+      });
+
+      expect(saved.kind).toBe("audio-saved");
+      if (saved.kind !== "audio-saved") {
+        throw new Error("загрузка не принята");
+      }
+      // download_ms диктовки — время приёма загрузки, а не скачивания из Bot API.
+      expect(saved.downloadMs).toBe(1_234);
+      expect(saved.ttlHours).toBe(24);
+      expect(saved.audioFile.telegramFileId).toBeNull();
+      expect(saved.audioFile.mimeType).toBe("audio/webm");
+      expect(saved.audioFile.durationSec).toBe(MAX_VOICE_DURATION_SEC);
+      expect(saved.audioFile.sizeBytes).toBe(uploadBytes.byteLength);
+      expect(saved.audioFile.expiresAt.toISOString()).toBe(
+        audioExpiresAt(current, 24).toISOString(),
+      );
+
+      // Файл — тот же аудиослой: имя UUID, расширение по MIME, права 0600.
+      expect(saved.audioFile.path.endsWith(".webm")).toBe(true);
+      const file = await stat(saved.audioFile.path);
+      expect(file.mode & 0o777).toBe(AUDIO_FILE_MODE);
+      expect(await readFile(saved.audioFile.path)).toEqual(Buffer.from(uploadBytes));
+
+      const rows = await audioRows(app, author.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.telegram_file_id).toBeNull();
+      expect(toTime(rows[0]?.expires_at ?? current)).toEqual(saved.audioFile.expiresAt);
+      expect(await readdir(directory)).toHaveLength(1);
+    });
+
+    it("1 с и MIME с параметрами codecs принимаются, расширение — по MIME", async () => {
+      const intake = buildIntake();
+      const cases = [
+        { mimeType: "audio/webm;codecs=opus", extension: ".webm" },
+        { mimeType: "audio/mp4", extension: ".m4a" },
+        { mimeType: "AUDIO/OGG", extension: ".ogg" },
+      ];
+
+      for (const [index, entry] of cases.entries()) {
+        const author = await createAuthor(app, 920_210 + index);
+        const saved = await intake.handleAudioUpload(author, {
+          data: uploadBytes,
+          mimeType: entry.mimeType,
+          durationSec: 1,
+          uploadMs: 0,
+        });
+        expect(saved.kind, entry.mimeType).toBe("audio-saved");
+        if (saved.kind !== "audio-saved") {
+          continue;
+        }
+        expect(saved.audioFile.mimeType).toBe(
+          entry.mimeType.split(";")[0]?.toLowerCase(),
+        );
+        expect(saved.audioFile.path.endsWith(entry.extension)).toBe(true);
+      }
+    });
+
+    it("0 и 601 с, чужой MIME, пустое тело и больше 20 МБ отклоняются без файла и записи", async () => {
+      const intake = buildIntake();
+      const author = await createAuthor(app, 920_202);
+
+      await expect(
+        intake.handleAudioUpload(author, {
+          data: uploadBytes,
+          mimeType: "audio/webm",
+          durationSec: MAX_VOICE_DURATION_SEC + 1,
+          uploadMs: 10,
+        }),
+      ).resolves.toEqual({ kind: "audio-too-long", durationSec: 601 });
+
+      await expect(
+        intake.handleAudioUpload(author, {
+          data: uploadBytes,
+          mimeType: "audio/webm",
+          durationSec: 0,
+          uploadMs: 10,
+        }),
+      ).resolves.toEqual({ kind: "audio-too-long", durationSec: 0 });
+
+      // audio/mpeg и video/webm MediaRecorder не присылает — это не диктовка.
+      for (const mimeType of ["audio/mpeg", "video/webm", ""]) {
+        await expect(
+          intake.handleAudioUpload(author, {
+            data: uploadBytes,
+            mimeType,
+            durationSec: 60,
+            uploadMs: 10,
+          }),
+          mimeType,
+        ).resolves.toEqual({ kind: "audio-unsupported-mime" });
+      }
+
+      await expect(
+        intake.handleAudioUpload(author, {
+          data: new Uint8Array(),
+          mimeType: "audio/ogg",
+          durationSec: 60,
+          uploadMs: 10,
+        }),
+      ).resolves.toEqual({ kind: "audio-empty" });
+
+      // Ровно 20 МБ — ещё лимит, на байт больше — отказ до записи файла.
+      const atLimit = await intake.handleAudioUpload(author, {
+        data: new Uint8Array(BOT_API_MAX_DOWNLOAD_BYTES),
+        mimeType: "audio/ogg",
+        durationSec: 60,
+        uploadMs: 10,
+      });
+      expect(atLimit.kind).toBe("audio-saved");
+      await expect(
+        intake.handleAudioUpload(author, {
+          data: new Uint8Array(BOT_API_MAX_DOWNLOAD_BYTES + 1),
+          mimeType: "audio/ogg",
+          durationSec: 60,
+          uploadMs: 10,
+        }),
+      ).resolves.toEqual({
+        kind: "audio-too-large",
+        sizeBytes: BOT_API_MAX_DOWNLOAD_BYTES + 1,
+      });
+
+      // Отклонённые загрузки не оставили ни строк, ни файлов; принятая на
+      // границе — ровно одна запись и один файл.
+      const rows = await audioRows(app, author.id);
+      expect(rows).toHaveLength(1);
+      expect(await readdir(directory)).toHaveLength(1);
+    });
+
+    it("логи TMA-загрузки: длительность, размер, MIME и время, без аудио и пути", async () => {
+      const author = await createAuthor(app, 920_203);
+      const intake = buildIntake();
+
+      await intake.handleAudioUpload(author, {
+        data: uploadBytes,
+        mimeType: "audio/ogg",
+        durationSec: 90,
+        uploadMs: 77,
+      });
+
+      const dump = JSON.stringify(logger.entries);
+      expect(dump).not.toContain(UPLOAD_MARKER);
+      // Путь к сохранённому файлу HTTP-путь не логирует (у бота он остаётся).
+      expect(dump).not.toContain(directory);
+      expect(dump).toContain('"durationSec":90');
+      expect(dump).toContain(`"sizeBytes":${uploadBytes.byteLength}`);
+      expect(dump).toContain('"mimeType":"audio/ogg"');
+      expect(dump).toContain('"uploadMs":77');
+      expect(dump).toContain('"status":"saved"');
+    });
+  });
 });

@@ -239,6 +239,209 @@ textarea.field__control {
   color: var(--danger);
 }
 
+/* Экран «Книги»: форма создания и список владельца. */
+.books__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.books__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* Жёсткого лимита нет: длинный список растёт и прокручивается страницей. */
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.book {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.book--active {
+  border-color: var(--accent);
+}
+
+.book__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.book__title {
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.book__badge {
+  flex-shrink: 0;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.book__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.book__actions > .button {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+/* Экран «Главы»: форма добавления, итог и структура книги. */
+.chapters__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.chapters__total {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.chapters__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* Жёсткого лимита нет: длинная рукопись прокручивается страницей. */
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chapter {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.chapter--active {
+  border-color: var(--accent);
+}
+
+.chapter__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.chapter__position {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chapter__title {
+  flex: 1 1 auto;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.chapter__badge {
+  flex-shrink: 0;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.chapter__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.chapter__rename {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.chapter__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.chapter__actions > .button {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+/* Экран «Глава»: чтение текста без полей редактирования. */
+.chapter-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.chapter-view__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.chapter-view__title {
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.chapter-view__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.chapter-view__text {
+  /* Переводы строк из рукописи сохраняются; высота блока не ограничивается —
+     длинный текст читается прокруткой страницы, данные не обрезаются. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
 @media (min-width: 380px) {
   .screen {
     padding-left: calc(var(--space-5) + var(--safe-left));

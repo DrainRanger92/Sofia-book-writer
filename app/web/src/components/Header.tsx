@@ -8,7 +8,8 @@ import { useTelegram } from "../telegram/context";
  */
 export interface HeaderProps {
   title: string;
-  subtitle?: string;
+  /** Подзаголовок: например, название книги на экране «Главы». */
+  subtitle?: string | undefined;
   /** id заголовка: экран связывает с ним <main> через aria-labelledby. */
   titleId?: string;
   /** Родительский экран; без него back-кнопка скрыта. */
