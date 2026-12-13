@@ -20,7 +20,6 @@ export const METHOD_NOT_ALLOWED_MESSAGE = "Метод не поддержива�
 export const VALIDATION_ERROR_MESSAGE = "Некорректный запрос.";
 export const PAYLOAD_TOO_LARGE_MESSAGE = "Слишком большой запрос.";
 export const REQUEST_TIMEOUT_MESSAGE = "Превышено время ожидания запроса.";
-export const SERVICE_UNAVAILABLE_MESSAGE = "Сервис временно недоступен.";
 export const INTERNAL_ERROR_MESSAGE = "Внутренняя ошибка сервиса.";
 export const IDEMPOTENCY_KEY_MISSING_MESSAGE = "Не хватает ключа идемпотентности.";
 export const IDEMPOTENCY_KEY_INVALID_MESSAGE =
@@ -100,11 +99,19 @@ export interface HttpErrorDescription {
   status: number;
   code: string;
   message: string;
+  /**
+   * Неожиданный сбой (не `ApiError` и не известная доменная ошибка): тело
+   * ответа остаётся общим `500`, а причину пишет в лог роутер через
+   * `describeError`. Данные запроса в лог при этом не добавляются.
+   */
+  unexpected?: true;
 }
 
 /**
  * Доменные ошибки → HTTP-ответ. Неизвестная ошибка становится `500` без
- * деталей: причина уходит в лог, а не в тело ответа.
+ * деталей: причина уходит в лог (`unexpected`), а не в тело ответа. Ожидаемые
+ * ошибки — `ApiError` и доменные классы — в лог не пишутся: это не сбой
+ * сервера, а отказ запросу.
  */
 export function describeHttpError(error: unknown): HttpErrorDescription {
   if (error instanceof ApiError) {
@@ -141,5 +148,6 @@ export function describeHttpError(error: unknown): HttpErrorDescription {
     status: 500,
     code: "internal_error",
     message: INTERNAL_ERROR_MESSAGE,
+    unexpected: true,
   };
 }

@@ -170,6 +170,77 @@ describe("лимиты тела запроса", () => {
 });
 
 /**
+ * Обрыв соединения клиентом — отдельная ветка `aborted`: чтение отклоняется с
+ * этой причиной, а не висит до таймаута и не превращается в `invalid_json`.
+ */
+describe("обрыв клиента (aborted)", () => {
+  let server: BodyServer | undefined;
+
+  afterEach(async () => {
+    if (server !== undefined) {
+      await server.close();
+      server = undefined;
+    }
+  });
+
+  it("чтение JSON отклоняется как aborted, а не по таймауту", async () => {
+    let reason: string | undefined;
+    let started: () => void = () => undefined;
+    let finished: () => void = () => undefined;
+    const readerStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const readerFinished = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    server = await startBodyServer((request) => {
+      // Подписка на события происходит синхронно в `readJsonBody`, поэтому
+      // после `started` обрыв гарантированно увидит `aborted`.
+      const reading = readJsonBody(request, { maxBytes: 1_024 }).catch(
+        (error: unknown) => {
+          reason = error instanceof BodyReadError ? error.reason : "other";
+          throw error;
+        },
+      );
+      started();
+      void reading.finally(finished).catch(() => undefined);
+      return reading;
+    });
+
+    const request = httpRequest(`${server.url}/`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "100" },
+    });
+    request.on("error", () => undefined);
+    request.write("{");
+    await readerStarted;
+    request.destroy();
+
+    await readerFinished;
+    expect(reason).toBe("aborted");
+  });
+
+  it("оборванное до подписки соединение даёт aborted и не оставляет .part", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "sofia-aborted-"));
+    try {
+      // Соединение уже закрыто, событие `aborted` прошло до вызова чтения:
+      // проверка `destroyed` не даёт запросу висеть до 180-секундного таймаута.
+      const destroyedRequest = {
+        readableEnded: false,
+        destroyed: true,
+      } as unknown as IncomingMessage;
+
+      await expect(
+        readAudioBody(destroyedRequest, { maxBytes: 1_024, tempDir }),
+      ).rejects.toMatchObject({ reason: "aborted" });
+      expect(await readdir(tempDir)).toEqual([]);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
  * Временные загрузки аудио (T-010): `.part`-файл удаляется до ответа на успехе,
  * `413`, `408`, обрыве клиента и ошибке записи. Проверка каталога идёт сразу
  * после ответа (для обрыва — после завершения обработчика), без `sleep` и
@@ -279,8 +350,9 @@ describe("временные загрузки аудио (T-010)", () => {
     expect(await readdir(tempDir)).toEqual([]);
   });
 
-  it("обрыв клиента удаляет .part до завершения обработчика", async () => {
+  it("обрыв клиента даёт aborted и удаляет .part до завершения обработчика", async () => {
     await startTempDir();
+    let abortedReason: string | undefined;
     let created: () => void = () => undefined;
     const fileCreated = new Promise<void>((resolve) => {
       created = resolve;
@@ -302,6 +374,10 @@ describe("временные загрузки аудио (T-010)", () => {
     server = await startBodyServer(async (request) => {
       try {
         return await readAudioBody(request, { maxBytes: 1_024, tempDir, fs });
+      } catch (error) {
+        abortedReason =
+          error instanceof BodyReadError ? error.reason : "other";
+        throw error;
       } finally {
         handled();
       }
@@ -319,6 +395,7 @@ describe("временные загрузки аудио (T-010)", () => {
 
     // Барьер — завершение обработчика (уборка идёт до reject), без поллинга.
     await handlerFinished;
+    expect(abortedReason).toBe("aborted");
     expect(await readdir(tempDir)).toEqual([]);
   });
 

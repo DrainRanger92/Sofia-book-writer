@@ -4,12 +4,13 @@
  *
  * Любой ответ под `/api` — JSON, включая 404 для неизвестного пути: браузер не
  * должен получить HTML-страницу вместо ошибки API. Содержимое `initData` и тела
- * не логируется; HTTP-слой пишет только метод, шаблон пути, статус и время.
+ * не логируется; HTTP-слой пишет только метод, шаблон пути, статус и время, а
+ * для неожиданных сбоев — ещё код, статус и `describeError` без данных запроса.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Config } from "../../config.js";
 import type { Author, AuthorProfile } from "../../domain/types.js";
-import type { Logger } from "../../logging.js";
+import { describeError, type Logger } from "../../logging.js";
 import type { ApiRequestRepository } from "../../ports/repositories.js";
 import type { AuthorService } from "../../services/authors.js";
 import type { BookService } from "../../services/books.js";
@@ -46,6 +47,7 @@ import {
   VALIDATION_ERROR_MESSAGE,
   describeHttpError,
   errorEnvelope,
+  type HttpErrorDescription,
 } from "./errors.js";
 import { createBookRoutes } from "./handlers/books.js";
 import { createChapterRoutes } from "./handlers/chapters.js";
@@ -233,6 +235,7 @@ export async function handleApiRequest(
     }
     if (error instanceof BodyReadError) {
       const mapped = mapBodyError(error);
+      logUnexpectedError(deps, error, mapped);
       // Недочитанное тело закрываем: клиент не должен ждать ответа на нём.
       sendError(response, mapped.status, mapped.code, mapped.message, {
         ...(mapped.closeConnection ? { closeConnection: true } : {}),
@@ -240,9 +243,32 @@ export async function handleApiRequest(
       return;
     }
     const mapped = describeHttpError(error);
+    logUnexpectedError(deps, error, mapped);
     sendError(response, mapped.status, mapped.code, mapped.message);
     return;
   }
+}
+
+/**
+ * Причина неожиданного сбоя — в лог, а не в ответ. Пишутся только `code`,
+ * `status` и безопасное описание ошибки; `initData`, тело запроса, имя автора и
+ * текст рукописи сюда не попадают. Токен бота передаётся `describeError` как
+ * секрет: если он вдруг оказался в сообщении, в лог уйдёт `[redacted]`.
+ */
+function logUnexpectedError(
+  deps: ApiDependencies,
+  error: unknown,
+  mapped: HttpErrorDescription,
+): void {
+  if (mapped.unexpected !== true) {
+    return;
+  }
+  const token = deps.config.telegramBotToken;
+  deps.logger.error("необработанная ошибка API", {
+    code: mapped.code,
+    status: mapped.status,
+    error: describeError(error, token === undefined ? [] : [token]),
+  });
 }
 
 /**
@@ -338,7 +364,7 @@ function verifyIdentity(
 
 function mapBodyError(
   error: BodyReadError,
-): { status: number; code: string; message: string; closeConnection: boolean } {
+): HttpErrorDescription & { closeConnection: boolean } {
   switch (error.reason) {
     case "too_large":
       return {
@@ -363,12 +389,14 @@ function mapBodyError(
         closeConnection: false,
       };
     case "storage_failed":
-      // Сбой файловой системы при приёме аудио: детали в ответ не идут.
+      // Сбой файловой системы при приёме аудио: детали в ответ не идут, но
+      // причина — неожиданная и пишется в лог через `unexpected`.
       return {
         status: 500,
         code: "internal_error",
         message: INTERNAL_ERROR_MESSAGE,
         closeConnection: true,
+        unexpected: true,
       };
   }
 }

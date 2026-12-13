@@ -163,26 +163,12 @@ describe("package.json: скрипты сборки, тестов и типов"
   });
 });
 
-describe(".env.example: полнота и пустые значения", () => {
-  it("содержит все переменные, которые читает src/config.ts", () => {
-    for (const key of CONFIG_ENV_KEYS) {
-      expect(ENV_EXAMPLE).toMatch(new RegExp(`^${key}=$`, "m"));
-    }
-  });
-
-  it("не содержит переменных вне конфига и непустых значений", () => {
-    const keys = ENV_EXAMPLE.split(/\r?\n/)
-      .filter((line) => /^[A-Z][A-Z0-9_]*=/.test(line))
-      .map((line) => line.slice(0, line.indexOf("=")));
-    expect(new Set(keys)).toEqual(new Set(CONFIG_ENV_KEYS));
-    expect(keys).toHaveLength(CONFIG_ENV_KEYS.length);
-
-    const withValues = ENV_EXAMPLE.split(/\r?\n/).filter((line) =>
-      /^[A-Z][A-Z0-9_]*=.+/.test(line),
-    );
-    expect(withValues).toEqual([]);
-  });
-
+describe("README: переменные окружения", () => {
+  /**
+   * Полноту `.env.example` проверяет ровно один тест — `test/config.test.ts`
+   * (T-025). Здесь только документация: каждая переменная конфига названа в
+   * README, чтобы сценарии проходили без чтения кода.
+   */
   it("документирует каждую переменную в README", () => {
     for (const key of CONFIG_ENV_KEYS) {
       expect(README).toContain(key);

@@ -112,13 +112,16 @@ src/
   shutdown.ts         # закрытие HTTP-сервера, пула и long polling по сигналу
   http/server.ts      # общий сервер: /health, /ready, /api/*, статика, access-лог
   http/health.ts      # GET /health → 200 {"status":"ok",...,"db":"ok|unknown"}
-  http/static.ts      # TMA_STATIC_DIR, SPA-fallback, кэш и заголовки безопасности
+  http/static.ts      # TMA_STATIC_DIR, SPA-fallback, кэш и заголовки безопасности;
+                      # путь разрешается realpath — symlink за каталог даёт 404
   http/security.ts    # CSP, nosniff, no-referrer, Permissions-Policy
   http/respond.ts     # JSON/text ответы HTTP-слоя
-  http/api/router.ts  # method+path → handler, Origin, initData, JSON-ошибки
+  http/api/router.ts  # method+path → handler, Origin, initData, JSON-ошибки;
+                      # неожиданный сбой — в лог (code/status/describeError)
   http/api/auth.ts    # HMAC-SHA256 initData (WebAppData → токен бота) и Origin
-  http/api/body.ts    # JSON/raw-аудио: лимиты байт, 90 с / 180 с; readAudioBody
-                      # пишет .part-файл и удаляет его до ответа (413/408/abort/сбой)
+  http/api/body.ts    # JSON/raw-аудио: лимиты байт, таймауты чтения 90 с / 180 с;
+                      # readAudioBody пишет .part-файл и удаляет его до ответа
+                      # (413/408/abort/сбой)
   http/api/errors.ts  # ApiError, русский конверт ошибки, доменные → HTTP
   http/api/validation.ts # zod-схема → 400 validation_error с русским текстом
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
@@ -603,14 +606,19 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   активные книгу и главу, `botUsername`, `publicUrl` и лимиты; внутренний id
   автора и `telegram_id` наружу не идут. Неизвестный `/api/*` — JSON 404, а не
   HTML. Статика: SPA-fallback на `index.html`, хэшированные ассеты —
-  `public, max-age=31536000, immutable`, `index.html` — `no-store`; без сборки
+  `public, max-age=31536000, immutable`, `index.html` — `no-store`; путь
+  разрешается `realpath`, поэтому `..` и symlink за пределы `TMA_STATIC_DIR`
+  дают `404`; без сборки
   `/` отвечает 503, а `/health` и API работают. Заголовки безопасности (CSP,
   `nosniff`, `no-referrer`, `Permissions-Policy: microphone=(self)`) выставляет
   `http/security.ts` на все ответы. Тела читает `http/api/body.ts` потоковым
   счётчиком: JSON ≤ `TMA_JSON_MAX_BYTES` (64 КиБ), аудио ≤
-  `TMA_AUDIO_MAX_BYTES` (20 МБ), JSON-запрос 90 с, аудио 180 с; превышение —
+  `TMA_AUDIO_MAX_BYTES` (20 МБ), таймауты 90 с (JSON) и 180 с (аудио)
+  ограничивают только чтение тела, а не обработку после него; превышение —
   413, таймаут — 408. Access-лог содержит только метод, шаблон пути, статус и
-  время; `initData`, тело, текст рукописи и ключи не логируются.
+  время; для неожиданного сбоя (500) роутер пишет `code`, `status` и
+  `describeError`; `initData`, тело, имя автора, текст рукописи и ключи не
+  логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
   книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010),
@@ -621,7 +629,10 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   открыт заранее и закрыт раньше `unlink`, поэтому гонка «unlink раньше
   отложенного open» исключена), поэтому каталог пуст сразу после ответа.
   Тесты — `test/init-data.test.ts`, `test/api-session.test.ts`,
-  `test/http-server.test.ts`, `test/api-body.test.ts` с фейковым `initData`
+  `test/http-server.test.ts`, `test/api-body.test.ts`,
+  `test/http-hygiene.test.ts` (лог 500 без данных запроса, 405 для
+  `/health`/`/ready`/статики, traversal и symlink, `413`/`408` через роутер,
+  ветка `aborted`) с фейковым `initData`
   (`test/helpers/init-data.ts`), `pg-mem` и сервером на loopback: сеть,
   реальные токены и `.env` не нужны.
 - Книги в API (T-003): `GET /api/books`, `POST /api/books` и
@@ -955,9 +966,10 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `specs/003-tma/plan.md` — авторизация и API TMA (§4), конфигурация (§9),
   деплой (§10) и гейты (§11); `specs/003-tma/spec.md` — US-1…US-7.
 - `.env.example` содержит все переменные, которые читает `src/config.ts`, с
-  пустыми значениями; полноту и отсутствие секретов проверяют
-  `test/config.test.ts` и `test/docs.test.ts`. Инструкция и шаблон не содержат
-  реальных ключей, токенов, строк подключения и текстов рукописей.
+  пустыми значениями; полноту шаблона проверяет ровно один тест —
+  `test/config.test.ts`, а `test/docs.test.ts` проверяет, что каждая переменная
+  названа в README, и отсутствие секретов в документах. Инструкция и шаблон не
+  содержат реальных ключей, токенов, строк подключения и текстов рукописей.
 - При изменении команд, env, лимитов или поведения бота обновляйте README и
   `test/docs.test.ts` в той же задаче: `npm test` должен падать, если
   документация разошлась с кодом.

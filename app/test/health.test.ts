@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { closeServer } from "../src/http/server.js";
 import { healthPayload } from "../src/http/health.js";
+import { planStartup } from "../src/startup.js";
 import { TEST_BOT_TOKEN } from "./helpers/init-data.js";
 import { startTestServer, testConfig, type TestServer } from "./helpers/http.js";
 
@@ -66,6 +67,27 @@ describe("/health: контракт MVP", () => {
     expect(payload.uptimeSec).toBeGreaterThanOrEqual(3);
     expect(payload.bot).toBe("disabled");
     expect(payload.db).toBe("unknown");
+  });
+
+  /**
+   * `bot` — наличие токена, а не факт long polling: при токене без
+   * `DATABASE_URL` запуск health-only (`startup.ts`). Расхождение осознанное и
+   * описано в README (troubleshooting): `/health` не ходит в базу и не знает,
+   * поднялся ли polling.
+   */
+  it("с токеном без DATABASE_URL показывает bot: enabled при health-only запуске", () => {
+    const config = testConfig({ DATABASE_URL: "" });
+
+    expect(config.databaseUrl).toBeUndefined();
+    expect(planStartup(config)).toEqual({
+      mode: "health-only",
+      reason: "no-database-url",
+    });
+    expect(healthPayload(config, Date.now())).toMatchObject({
+      status: "ok",
+      bot: "enabled",
+      db: "unknown",
+    });
   });
 
   it("сервер закрывается, не оставляя открытых соединений", async () => {

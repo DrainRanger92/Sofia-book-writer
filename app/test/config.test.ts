@@ -304,16 +304,24 @@ describe("describeConfig", () => {
 describe("app/.env.example", () => {
   const content = readFileSync(new URL("../.env.example", import.meta.url), "utf8");
 
-  it("содержит все переменные конфига, включая необязательные", () => {
+  /**
+   * Единственная проверка полноты шаблона (T-025): каждая переменная конфига
+   * ровно один раз и с пустым значением, переменных вне `CONFIG_ENV_KEYS` нет.
+   * `test/docs.test.ts` шаблон на полноту не проверяет — источник истины один.
+   */
+  it("содержит ровно переменные конфига с пустыми значениями", () => {
+    const lines = content.split(/\r?\n/);
+    const keys = lines
+      .filter((line) => /^[A-Z][A-Z0-9_]*=/.test(line))
+      .map((line) => line.slice(0, line.indexOf("=")));
+
     for (const key of CONFIG_ENV_KEYS) {
       expect(content).toMatch(new RegExp(`^${key}=$`, "m"));
     }
-  });
+    expect(new Set(keys)).toEqual(new Set(CONFIG_ENV_KEYS));
+    expect(keys).toHaveLength(CONFIG_ENV_KEYS.length);
 
-  it("не содержит значений и секретов", () => {
-    const linesWithValues = content
-      .split(/\r?\n/)
-      .filter((line) => /^[A-Z][A-Z0-9_]*=.+/.test(line));
+    const linesWithValues = lines.filter((line) => /^[A-Z][A-Z0-9_]*=.+/.test(line));
     expect(linesWithValues).toEqual([]);
   });
 });

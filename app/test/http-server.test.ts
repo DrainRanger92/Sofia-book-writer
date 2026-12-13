@@ -1,3 +1,6 @@
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   NOT_READY_STATE,
@@ -68,6 +71,148 @@ describe("/ready", () => {
     expect(response.status).toBe(503);
     expect(text).not.toContain("secret");
     expect(text).not.toContain("postgres://");
+  });
+});
+
+describe("405 для /health, /ready и статики", () => {
+  let server: TestServer | undefined;
+  let cleanup: (() => Promise<void>) | undefined;
+
+  afterEach(async () => {
+    if (server !== undefined) {
+      await server.close();
+      server = undefined;
+    }
+    if (cleanup !== undefined) {
+      await cleanup();
+      cleanup = undefined;
+    }
+  });
+
+  it("POST /health и POST /ready отвечают 405 с Allow: GET", async () => {
+    server = await startTestServer();
+
+    const health = await fetch(`${server.baseUrl}/health`, { method: "POST" });
+    const ready = await fetch(`${server.baseUrl}/ready`, { method: "POST" });
+
+    for (const response of [health, ready]) {
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET");
+      await expect(response.json()).resolves.toEqual({
+        error: { code: "method_not_allowed", message: "Метод не поддерживается." },
+      });
+    }
+  });
+
+  it("POST на статику отвечает 405 с Allow: GET, HEAD и русским текстом", async () => {
+    const build = await createStaticBuild({
+      "index.html": "<html><body>ok</body></html>",
+    });
+    cleanup = build.cleanup;
+    server = await startTestServer({ staticDir: build.dir });
+
+    const response = await fetch(`${server.baseUrl}/`, { method: "POST" });
+
+    expect(response.status).toBe(405);
+    expect(response.headers.get("allow")).toBe("GET, HEAD");
+    expect(await response.text()).toContain("Метод не поддерживается");
+  });
+});
+
+describe("статика: границы каталога сборки", () => {
+  let server: TestServer | undefined;
+  let root: string | undefined;
+  let outside: string | undefined;
+
+  afterEach(async () => {
+    if (server !== undefined) {
+      await server.close();
+      server = undefined;
+    }
+    for (const dir of [root, outside]) {
+      if (dir !== undefined) {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+    root = undefined;
+    outside = undefined;
+  });
+
+  /** Сборка с `index.html` и файлом-приманкой за пределами каталога. */
+  async function serveWithOutsideSecret(): Promise<string> {
+    const build = await createStaticBuild({
+      "index.html": "<html><body>СОФИЯ-TMA</body></html>",
+      "assets/index-abc12345.js": "console.log('sofia');",
+    });
+    root = build.dir;
+    outside = await mkdtemp(join(tmpdir(), "sofia-outside-"));
+    await writeFile(join(outside, "secret.txt"), "ЧУЖОЙ-СЕКРЕТ", "utf8");
+    if (server === undefined) {
+      server = await startTestServer({ staticDir: build.dir });
+    }
+    return server.baseUrl;
+  }
+
+  it("`..`-traversal в percent-encoding не выходит из TMA_STATIC_DIR", async () => {
+    const baseUrl = await serveWithOutsideSecret();
+
+    // `%2f` не нормализуется URL-парсером, поэтому `..` доходит до сервера и
+    // отсекается лексической проверкой каталога.
+    for (const path of [
+      "/..%2fsecret.txt",
+      "/%2e%2e%2fsecret.txt",
+      "/%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+      "/assets/%2e%2e%2f%2e%2e%2fsecret.txt",
+    ]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      const text = await response.text();
+      expect(response.status, path).toBe(404);
+      expect(text, path).not.toContain("ЧУЖОЙ-СЕКРЕТ");
+    }
+
+    // Percent-encoded точки нормализует сам URL-парсер (WHATWG): запрос
+    // превращается в `/etc/passwd` и остаётся внутри каталога — либо 404, либо
+    // SPA-fallback, но не чтение файла снаружи.
+    const normalized = await fetch(`${baseUrl}/%2e%2e/%2e%2e/etc/passwd`);
+    const normalizedText = await normalized.text();
+    expect([200, 404]).toContain(normalized.status);
+    expect(normalizedText).not.toContain("root:");
+  });
+
+  it("symlink на файл за пределами каталога не отдаётся — 404", async () => {
+    const baseUrl = await serveWithOutsideSecret();
+    await symlink(join(outside ?? "", "secret.txt"), join(root ?? "", "leak.txt"));
+
+    const response = await fetch(`${baseUrl}/leak.txt`);
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain("ЧУЖОЙ-СЕКРЕТ");
+  });
+
+  it("symlink на каталог за пределами не отдаёт index.html и не уходит в SPA", async () => {
+    const baseUrl = await serveWithOutsideSecret();
+    await writeFile(join(outside ?? "", "index.html"), "ЧУЖОЙ-ИНДЕКС", "utf8");
+    await symlink(outside ?? "", join(root ?? "", "leak-dir"));
+
+    for (const path of ["/leak-dir/", "/leak-dir/index.html", "/leak-dir"]) {
+      const response = await fetch(`${baseUrl}${path}`);
+      const text = await response.text();
+      expect(response.status, path).toBe(404);
+      expect(text, path).not.toContain("ЧУЖОЙ-ИНДЕКС");
+    }
+  });
+
+  it("symlink внутри каталога сборки не ломает раздачу", async () => {
+    const baseUrl = await serveWithOutsideSecret();
+    await symlink(
+      join(root ?? "", "assets", "index-abc12345.js"),
+      join(root ?? "", "alias.js"),
+    );
+
+    const response = await fetch(`${baseUrl}/alias.js`);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("sofia");
   });
 });
 
