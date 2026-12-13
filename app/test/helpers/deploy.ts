@@ -1,11 +1,19 @@
 /**
- * Разбор артефактов деплоя (T-021) для статических гейтов.
+ * Разбор артефактов деплоя (T-021) для офлайн-гейтов (T-028).
  *
  * В среде гейтов нет `docker` и `caddy`, поэтому конфигурация проверяется как
  * структура, а не как текст: минимальный YAML-парсер (блоки, списки, скаляры,
  * flow-массивы), токенизатор Caddyfile и разбор стадий Dockerfile. Каждая
  * проверка — чистая функция «файл → список проблем»: тест подаёт настоящий файл
  * и заведомо испорченную копию, поэтому гейт не может быть вакуумным.
+ *
+ * **Это подмножество форматов, а не их реализация.** Парсеры понимают только
+ * перечисленные ниже конструкции и не заменяют `docker compose config` и
+ * `caddy validate`. Поэтому критерий №6 T-021 («конфигурация проверена
+ * статически») офлайн-гейтом не доказан: настоящие инструменты запускает
+ * opt-in `npm run test:deploy` (`SOFIA_DEPLOY_TOOLS=1`,
+ * `test/deploy-tools.test.ts`) на машине с Docker, а живое развёртывание и
+ * HTTPS подтверждает T-023.
  *
  * Ограничения парсеров (сознательно, без внешних зависимостей):
  * - YAML: поддерживаются только блочные mapping/sequence, скаляры и flow-массивы
@@ -14,10 +22,12 @@
  *   …` попадёт в значение) — такой файл нужно переписать в поддерживаемом виде;
  * - Caddyfile: токенизатор разбирает блоки и кавычки, но не знает списка
  *   директив и их аргументов, поэтому опечатка в необязательной директиве
- *   (`encode`, `header`, `tls`) пройдёт незамеченной.
+ *   (`encode`, `header`, `tls`) пройдёт незамеченной;
+ * - Dockerfile: инструкции читаются построчно (с продолжениями через `\`), но
+ *   не исполняются; `HEALTHCHECK` сравнивается как текст.
  * Синтаксис и семантику целиком принимают только `docker compose config` и
- * `caddy validate`; они запускаются на машине с Docker (раздел 4 runbook и
- * T-023), а этот гейт проверяет инварианты артефактов без сети и Docker.
+ * `caddy validate`; офлайн-гейт проверяет инварианты артефактов без сети и
+ * Docker.
  *
  * Один источник истины для проверок: `test/deploy-config.test.ts` только
  * вызывает функции и утверждает, что проблем нет (или что они есть).
@@ -388,8 +398,8 @@ function instructionBlock(body: string[], name: string): string | undefined {
 
 /**
  * Команда `HEALTHCHECK … CMD` runtime-стадии без обёртки. Тот же текст, что
- * перекрывает `healthcheck.test` в compose, поэтому тест сравнивает их, чтобы
- * команды не разошлись при правке одного файла.
+ * перекрывает `healthcheck.test` в compose; паритет проверяет
+ * `checkHealthcheckParity`, чтобы команды не разошлись при правке одного файла.
  */
 export function dockerHealthcheckCommand(source: string): string | undefined {
   const stages = dockerStages(source);
@@ -400,6 +410,56 @@ export function dockerHealthcheckCommand(source: string): string | undefined {
   }
   const singleLine = block.replace(/\\\r?\n\s*/g, " ");
   return /\bCMD\s+(.+)$/is.exec(singleLine)?.[1]?.trim();
+}
+
+/** Команда healthcheck приложения из `docker-compose.yml` (общая форма `test`). */
+export function composeHealthcheckCommand(source: string): string | undefined {
+  const app = asMap(asMap(parseYaml(source)["services"])?.["app"]);
+  const command = stringList(asMap(app?.["healthcheck"])?.["test"]).slice(1).join(" ");
+  return command === "" ? undefined : command;
+}
+
+const normalizeHealthcheck = (text: string): string =>
+  text.replace(/["']/gu, "").replace(/\s+/gu, " ").trim();
+
+/**
+ * Контракт healthcheck: команда записана и в образе, и в compose, потому что
+ * `healthcheck.test` compose **перекрывает** `HEALTHCHECK` Dockerfile. Без
+ * паритета правка одной копии оставила бы вторую с устаревшей командой —
+ * контейнер проверял бы не тот endpoint. Мутация любой из копий обязана давать
+ * проблему (мутационная проверка — в `test/deploy-config.test.ts`).
+ */
+export function checkHealthcheckParity(
+  composeSource: string,
+  dockerfileSource: string,
+): string[] {
+  const problems: string[] = [];
+  let composeCommand: string | undefined;
+  try {
+    composeCommand = composeHealthcheckCommand(composeSource);
+  } catch (error) {
+    return [
+      `docker-compose.yml: YAML не разобран: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  const imageCommand = dockerHealthcheckCommand(dockerfileSource);
+  if (composeCommand === undefined) {
+    problems.push("docker-compose.yml: нет healthcheck.test у сервиса app");
+  }
+  if (imageCommand === undefined) {
+    problems.push("Dockerfile: нет HEALTHCHECK в runtime-стадии");
+  }
+  if (composeCommand === undefined || imageCommand === undefined) {
+    return problems;
+  }
+  if (normalizeHealthcheck(composeCommand) !== normalizeHealthcheck(imageCommand)) {
+    problems.push(
+      `healthcheck: команда compose не совпадает с HEALTHCHECK образа: «${normalizeHealthcheck(
+        composeCommand,
+      )}» ≠ «${normalizeHealthcheck(imageCommand)}»`,
+    );
+  }
+  return problems;
 }
 
 /** Проверка `Dockerfile`: стадии, production-зависимости, non-root, `/ready`. */
@@ -730,7 +790,21 @@ export function checkSecretFileMode(mode: number): string[] {
   return [];
 }
 
-/** Проверка runbook `deploy/README.md`: DNS, порты, BotFather, запуск, бэкап, откат. */
+/**
+ * Утверждение, что критерий №6 T-021 уже доказан (офлайн-гейтом или вообще).
+ * Правило docs-гейтов — не проверять формулировки, поэтому запрет оформлен
+ * негативной проверкой: runbook вправе переписать абзац про ограничения, но не
+ * вправе объявить критерий закрытым. `(?:\s)не\s` перед словом снимает
+ * отрицание («офлайн-гейтом **не** доказан» — допустимо).
+ */
+const CRITERION_6_CLAIM = /№\s*6[\s\S]{0,200}?(доказан|закрыт|выполнен|подтверждён)/giu;
+
+/**
+ * Проверка runbook `deploy/README.md`: DNS, порты, BotFather, запуск, бэкап,
+ * откат. Якоря — команды, пути и контрактные идентификаторы (`HEALTHCHECK`,
+ * `healthcheck.test`, `npm run test:deploy`, `test/helpers/deploy.ts`), а не
+ * формулировки: runbook можно переписать, не ломая гейт (замечание ревью).
+ */
 export function checkDeployReadme(source: string): string[] {
   const problems: string[] = [];
   const required: ReadonlyArray<{ name: string; pattern: RegExp }> = [
@@ -763,10 +837,34 @@ export function checkDeployReadme(source: string): string[] {
     { name: "код редиректа 301 (permanent)", pattern: /301/u },
     { name: "DATABASE_SSL для managed Postgres", pattern: /DATABASE_SSL/u },
     { name: "права 0600 на deploy/.env", pattern: /chmod 600/u },
+    // T-028: офлайн-гейт — подмножество форматов и не подменяет настоящие
+    // инструменты. Якоря ниже — идентификаторы контракта, а не фразы: путь к
+    // ограничениям парсеров, сам opt-in тест, скрипт и номер критерия.
+    { name: "ограничения парсеров test/helpers/deploy.ts", pattern: /test\/helpers\/deploy\.ts/u },
+    { name: "opt-in тест test/deploy-tools.test.ts", pattern: /test\/deploy-tools\.test\.ts/u },
+    { name: "критерий №6 T-021", pattern: /критери[йя]\s*№\s*6/u },
+    { name: "opt-in гейт npm run test:deploy", pattern: /npm run test:deploy/u },
+    // Compose перекрывает HEALTHCHECK образа, поэтому команда записана в двух
+    // файлах; runbook называет оба идентификатора.
+    { name: "HEALTHCHECK образа", pattern: /HEALTHCHECK/u },
+    { name: "healthcheck.test в compose", pattern: /healthcheck\.test/u },
   ];
   for (const { name, pattern } of required) {
     if (!pattern.test(source)) {
       problems.push(`deploy/README.md: нет раздела/команды «${name}»`);
+    }
+  }
+  // Негативная проверка вместо якоря на фразу «не доказан»: любое утверждение,
+  // что критерий №6 уже доказан/закрыт/выполнен, — ошибка runbook.
+  for (const match of source.matchAll(CRITERION_6_CLAIM)) {
+    const claim = match[1] ?? "";
+    const claimIndex = (match.index ?? 0) + match[0].length - claim.length;
+    const before = source.slice(match.index ?? 0, claimIndex);
+    if (!/(?:^|\s)не\s/u.test(before)) {
+      problems.push(
+        "deploy/README.md: критерий №6 T-021 не должен объявляться доказанным офлайн-гейтом",
+      );
+      break;
     }
   }
   // `cp .env.example .env` уместен только в §3 и во временном каталоге §4;

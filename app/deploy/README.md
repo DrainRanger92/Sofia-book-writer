@@ -90,6 +90,13 @@ $EDITOR .env
 - `GEMINI_API_KEY` — ключ Gemini; `GROQ_API_KEY` — необязательный fallback;
 - `TMA_PUBLIC_URL` — `https://<APP_DOMAIN>`.
 
+`DATABASE_SSL` — необязательная переменная: в `deploy/.env.example` строка есть
+с пустым значением, но её отсутствие в шаблоне тоже допустимо. Значение
+`require` задаётся только в боевом `deploy/.env` для managed Postgres; пустое
+значение означает `disable` для встроенного `db`. Так же её трактует гейт
+`test/deploy-config.test.ts`, поэтому критерий №4 T-021 и гейт не противоречат
+друг другу.
+
 Правила секретов:
 
 - значения живут только в `deploy/.env` с правами `0600` (`chmod 600 .env`);
@@ -136,12 +143,20 @@ $EDITOR .env
 `sofia.example.test` — заведомо несуществующий домен: validate не запрашивает
 сертификат и не требует DNS. Эти две команды — то, что принимают сами Compose и
 Caddy (живое развёртывание и HTTPS подтверждает T-023).
+
 Офлайн-гейт `test/deploy-config.test.ts` (входит в `npm test`) проверяет
 контракт артефактов без Docker: стадии `Dockerfile`, сервисы и healthcheck
 compose, поля `Caddyfile`, пустые значения `.env.example` и отсутствие
-настоящих ключей. Его YAML- и Caddy-парсеры понимают только подмножество
-форматов (ограничения перечислены в `test/helpers/deploy.ts`), поэтому при
-правке артефактов прогоняйте и команды выше.
+настоящих ключей. Его YAML-, Caddy- и Dockerfile-парсеры понимают только
+**подмножество** форматов (ограничения перечислены в `test/helpers/deploy.ts`):
+flow-mapping и anchors в YAML, необязательные директивы Caddy и продолжения
+инструкций Dockerfile они разбирают не полностью. Поэтому офлайн-гейт
+`docker compose config` и `caddy validate` **не заменяет**, и критерий №6 T-021
+офлайн-гейтом не доказан: настоящие инструменты запускает opt-in
+`npm run test:deploy` (`SOFIA_DEPLOY_TOOLS=1`, `test/deploy-tools.test.ts`) на
+машине с Docker — во временном каталоге с копиями артефактов, пустым `.env` и
+`-e APP_DOMAIN=sofia.example.test`. Без Docker/Caddy прогон даёт явный skip с
+причиной, а не зелёную проверку; обычный `npm test` инструменты не запускает.
 
 ```sh
 cd sofia/app/deploy
@@ -153,6 +168,11 @@ docker compose ps
 - `docker compose up -d --build` собирает образ по `Dockerfile` и поднимает
   `db`, `app`, `caddy`; `restart: unless-stopped` возвращает контейнеры после
   падения и перезагрузки сервера.
+- Команда healthcheck записана дважды — `HEALTHCHECK` в `Dockerfile` и
+  `healthcheck.test` в `docker-compose.yml`: compose **перекрывает**
+  инструкцию образа, поэтому без второй копии compose проверял бы устаревшую
+  команду. Совпадение команд — контракт: его доказывает
+  `test/deploy-config.test.ts`, и мутация любой из двух копий краснит гейт.
 - Миграции применяются при старте приложения (`src/index.ts` →
   `runMigrations`) до открытия HTTP-порта; повторный запуск идемпотентен,
   отдельный `npm run migrate` в контейнере не нужен.

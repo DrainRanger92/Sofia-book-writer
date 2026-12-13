@@ -579,31 +579,9 @@ T-026 (`specs/` и `app/AGENTS.md`), матрица изоляции тольк�
 - [ ] Границы T-026 подтверждены: `app/AGENTS.md` не изменён относительно `ce3c93e`, изменения `specs/003-tma/tasks.md` и `specs/inbox/D-001` — правки оркестратора, а не diff реализации; критерий #5 T-026 выполнен
 - [ ] `npm test` (`SOFIA_TEST_BUILD=1`) и `npm run lint` зелёные; evidence `specs/inbox/evidence/2026-12-13-cycle27-review2-closure.md` перечисляет 5 замечаний, доказательство по каждому и результаты прогонов; продуктовый код и защищённые пути не изменены
 
-## Бэклог
-
-### T-018: Компонентные тесты, тема и гейты сборки TMA
-- тип: app
-- статус: done
-- зависит: T-014, T-015, T-016
-- размер: M
-
-**Описание**
-Закрыть UI-гейты: компонентные тесты всех шести экранов и состояний, проверки
-темы/safe-area, отсутствия `innerHTML` и Telegram SDK вне адаптера, сборка и
-типы. Это делает UI проверяемым без браузера, сети и Telegram.
-
-**Критерии приёмки**
-- [ ] Vitest-проект `web` (jsdom + Testing Library) запускается в `npm test`; тесты покрывают шесть экранов, состояния loading/empty/error/pending и русские тексты
-- [ ] Тесты проверяют light/dark тему из `themeParams`, safe-area, минимальные 44×44 px и mobile-first 320–430 px
-- [ ] Тест запрещает `innerHTML`/`dangerouslySetInnerHTML` в `web/src` и импорт Telegram SDK вне `web/src/telegram/`; `initData` не попадает в DOM, логи и бандл
-- [ ] `npm run build` собирает backend и UI, `npm run lint` проверяет оба tsconfig, `npm test` проходит без сети, токенов и `.env`
-- [ ] Сборка сканируется на имена секретных env-переменных и значения `TELEGRAM_BOT_TOKEN`/`GEMINI_API_KEY`/`GROQ_API_KEY`/`DATABASE_URL`; совпадений нет
-- [ ] Тесты не оставляют таймеров, XHR/MediaRecorder и QueryClient после завершения; ошибки в консоли не считаются успехом
-- [ ] `docs.test.ts` обновлён под новые скрипты `build:web`/`dev:web` и пути `web/`, не привязан к точным фразам README
-
 ### T-028: Гигиена deploy-гейтов T-021: реальные инструменты, healthcheck и порты
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-021
 - размер: S
 
@@ -631,6 +609,28 @@ T-026 (`specs/` и `app/AGENTS.md`), матрица изоляции тольк�
 - [ ] `DATABASE_SSL` согласована с критерием №4 T-021: в `deploy/.env.example` она необязательная, пустое значение и отсутствие строки допустимы, непустое значение по-прежнему ошибка; текст критерия и гейт не противоречат друг другу
 - [ ] `npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/test/`, `app/deploy/` и скриптами `app/package.json`; `src/`, миграции и защищённые пути не тронуты
 - [ ] Evidence `specs/inbox/evidence/2026-12-13-cycle29-deploy-gates.md` перечисляет 11 тем ревью с итогом (исправлено/долг), команды и результаты opt-in прогона, skip-причину и мутации; секретов и `initData` в evidence нет
+
+## Бэклог
+
+### T-018: Компонентные тесты, тема и гейты сборки TMA
+- тип: app
+- статус: done
+- зависит: T-014, T-015, T-016
+- размер: M
+
+**Описание**
+Закрыть UI-гейты: компонентные тесты всех шести экранов и состояний, проверки
+темы/safe-area, отсутствия `innerHTML` и Telegram SDK вне адаптера, сборка и
+типы. Это делает UI проверяемым без браузера, сети и Telegram.
+
+**Критерии приёмки**
+- [ ] Vitest-проект `web` (jsdom + Testing Library) запускается в `npm test`; тесты покрывают шесть экранов, состояния loading/empty/error/pending и русские тексты
+- [ ] Тесты проверяют light/dark тему из `themeParams`, safe-area, минимальные 44×44 px и mobile-first 320–430 px
+- [ ] Тест запрещает `innerHTML`/`dangerouslySetInnerHTML` в `web/src` и импорт Telegram SDK вне `web/src/telegram/`; `initData` не попадает в DOM, логи и бандл
+- [ ] `npm run build` собирает backend и UI, `npm run lint` проверяет оба tsconfig, `npm test` проходит без сети, токенов и `.env`
+- [ ] Сборка сканируется на имена секретных env-переменных и значения `TELEGRAM_BOT_TOKEN`/`GEMINI_API_KEY`/`GROQ_API_KEY`/`DATABASE_URL`; совпадений нет
+- [ ] Тесты не оставляют таймеров, XHR/MediaRecorder и QueryClient после завершения; ошибки в консоли не считаются успехом
+- [ ] `docs.test.ts` обновлён под новые скрипты `build:web`/`dev:web` и пути `web/`, не привязан к точным фразам README
 
 ### T-029: Приёмка T-021: evidence по 8 критериям и снятие 0/8
 - тип: app

@@ -1,12 +1,20 @@
 /**
- * Статический гейт деплоя (T-021).
+ * Офлайн-гейт деплоя (T-021, гигиена — T-028).
  *
- * Живого `docker`/`caddy` в гейтах нет, поэтому проверяется контракт
- * артефактов: multi-stage Dockerfile с production-зависимостями, non-root и
- * `HEALTHCHECK` на `/ready`; compose с `app`/`db`/`caddy`, volume аудио/экспорта,
- * `env_file`, healthcheck, автоперезапуском и ротацией логов; Caddyfile с ACME,
- * редиректом, лимитом тела 21 МБ, таймаутами 240 с и HSTS; `.env.example` без
- * значений; runbook с DNS, портами, BotFather, health/ready, бэкапом и откатом.
+ * Проверяется контракт артефактов: multi-stage Dockerfile с production-
+ * зависимостями, non-root и `HEALTHCHECK` на `/ready`; compose с `app`/`db`/
+ * `caddy`, volume аудио/экспорта, `env_file`, healthcheck, автоперезапуском и
+ * ротацией логов; Caddyfile с ACME, редиректом, лимитом тела 21 МБ, таймаутами
+ * 240 с и HSTS; `.env.example` без значений; runbook с DNS, портами, BotFather,
+ * health/ready, бэкапом и откатом.
+ *
+ * **Это офлайн-гейт, а не доказательство критерия №6 T-021.** YAML, Caddyfile и
+ * Dockerfile разбираются подмножеством грамматики (`test/helpers/deploy.ts`), и
+ * такое подмножество не заменяет `docker compose config` и `caddy validate`.
+ * Настоящие инструменты запускает opt-in `npm run test:deploy`
+ * (`SOFIA_DEPLOY_TOOLS=1`, `test/deploy-tools.test.ts`) на машине с Docker;
+ * живое развёртывание и HTTPS подтверждает T-023. Критерий №6 закрывается
+ * совокупностью обоих прогонов, одним этим файлом — нет.
  *
  * Каждая проверка самопроверяется мутацией: тот же файл с подложенным
  * нарушением должен дать конкретную проблему. Без этого зелёный гейт неотличим
@@ -33,8 +41,8 @@ import {
   checkDeployEnvExample,
   checkDeployReadme,
   checkDockerfile,
+  checkHealthcheckParity,
   checkSecretFileMode,
-  dockerHealthcheckCommand,
   dockerStages,
   parseYaml,
   stringList,
@@ -149,10 +157,11 @@ describe("docker-compose.yml: сервисы, healthcheck, volume, env_file, л�
     expect(asMap(services?.["app"])?.["ports"]).toBeUndefined();
     expect(asMap(services?.["db"])?.["ports"]).toBeUndefined();
     const caddyPorts = asMap(services?.["caddy"])?.["ports"];
-    // Проверяются обязательные порты, а не точный список: дополнительный порт
-    // (например, метрики) не должен давать ложное падение.
+    // Проверяются только обязательные порты, а не точный список: HTTP/3
+    // (`443:443/udp`) в README §1 необязателен, а метрики добавляют строку —
+    // удаление необязательного маппинга не должно краснить гейт (критерий №5).
     expect(Array.isArray(caddyPorts) ? caddyPorts : []).toEqual(
-      expect.arrayContaining(["80:80", "443:443", "443:443/udp"]),
+      expect.arrayContaining(["80:80", "443:443"]),
     );
   });
 
@@ -166,14 +175,67 @@ describe("docker-compose.yml: сервисы, healthcheck, volume, env_file, л�
   });
 
   it("команда healthcheck в compose совпадает с HEALTHCHECK образа", () => {
-    // Compose перекрывает HEALTHCHECK из Dockerfile; одинаковый текст нужен,
-    // чтобы правка одного файла не оставила второй с устаревшей командой.
-    const app = asMap(asMap(parseYaml(COMPOSE)["services"])?.["app"]);
-    const composeCommand = stringList(asMap(app?.["healthcheck"])?.["test"]).slice(1).join(" ");
-    const imageCommand = dockerHealthcheckCommand(DOCKERFILE);
-    expect(imageCommand).toBeDefined();
-    const normalize = (text: string): string => text.replace(/["']/gu, "").replace(/\s+/gu, " ").trim();
-    expect(normalize(composeCommand)).toBe(normalize(imageCommand ?? ""));
+    // Compose перекрывает HEALTHCHECK из Dockerfile, поэтому команда живёт в
+    // двух файлах и обязана совпадать: иначе правка одной копии оставит вторую
+    // с устаревшим endpoint. Паритет — контракт, мутации ниже его доказывают.
+    expectNoProblems(checkHealthcheckParity(COMPOSE, DOCKERFILE));
+  });
+
+  it("мутация healthcheck в любом из двух файлов краснит паритет", () => {
+    const composeMutated = COMPOSE.replace(
+      "process.exit(response.ok ? 0 : 1)",
+      "process.exit(0)",
+    );
+    expect(composeMutated).not.toBe(COMPOSE);
+    expect(checkHealthcheckParity(composeMutated, DOCKERFILE).join("; ")).toContain(
+      "не совпадает",
+    );
+
+    const dockerfileMutated = DOCKERFILE.replace("127.0.0.1:3000/ready", "127.0.0.1:3000/health");
+    expect(dockerfileMutated).not.toBe(DOCKERFILE);
+    expect(checkHealthcheckParity(COMPOSE, dockerfileMutated).join("; ")).toContain(
+      "не совпадает",
+    );
+
+    const composeWithoutHealthcheck = COMPOSE.replace(/^ {4}healthcheck:\r?\n(?: {6}.*\r?\n)+/mu, "");
+    expect(composeWithoutHealthcheck).not.toBe(COMPOSE);
+    expect(checkHealthcheckParity(composeWithoutHealthcheck, DOCKERFILE).join("; ")).toContain(
+      "нет healthcheck.test",
+    );
+  });
+
+  it("caddy.ports: обязательные порты проверяются, дополнительный не ломает гейт", () => {
+    // Точный список портов был хрупким (замечание ревью): метрики или HTTP/3
+    // добавляют строку, но обязательные 80/443 должны остаться.
+    const withExtraPort = COMPOSE.replace(
+      '      - "443:443"\n',
+      '      - "443:443"\n      - "8080:8080"\n',
+    );
+    expect(withExtraPort).not.toBe(COMPOSE);
+    expectNoProblems(checkCompose(withExtraPort));
+    const caddyPorts = stringList(
+      asMap(asMap(parseYaml(withExtraPort)["services"])?.["caddy"])?.["ports"],
+    );
+    expect(caddyPorts).toEqual(expect.arrayContaining(["80:80", "443:443"]));
+    expect(caddyPorts).toContain("8080:8080");
+  });
+
+  it("удаление необязательного UDP-порта HTTP/3 гейт не краснит", () => {
+    // README §1 называет `443/udp` необязательным, критерий №5 запрещает
+    // точный список: отсутствие строки — не проблема.
+    const withoutUdp = COMPOSE.replace(/^ {6}- "443:443\/udp"\r?\n/mu, "");
+    expect(withoutUdp).not.toBe(COMPOSE);
+    expectNoProblems(checkCompose(withoutUdp));
+  });
+
+  it("мутация с удалением обязательного порта Caddy краснит гейт", () => {
+    const without80 = COMPOSE.replace(/^ {6}- "80:80"\r?\n/mu, "");
+    expect(without80).not.toBe(COMPOSE);
+    expect(checkCompose(without80).join("; ")).toContain("caddy.ports");
+
+    const without443 = COMPOSE.replace(/^ {6}- "443:443"\r?\n/mu, "");
+    expect(without443).not.toBe(COMPOSE);
+    expect(checkCompose(without443).join("; ")).toContain("caddy.ports");
   });
 
   it("падает, если healthcheck базы или приложения ослаблен", () => {
@@ -251,11 +313,27 @@ describe("deploy/.env.example: имена, пустые значения и до
     // Обязательный набор — ровно критерий T-021: пропажа TMA_PUBLIC_URL — ошибка.
     const withoutTma = ENV_EXAMPLE.replace(/^TMA_PUBLIC_URL=\r?\n/mu, "");
     expect(checkDeployEnvExample(withoutTma).join("; ")).toContain("TMA_PUBLIC_URL");
+  });
 
-    // DATABASE_SSL нужен только operator'у managed Postgres и вне обязательного
-    // набора: его отсутствие в шаблоне ошибкой не считается.
+  it("DATABASE_SSL необязательна: пустое значение и отсутствие строки допустимы", () => {
+    // Критерий №4 T-021: в шаблоне только имена, `DATABASE_SSL` — необязательная
+    // (managed Postgres), её отсутствие ошибкой не считается.
+    expect(ENV_EXAMPLE).toMatch(/^DATABASE_SSL=\r?$/mu);
+    expect(checkDeployEnvExample(ENV_EXAMPLE)).toEqual([]);
+
     const withoutSsl = ENV_EXAMPLE.replace(/^DATABASE_SSL=\r?\n/mu, "");
+    expect(withoutSsl).not.toBe(ENV_EXAMPLE);
     expect(checkDeployEnvExample(withoutSsl)).toEqual([]);
+  });
+
+  it("непустое значение DATABASE_SSL — ошибка, как у любого ключа шаблона", () => {
+    // Значение `require` живёт в боевом `deploy/.env`, а не в шаблоне: гейт и
+    // критерий №4 T-021 не противоречат друг другу.
+    const filledSsl = ENV_EXAMPLE.replace(/^DATABASE_SSL=\r?\n/mu, "DATABASE_SSL=require\n");
+    expect(filledSsl).not.toBe(ENV_EXAMPLE);
+    expect(checkDeployEnvExample(filledSsl).join("; ")).toContain(
+      "DATABASE_SSL должна быть пустой",
+    );
   });
 });
 
@@ -331,6 +409,58 @@ describe("секреты только в deploy/.env", () => {
 describe("deploy/README.md: runbook", () => {
   it("описывает DNS, порты, BotFather, запуск, health/ready, логи, обновление и откат", () => {
     expectNoProblems(checkDeployReadme(DEPLOY_README));
+  });
+
+  it("не объявляет критерий №6 доказанным офлайн-гейтом и зовёт реальные инструменты", () => {
+    // T-028: runbook говорит, что офлайн-парсеры — подмножество и не заменяют
+    // docker compose config/caddy validate; настоящие инструменты запускает
+    // opt-in `npm run test:deploy`. Гейт держится за идентификаторы (скрипт,
+    // путь к ограничениям, имена проверок), а не за формулировки.
+    expect(DEPLOY_README).toContain("npm run test:deploy");
+    expect(checkDeployReadme(DEPLOY_README.replace("npm run test:deploy", "test tools")).join("; ")).toContain(
+      "test:deploy",
+    );
+
+    const withoutHelpers = DEPLOY_README.replace("test/helpers/deploy.ts", "helper");
+    expect(withoutHelpers).not.toBe(DEPLOY_README);
+    expect(checkDeployReadme(withoutHelpers).join("; ")).toContain("test/helpers/deploy.ts");
+
+    const withoutOptInTest = DEPLOY_README.replace("test/deploy-tools.test.ts", "opt-in test");
+    expect(withoutOptInTest).not.toBe(DEPLOY_README);
+    expect(checkDeployReadme(withoutOptInTest).join("; ")).toContain(
+      "test/deploy-tools.test.ts",
+    );
+
+    const withoutComposeConfig = DEPLOY_README.replaceAll("docker compose config", "compose config");
+    expect(withoutComposeConfig).not.toBe(DEPLOY_README);
+    expect(checkDeployReadme(withoutComposeConfig).join("; ")).toContain("docker compose config");
+
+    // Команда healthcheck записана в двух файлах — runbook называет оба.
+    const withoutImageHealthcheck = DEPLOY_README.replaceAll("HEALTHCHECK", "HEALTH");
+    expect(withoutImageHealthcheck).not.toBe(DEPLOY_README);
+    expect(checkDeployReadme(withoutImageHealthcheck).join("; ")).toContain("HEALTHCHECK");
+
+    const withoutComposeHealthcheck = DEPLOY_README.replaceAll("healthcheck.test", "healthcheck");
+    expect(withoutComposeHealthcheck).not.toBe(DEPLOY_README);
+    expect(checkDeployReadme(withoutComposeHealthcheck).join("; ")).toContain(
+      "healthcheck.test",
+    );
+
+    // Обратная проверка: объявить критерий №6 доказанным нельзя.
+    const falseClaim = `${DEPLOY_README}\n\nКритерий №6 T-021 доказан офлайн-гейтом.\n`;
+    expect(checkDeployReadme(falseClaim).join("; ")).toContain(
+      "не должен объявляться доказанным",
+    );
+  });
+
+  it("переформулировка runbook не ломает гейт (проверяются не фразы)", () => {
+    // Замечание ревью: якоря на точные фразы делали мутацию no-op при
+    // переписывании. Теперь те же смыслы можно изложить другими словами.
+    const reformulated = DEPLOY_README.replaceAll("подмножество", "часть")
+      .replaceAll("не заменяет", "дополняет")
+      .replace("офлайн-гейтом не доказан", "офлайн-гейт его не подтверждает");
+    expect(reformulated).not.toBe(DEPLOY_README);
+    expectNoProblems(checkDeployReadme(reformulated));
   });
 
   it("содержит команды проверки /health и /ready и отката на голосового бота", () => {

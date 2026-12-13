@@ -1,6 +1,6 @@
 {
   "name": "sofia-book-writer",
-  "version": "0.46.0",
+  "version": "0.47.0",
   "private": true,
   "description": "Telegram-бот «София»: диктовка книги голосом, главы, правки, экспорт",
   "type": "module",
@@ -16,6 +16,7 @@
     "start": "node dist/index.js",
     "test": "SOFIA_TEST_BUILD=1 vitest run",
     "test:build": "SOFIA_TEST_BUILD=1 vitest run test/web-build.test.ts",
+    "test:deploy": "SOFIA_DEPLOY_TOOLS=1 vitest run test/deploy-tools.test.ts",
     "lint": "tsc --noEmit && tsc -p web/tsconfig.json",
     "migrate": "tsx scripts/migrate.ts",
     "latency": "tsx scripts/latency.ts"
