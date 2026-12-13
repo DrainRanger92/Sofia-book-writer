@@ -27,11 +27,11 @@ import type { ExportStoragePort } from "../ports/export.js";
 import type { MessagingPort } from "../ports/messaging.js";
 import type { BookRepository, ChapterRepository } from "../ports/repositories.js";
 
-/** Формат экспорта по умолчанию, если сегодняшнее меню его не передало. */
+/** Формат экспорта по умолчанию, если вызывающая сторона его не передала. */
 export const DEFAULT_EXPORT_FORMAT: ExportFormat = "markdown";
 
 /**
- * Формат приходит из недоверенного callback (T-014), поэтому реестр
+ * Формат приходит из недоверенного тела HTTP-запроса (T-013), поэтому реестр
  * индексируется только после проверки: неизвестное значение — `ValidationError`,
  * а не `undefined`-рендерер и невнятный `TypeError`.
  */
@@ -44,8 +44,9 @@ function resolveRenderer(format: string): ExportRenderer {
 
 /**
  * Результат экспорта (`ExportResult`) и формат/цель живут в `domain/export.ts`:
- * тот же контракт используют HTTP-слой и меню бота, поэтому `ExportResult` не
- * дублируется здесь. Наружу реэкспортируются только используемые типы.
+ * тот же контракт используют HTTP-слой и реестр рендереров, поэтому
+ * `ExportResult` не дублируется здесь. Наружу реэкспортируются только
+ * используемые типы.
  */
 export type { ExportFormat, ExportResult, ExportScope } from "../domain/export.js";
 

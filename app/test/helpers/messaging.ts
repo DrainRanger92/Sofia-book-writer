@@ -12,13 +12,6 @@ export interface SentMessage {
   keyboard: InlineKeyboard | undefined;
 }
 
-export interface EditedMessage {
-  chatId: number;
-  messageId: number;
-  text: string;
-  keyboard: InlineKeyboard | undefined;
-}
-
 export interface AnsweredCallback {
   callbackId: string;
   text: string | undefined;
@@ -26,10 +19,11 @@ export interface AnsweredCallback {
 
 export interface FakeMessagingPort extends MessagingPort {
   sent: SentMessage[];
-  edited: EditedMessage[];
   answered: AnsweredCallback[];
   documents: { chatId: number; document: OutgoingDocument }[];
   downloaded: string[];
+  /** URL меню-кнопок: по ним проверяется стартовая настройка TMA. */
+  menuButtons: string[];
   lastMessage(): SentMessage | undefined;
 }
 
@@ -39,6 +33,8 @@ export interface FakeMessagingPortOptions {
    * минимальный непустой файл (OggS); сценарии ошибок задают своё поведение.
    */
   download?: (fileId: string) => Promise<DownloadedFile>;
+  /** Фейковая меню-кнопка: тест «best-effort» задаёт здесь ошибку Bot API. */
+  setMenuButton?: (url: string) => Promise<void>;
 }
 
 /**
@@ -49,24 +45,21 @@ export function createFakeMessagingPort(
   options: FakeMessagingPortOptions = {},
 ): FakeMessagingPort {
   const sent: SentMessage[] = [];
-  const edited: EditedMessage[] = [];
   const answered: AnsweredCallback[] = [];
   const documents: { chatId: number; document: OutgoingDocument }[] = [];
   const downloaded: string[] = [];
+  const menuButtons: string[] = [];
 
   return {
     sent,
-    edited,
     answered,
     documents,
     downloaded,
+    menuButtons,
     lastMessage: () => sent.at(-1),
     async sendMessage(chatId, text, keyboard) {
       sent.push({ chatId, text, keyboard });
       return { messageId: sent.length };
-    },
-    async editMessage(chatId, messageId, text, keyboard) {
-      edited.push({ chatId, messageId, text, keyboard });
     },
     async answerCallback(callbackId, text) {
       answered.push({ callbackId, text });
@@ -82,6 +75,12 @@ export function createFakeMessagingPort(
       // «OggS»: непустые данные, чтобы успешное скачивание было поведением
       // по умолчанию, а пустой ответ проверялся отдельным фейком.
       return { data: new Uint8Array([0x4f, 0x67, 0x67, 0x53]), mimeType: "audio/ogg" };
+    },
+    async setMenuButton(url) {
+      menuButtons.push(url);
+      if (options.setMenuButton !== undefined) {
+        await options.setMenuButton(url);
+      }
     },
   };
 }

@@ -3,10 +3,17 @@
  * импортируют grammY: в тестах порт заменяется фейком, а в приложении —
  * адаптером Telegram.
  */
-/** Кнопка inline-клавиатуры: `data` уходит в callback-данные Telegram. */
+
+/**
+ * Кнопка inline-клавиатуры: `data` уходит в callback-данные Telegram, а
+ * `webAppUrl` открывает мини-приложение (`web_app`). Заполнено ровно одно поле.
+ */
 export interface InlineButton {
   text: string;
-  data: string;
+  /** callback-данные; для кнопки открытия TMA не задаются. */
+  data?: string;
+  /** Публичный URL Telegram Mini App: кнопка открывает TMA. */
+  webAppUrl?: string;
 }
 
 /** Ряды кнопок: внешний массив — строки клавиатуры. */
@@ -38,15 +45,14 @@ export interface MessagingPort {
     text: string,
     keyboard?: InlineKeyboard,
   ): Promise<SentMessage>;
-  editMessage(
-    chatId: number,
-    messageId: number,
-    text: string,
-    keyboard?: InlineKeyboard,
-  ): Promise<void>;
   /** Ответ на нажатие кнопки: убирает «часики» и может показать короткий текст. */
   answerCallback(callbackId: string, text?: string): Promise<void>;
   sendDocument(chatId: number, document: OutgoingDocument): Promise<void>;
-  /** Скачивание voice по `file_id`; используется сценариями диктовки (T-006). */
+  /** Скачивание voice по `file_id`; используется голосовым fallback (T-017). */
   downloadFile(fileId: string): Promise<DownloadedFile>;
+  /**
+   * Меню-кнопка чата с мини-приложением. Вызывается при старте long polling
+   * best-effort: ошибка Bot API не должна останавливать бота.
+   */
+  setMenuButton(url: string): Promise<void>;
 }

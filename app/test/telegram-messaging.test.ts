@@ -1,6 +1,7 @@
 import type { Api } from "grammy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  MENU_BUTTON_TEXT,
   TELEGRAM_TEXT_LIMIT,
   createGrammyMessagingPort,
   splitMessage,
@@ -9,16 +10,15 @@ import {
 interface FakeApi {
   token: string;
   sendMessage: ReturnType<typeof vi.fn>;
-  editMessageText: ReturnType<typeof vi.fn>;
   answerCallbackQuery: ReturnType<typeof vi.fn>;
   getFile: ReturnType<typeof vi.fn>;
+  setChatMenuButton: ReturnType<typeof vi.fn>;
 }
 
 function createFakeApi(): FakeApi {
   return {
     token: "TOKEN",
     sendMessage: vi.fn(async () => ({ message_id: 77 })),
-    editMessageText: vi.fn(async () => true),
     answerCallbackQuery: vi.fn(async () => true),
     getFile: vi.fn(async () => ({
       file_id: "voice-file",
@@ -26,6 +26,7 @@ function createFakeApi(): FakeApi {
       file_path: "voice/file.ogg",
       file_size: 4,
     })),
+    setChatMenuButton: vi.fn(async () => true),
   };
 }
 
@@ -70,18 +71,22 @@ describe("MessagingPort поверх grammY", () => {
     vi.unstubAllGlobals();
   });
 
-  it("отправляет сообщение и преобразует клавиатуру в inline_keyboard", async () => {
+  it("кнопка с webAppUrl уходит как web_app, старая — как callback_data", async () => {
     const fake = createFakeApi();
     const port = createGrammyMessagingPort(asApi(fake));
 
     const result = await port.sendMessage(10, "Привет", [
-      [{ text: "Кнопка", data: "menu:help" }],
+      [{ text: "Открыть TMA", webAppUrl: "https://tma.example.com" }],
+      [{ text: "Старая", data: "menu:help" }],
     ]);
 
     expect(result).toEqual({ messageId: 77 });
     expect(fake.sendMessage).toHaveBeenCalledWith(10, "Привет", {
       reply_markup: {
-        inline_keyboard: [[{ text: "Кнопка", callback_data: "menu:help" }]],
+        inline_keyboard: [
+          [{ text: "Открыть TMA", web_app: { url: "https://tma.example.com" } }],
+          [{ text: "Старая", callback_data: "menu:help" }],
+        ],
       },
     });
   });
@@ -91,11 +96,28 @@ describe("MessagingPort поверх grammY", () => {
     const port = createGrammyMessagingPort(asApi(fake));
     const longText = "я".repeat(TELEGRAM_TEXT_LIMIT + 100);
 
-    await port.sendMessage(10, longText, [[{ text: "Меню", data: "menu:help" }]]);
+    await port.sendMessage(10, longText, [
+      [{ text: "Открыть TMA", webAppUrl: "https://tma.example.com" }],
+    ]);
 
     expect(fake.sendMessage).toHaveBeenCalledTimes(2);
     expect(fake.sendMessage.mock.calls[0]?.[2]).toEqual({});
     expect(fake.sendMessage.mock.calls[1]?.[2]).toHaveProperty("reply_markup");
+  });
+
+  it("ставит меню-кнопку чата с web_app и текстом «Открыть TMA»", async () => {
+    const fake = createFakeApi();
+    const port = createGrammyMessagingPort(asApi(fake));
+
+    await port.setMenuButton("https://tma.example.com");
+
+    expect(fake.setChatMenuButton).toHaveBeenCalledWith({
+      menu_button: {
+        type: "web_app",
+        text: MENU_BUTTON_TEXT,
+        web_app: { url: "https://tma.example.com" },
+      },
+    });
   });
 
   it("отвечает на callback с текстом и без него", async () => {
@@ -114,25 +136,6 @@ describe("MessagingPort поверх grammY", () => {
     expect(fake.answerCallbackQuery).toHaveBeenLastCalledWith("cb-3", {
       text: "я".repeat(200),
     });
-  });
-
-  it("не считает ошибкой повторный рендер того же текста", async () => {
-    const fake = createFakeApi();
-    fake.editMessageText.mockRejectedValueOnce({
-      description: "Bad Request: message is not modified",
-    });
-    const port = createGrammyMessagingPort(asApi(fake));
-
-    await expect(port.editMessage(10, 5, "Тот же текст")).resolves.toBeUndefined();
-  });
-
-  it("пробрасывает остальные ошибки редактирования", async () => {
-    const fake = createFakeApi();
-    const failure = new Error("message to edit not found");
-    fake.editMessageText.mockRejectedValueOnce(failure);
-    const port = createGrammyMessagingPort(asApi(fake));
-
-    await expect(port.editMessage(10, 5, "Текст")).rejects.toBe(failure);
   });
 
   it("отправляет документ multipart-частью с MIME рендерера", async () => {

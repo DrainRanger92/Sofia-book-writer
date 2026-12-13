@@ -21,9 +21,7 @@ import {
 import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
 import type { BookService } from "../src/services/books.js";
 import { createRouter } from "../src/services/router.js";
-import { createTestDictation } from "./helpers/dictation.js";
-import { createFakeEditService } from "./helpers/edits.js";
-import { createFakeExportService } from "./helpers/export.js";
+import { createTestDictation, createFakeAsr, createFakeLlm } from "./helpers/dictation.js";
 import {
   TEST_PUBLIC_URL,
   buildSignedInitData,
@@ -524,40 +522,58 @@ describe("TMA: API книг", () => {
       expect(second.book.id).not.toBe(first.book.id);
     });
 
-    it("бот показывает ту же активную книгу", async () => {
+    it("голосовое бота попадает в главу книги, активной в TMA", async () => {
       const first = await readContract(
         bookResponseSchema,
         await postBooks(server, { title: "Первая" }, { key: randomUUID() }),
       );
       await postBooks(server, { title: "Вторая" }, { key: randomUUID() });
       await activateBook(server, first.book.id);
+      const chapter = await app.chapters.addChapter(alice.id, {
+        title: "Глава первой",
+        bookId: first.book.id,
+      });
+      if (chapter.kind !== "created") {
+        throw new Error("глава не создана");
+      }
 
       const messaging = createFakeMessagingPort();
       const logger = createSilentLogger();
-      const dictation = createTestDictation({ app, messaging, logger });
-      const router = createRouter({
-        authors: app.authors,
-        books: app.books,
-        chapters: app.chapters,
-        dictation: dictation.service,
-        edits: createFakeEditService(),
-        exporter: createFakeExportService(),
+      const dictation = createTestDictation({
+        app,
         messaging,
         logger,
+        asr: createFakeAsr(),
+        llm: createFakeLlm(async () => "Новая мысль."),
+      });
+      const router = createRouter({
+        authors: app.authors,
+        dictation: dictation.service,
+        messaging,
+        logger,
+        tmaPublicUrl: TEST_PUBLIC_URL,
       });
 
       const event: IncomingEvent = {
         author: profileOf(alice),
         chatId: CHAT_ID,
-        text: "/books",
-        voice: null,
+        text: null,
+        voice: {
+          fileId: "voice-1",
+          durationSec: 10,
+          mimeType: "audio/ogg",
+          fileSizeBytes: 4,
+        },
         callback: null,
       };
       await router.handle(event);
 
-      const text = messaging.lastMessage()?.text ?? "";
-      expect(text).toContain("✅ «Первая» — активная");
-      expect(text).toContain("▫️ «Вторая»");
+      const stored = await app.repositories.chapters.findById(
+        alice.id,
+        chapter.chapter.id,
+      );
+      expect(stored?.text).toBe("Новая мысль.");
+      expect(messaging.lastMessage()?.text).toContain("«Глава первой»");
     });
 
     it("новая диктовка попадает в главу активной книги", async () => {

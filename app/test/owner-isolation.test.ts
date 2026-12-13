@@ -4,8 +4,9 @@
  * Тестовая матрица создаёт двух авторов с полным набором данных: книги, главы
  * с текстом, применённую и предложенную правки, аудио, фрагмент, отложенную
  * расшифровку и метрику диктовки. Дальше второй автор (гость) прогоняет id
- * первого через все команды, callback-кнопки, меню экспорта, правку, отмену и
- * публичные методы репозиториев.
+ * первого через сервисы API (книги, главы, текст, диктовка, правка, отмена,
+ * экспорт), бот (старые команды, callback-кнопки и голосовое) и публичные
+ * методы репозиториев.
  *
  * Инвариант каждого шага:
  * 1. ответ — «не найдено»/пустое состояние, без названий, текста и id владельца;
@@ -22,32 +23,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFileExportStorage } from "../src/adapters/export/store.js";
 import {
-  EXPORT_CANCEL,
-  MENU_BOOKS,
-  MENU_CHAPTER_NEW,
-  MENU_CHAPTERS,
-  MENU_EDIT,
-  MENU_EXPORT,
-  MENU_HELP,
-  MENU_NEW,
-  MENU_STRUCTURE,
-  bookSwitchCallback,
-  chapterMoveCallback,
-  chapterSelectCallback,
-  editCancelCallback,
-  editConfirmCallback,
-  exportBookCallback,
-  exportChapterCallback,
-  exportChapterListCallback,
-  exportFormatCallback,
-  exportWholeBookCallback,
-} from "../src/adapters/telegram/callback-data.js";
-import {
-  BOOK_NOT_FOUND,
-  CALLBACK_OUTDATED,
-  CHAPTER_NOT_FOUND,
-  EDIT_NOT_FOUND,
-  EXPORT_CANCELLED,
+  CALLBACK_HINT,
+  callbackText,
+  textNotDictatedText,
 } from "../src/adapters/telegram/texts.js";
 import { buildEditPlan } from "../src/domain/edit-plan.js";
 import { NotFoundError } from "../src/domain/errors.js";
@@ -104,7 +82,6 @@ type OwnerSnapshot = Record<string, unknown>;
 
 interface OutputCursor {
   sent: number;
-  edited: number;
   answered: number;
   documents: number;
 }
@@ -112,7 +89,9 @@ interface OutputCursor {
 interface Output {
   texts: string[];
   buttonTexts: string[];
+  /** `callback_data` старых кнопок; у кнопки `web_app` его нет. */
   callbackData: string[];
+  webAppUrls: string[];
   documentNames: string[];
 }
 
@@ -141,7 +120,6 @@ function callbackEvent(author: AuthorProfile, data: string): IncomingEvent {
 function cursorOf(messaging: FakeMessagingPort): OutputCursor {
   return {
     sent: messaging.sent.length,
-    edited: messaging.edited.length,
     answered: messaging.answered.length,
     documents: messaging.documents.length,
   };
@@ -150,19 +128,23 @@ function cursorOf(messaging: FakeMessagingPort): OutputCursor {
 /** Собирает всё, что бот успел отправить после снимка курсора. */
 function outputSince(messaging: FakeMessagingPort, cursor: OutputCursor): Output {
   const sent = messaging.sent.slice(cursor.sent);
-  const edited = messaging.edited.slice(cursor.edited);
   const answered = messaging.answered.slice(cursor.answered);
   const documents = messaging.documents.slice(cursor.documents);
 
-  const keyboards = [...sent, ...edited].flatMap((message) => message.keyboard ?? []);
+  const keyboards = sent.flatMap((message) => message.keyboard ?? []);
+  const buttons = keyboards.flat();
   return {
     texts: [
       ...sent.map((message) => message.text),
-      ...edited.map((message) => message.text),
       ...answered.flatMap((answer) => (answer.text === undefined ? [] : [answer.text])),
     ],
-    buttonTexts: keyboards.flat().map((button) => button.text),
-    callbackData: keyboards.flat().map((button) => button.data),
+    buttonTexts: buttons.map((button) => button.text),
+    callbackData: buttons.flatMap((button) =>
+      button.data === undefined ? [] : [button.data],
+    ),
+    webAppUrls: buttons.flatMap((button) =>
+      button.webAppUrl === undefined ? [] : [button.webAppUrl],
+    ),
     documentNames: documents.map(({ document }) => document.filename),
   };
 }
@@ -296,16 +278,6 @@ describe("аудит изоляции данных по владельцу (T-01
     return output;
   }
 
-  /** Шаг от имени владельца: ответ нужен, но утечки здесь ожидаемы. */
-  async function runAs(
-    actor: SeededAuthor,
-    event: (profile: AuthorProfile) => IncomingEvent,
-  ): Promise<Output> {
-    const cursor = cursorOf(messaging);
-    await router.handle(event(actor.profile));
-    return outputSince(messaging, cursor);
-  }
-
   async function seed(telegramId: number, label: string): Promise<SeededAuthor> {
     const author = await createAuthor(app, telegramId, label);
     const book = await app.books.createBook(author.id, `Роман ${label}`);
@@ -431,13 +403,10 @@ describe("аудит изоляции данных по владельцу (T-01
     });
     router = createRouter({
       authors: app.authors,
-      books: app.books,
-      chapters: app.chapters,
       dictation,
-      edits: editor,
-      exporter,
       messaging,
       logger,
+      tmaPublicUrl: "https://tma.example.com",
     });
 
     owner = await seed(OWNER_TELEGRAM_ID, OWNER_LABEL);
@@ -449,243 +418,198 @@ describe("аудит изоляции данных по владельцу (T-01
     await app.close();
   });
 
-  describe("команды", () => {
-    it("список книг, главы, структура и меню экспорта показывают только данные гостя", async () => {
-      const cases: { command: string; expected: string }[] = [
-        { command: "/books", expected: `Роман ${STRANGER_LABEL}` },
-        { command: "/chapters", expected: `Глава первая ${STRANGER_LABEL}` },
-        { command: "/structure", expected: `Глава вторая ${STRANGER_LABEL}` },
-        { command: "/export", expected: `Роман ${STRANGER_LABEL}` },
-      ];
-      for (const item of cases) {
-        const output = await attack(
-          stranger,
-          (profile) => textEvent(profile, item.command),
-          item.command,
-        );
-        const shown = [...output.texts, ...output.buttonTexts].join("\n");
-        expect(shown, item.command).toContain(item.expected);
-        expect(shown, item.command).not.toContain(`Роман ${OWNER_LABEL}`);
-      }
-    });
-
-    it("сервисные и неизвестная команды не раскрывают чужие данные", async () => {
-      for (const command of ["/start", "/help", "/unknown_command"]) {
-        await attack(stranger, (profile) => textEvent(profile, command), command);
-      }
-    });
-
-    it("команды с чужим названием или UUID дают «не найдено» и не меняют данные", async () => {
-      const cases: { command: string; expected: string }[] = [
-        {
-          command: `/book_switch Роман ${OWNER_LABEL}`,
-          expected: BOOK_NOT_FOUND,
-        },
-        { command: `/book_switch ${owner.bookId}`, expected: BOOK_NOT_FOUND },
-        {
-          command: `/chapter_switch Глава первая ${OWNER_LABEL}`,
-          expected: CHAPTER_NOT_FOUND,
-        },
-        { command: `/chapter_switch ${owner.chapterIds[0]}`, expected: CHAPTER_NOT_FOUND },
-      ];
-      for (const item of cases) {
-        const output = await attack(
-          stranger,
-          (profile) => textEvent(profile, item.command),
-          item.command,
-        );
-        expect(output.texts.join("\n"), item.command).toContain(item.expected);
-      }
-    });
-
-    it("команды изменения применяются к данным гостя, а не владельца", async () => {
-      // Порядок важен: перестановка, переименование и правка идут по активной
-      // главе гостя, а новые книга/глава создаются в конце.
-      for (const command of ["/chapter_up", "/chapter_down"]) {
-        await attack(stranger, (profile) => textEvent(profile, command), command);
-      }
-      await attack(
-        stranger,
-        (profile) => textEvent(profile, `/chapter_rename Переименованная ${STRANGER_LABEL}`),
-        "/chapter_rename",
-      );
-      const edit = await attack(
-        stranger,
-        (profile) => textEvent(profile, `/edit Сократи ${STRANGER_LABEL}`),
+  describe("старые команды и текст", () => {
+    it("старые команды не показывают данные владельца, а ведут в TMA", async () => {
+      const commands = [
+        "/books",
+        "/chapters",
+        "/structure",
+        "/export",
         "/edit",
+        "/edit Сократи первый абзац",
+        "/undo",
+        `/book_switch Роман ${OWNER_LABEL}`,
+        `/chapter_switch Глава первая ${OWNER_LABEL}`,
+        `/book_new Новая книга ${STRANGER_LABEL}`,
+        `/chapter_new Новая глава ${STRANGER_LABEL}`,
+      ];
+      for (const command of commands) {
+        const output = await attack(
+          stranger,
+          (profile) => textEvent(profile, command),
+          command,
+        );
+        const shown = output.texts.join("\n");
+        expect(shown, command).toContain("мини-приложени");
+        expect(shown, command).not.toContain(`Роман ${OWNER_LABEL}`);
+        // В чате бота осталась только кнопка открытия TMA, без callback.
+        expect(output.callbackData, command).toEqual([]);
+        expect(output.webAppUrls, command).toEqual(["https://tma.example.com"]);
+      }
+    });
+
+    it("старые команды не создают книги, главы, правки и не меняют выбор", async () => {
+      const booksBefore = (await app.books.listBooks(stranger.author.id)).books.map(
+        (book) => book.title,
       );
-      expect(edit.texts.join("\n")).toContain("План правки");
-      await attack(
-        stranger,
-        (profile) => textEvent(profile, `/book_new Новая книга ${STRANGER_LABEL}`),
-        "/book_new",
+      const structureBefore = await app.chapters.getStructure(stranger.author.id);
+      const chaptersBefore = await rows(
+        "select id, title, position from chapters where book_id = $1 order by position",
+        [stranger.bookId],
       );
-      await attack(
-        stranger,
-        (profile) => textEvent(profile, `/chapter_new Новая глава ${STRANGER_LABEL}`),
-        "/chapter_new",
+      const editsBefore = await rows("select id, status from edits order by id");
+      const activeBefore = await app.repositories.books.getActiveBookId(
+        stranger.author.id,
       );
 
-      // Действия всё-таки дошли до ветки гостя — матрица не пустая.
-      const books = await app.books.listBooks(stranger.author.id);
-      expect(books.books.map((book) => book.title)).toContain(
-        `Новая книга ${STRANGER_LABEL}`,
+      for (const command of [
+        `/book_new Новая книга ${STRANGER_LABEL}`,
+        `/chapter_new Новая глава ${STRANGER_LABEL}`,
+        `/chapter_rename Переименованная ${STRANGER_LABEL}`,
+        "/chapter_up",
+        "/chapter_down",
+        "/edit Сократи первый абзац",
+        "/undo",
+      ]) {
+        await attack(stranger, (profile) => textEvent(profile, command), command);
+      }
+
+      expect(
+        (await app.books.listBooks(stranger.author.id)).books.map(
+          (book) => book.title,
+        ),
+      ).toEqual(booksBefore);
+      expect(
+        (await app.chapters.getStructure(stranger.author.id))?.chapters.map(
+          (chapter) => chapter.title,
+        ),
+      ).toEqual(structureBefore?.chapters.map((chapter) => chapter.title));
+      expect(
+        await rows(
+          "select id, title, position from chapters where book_id = $1 order by position",
+          [stranger.bookId],
+        ),
+      ).toEqual(chaptersBefore);
+      expect(await rows("select id, status from edits order by id")).toEqual(
+        editsBefore,
       );
-      const structure = await app.chapters.getStructure(stranger.author.id);
-      expect(structure?.chapters.map((chapter) => chapter.title)).toContain(
-        `Новая глава ${STRANGER_LABEL}`,
+      expect(await app.repositories.books.getActiveBookId(stranger.author.id)).toBe(
+        activeBefore,
       );
-      const renamed = await rows(
-        "select title from chapters where id = $1",
+    });
+
+    it("старый текст, включая название чужой книги, не диктует и не переключает книгу", async () => {
+      const fragmentsBefore = await rows(
+        "select id from fragments where chapter_id = $1",
         [stranger.chapterIds[1]],
       );
-      expect(renamed).toEqual([{ title: `Переименованная ${STRANGER_LABEL}` }]);
-
-      // Все правки гостя созданы на его главах — ни одной на книге владельца.
-      const strangerEdits = await rows(
-        `select b.owner_id from edits e
-         join authors a on a.id = e.author_id
-         join chapters c on c.id = e.chapter_id
-         join books b on b.id = c.book_id
-         where a.telegram_id = $1`,
-        [STRANGER_TELEGRAM_ID],
-      );
-      expect(strangerEdits.length).toBeGreaterThanOrEqual(3);
-      expect(strangerEdits.every((row) => row.owner_id === stranger.author.id)).toBe(true);
-    });
-
-    it("обычный текст и голос гостя не попадают в главы владельца", async () => {
-      const text = await attack(
+      const output = await attack(
         stranger,
         (profile) => textEvent(profile, `Роман ${OWNER_LABEL}`),
         "текст с названием чужой книги",
       );
-      expect(text.texts.join("\n")).toContain(`Глава вторая ${STRANGER_LABEL}`);
+      expect(output.texts.join("\n")).toBe(textNotDictatedText(true));
+      expect(await app.repositories.books.getActiveBookId(stranger.author.id)).toBe(
+        stranger.bookId,
+      );
+      expect(
+        await rows("select id from fragments where chapter_id = $1", [
+          stranger.chapterIds[1],
+        ]),
+      ).toEqual(fragmentsBefore);
+    });
 
+    it("голосовое гостя не попадает в главы владельца", async () => {
       const voice = await attack(
         stranger,
         (profile) => ({
           author: profile,
           chatId: CHAT_ID,
           text: null,
-          voice: { fileId: "voice-stranger", durationSec: 10, mimeType: "audio/ogg", fileSizeBytes: 4 },
+          voice: {
+            fileId: "voice-stranger",
+            durationSec: 10,
+            mimeType: "audio/ogg",
+            fileSizeBytes: 4,
+          },
           callback: null,
         }),
         "голосовое гостя",
       );
-      expect(voice.texts.join("\n")).toContain(`Глава вторая ${STRANGER_LABEL}`);
+      expect(voice.texts.join("\n")).toContain(
+        `Глава вторая ${STRANGER_LABEL}`,
+      );
 
-      // Активная книга гостя не переключилась на чужую.
+      // Диктовка ушла в активную главу гостя, а не в главу владельца.
+      const strangerChapter = await rows(
+        "select text from chapters where id = $1",
+        [stranger.chapterIds[1]],
+      );
+      expect(String(strangerChapter[0]?.text)).toContain("сырая расшифровка");
       expect(await app.repositories.books.getActiveBookId(stranger.author.id)).toBe(
         stranger.bookId,
       );
     });
   });
 
-  describe("callbacks", () => {
-    it("callback-кнопки с чужими id дают «не найдено» без файла и изменений", async () => {
-      const cases: { name: string; data: string; expected: string }[] = [
-        { name: "book:switch", data: bookSwitchCallback(owner.bookId), expected: BOOK_NOT_FOUND },
-        {
-          name: "ch:sel",
-          data: chapterSelectCallback(owner.chapterIds[1]),
-          expected: CHAPTER_NOT_FOUND,
-        },
-        {
-          name: "ch:up",
-          data: chapterMoveCallback(owner.chapterIds[1], "up"),
-          expected: CHAPTER_NOT_FOUND,
-        },
-        {
-          name: "ch:dn",
-          data: chapterMoveCallback(owner.chapterIds[0], "down"),
-          expected: CHAPTER_NOT_FOUND,
-        },
-        {
-          name: "edit:confirm",
-          data: editConfirmCallback(owner.proposedEditId),
-          expected: EDIT_NOT_FOUND,
-        },
-        {
-          name: "edit:cancel",
-          data: editCancelCallback(owner.proposedEditId),
-          expected: EDIT_NOT_FOUND,
-        },
-        {
-          name: "exp:b",
-          data: exportBookCallback(owner.bookId),
-          expected: BOOK_NOT_FOUND,
-        },
-        {
-          name: "exp:wb:md",
-          data: exportWholeBookCallback(owner.bookId),
-          expected: BOOK_NOT_FOUND,
-        },
-        {
-          name: "exp:cl",
-          data: exportChapterListCallback(owner.bookId),
-          expected: BOOK_NOT_FOUND,
-        },
-        {
-          name: "exp:c",
-          data: exportChapterCallback(owner.chapterIds[1]),
-          expected: CHAPTER_NOT_FOUND,
-        },
-        ...(["markdown", "docx"] as const).flatMap((format) => [
-          {
-            name: `exp:f:book:${format}`,
-            data: exportFormatCallback("book", owner.bookId, format),
-            expected: BOOK_NOT_FOUND,
-          },
-          {
-            name: `exp:f:chapter:${format}`,
-            data: exportFormatCallback("chapter", owner.chapterIds[1], format),
-            expected: CHAPTER_NOT_FOUND,
-          },
-        ]),
+  describe("старые callback", () => {
+    it("любой старый callback получает подсказку и не меняет данные", async () => {
+      const cases = [
+        `book:switch:${owner.bookId}`,
+        `ch:sel:${owner.chapterIds[1]}`,
+        `ch:up:${owner.chapterIds[1]}`,
+        `ch:dn:${owner.chapterIds[0]}`,
+        `edit:confirm:${owner.proposedEditId}`,
+        `edit:cancel:${owner.appliedEditId}`,
+        `exp:b:${owner.bookId}`,
+        `exp:wb:${owner.bookId}`,
+        `exp:cl:${owner.bookId}`,
+        `exp:c:${owner.chapterIds[1]}`,
+        `exp:f:b:${owner.bookId}:md`,
+        `exp:f:b:${owner.bookId}:docx`,
+        `exp:f:c:${owner.chapterIds[1]}:md`,
+        "exp:x",
+        "menu:books",
+        "menu:help",
+        "menu:new",
+        "menu:chapters",
+        "menu:structure",
+        "menu:chapter_new",
+        "menu:edit",
+        "menu:export",
       ];
 
-      for (const item of cases) {
+      for (const data of cases) {
         const output = await attack(
           stranger,
-          (profile) => callbackEvent(profile, item.data),
-          item.name,
+          (profile) => callbackEvent(profile, data),
+          data,
         );
-        expect(output.texts.join("\n"), item.name).toContain(item.expected);
+        expect(output.texts, data).toContain(CALLBACK_HINT);
+        expect(output.texts.join("\n"), data).toContain(callbackText(true));
+        // Старая кнопка не создаёт новую callback-кнопку: только `web_app`.
+        expect(output.callbackData, data).toEqual([]);
+        expect(output.webAppUrls, data).toEqual(["https://tma.example.com"]);
       }
     });
 
-    it("меню и отмена не раскрывают чужие данные", async () => {
+    it("подделанный формат и мусор не выполняют действие", async () => {
       for (const data of [
-        MENU_BOOKS,
-        MENU_CHAPTERS,
-        MENU_STRUCTURE,
-        MENU_EXPORT,
-        MENU_HELP,
-        MENU_NEW,
-        MENU_EDIT,
-        MENU_CHAPTER_NEW,
-        EXPORT_CANCEL,
-      ]) {
-        const output = await attack(stranger, (profile) => callbackEvent(profile, data), data);
-        if (data === EXPORT_CANCEL) {
-          expect(output.texts.join("\n")).toContain(EXPORT_CANCELLED);
-        }
-      }
-    });
-
-    it("подделанный формат, невалидный UUID и устаревшая кнопка не выполняют действие", async () => {
-      const cases = [
         "exp:b:not-a-uuid",
         "book:switch:not-a-uuid",
         "ch:sel:not-a-uuid",
         `exp:f:b:${owner.bookId}:constructor`,
         `exp:f:c:${owner.chapterIds[1]}:__proto__`,
         "menu:unknown",
-      ];
-      for (const data of cases) {
-        const output = await attack(stranger, (profile) => callbackEvent(profile, data), data);
-        expect(output.texts.join("\n"), data).toContain(CALLBACK_OUTDATED);
+        "../../etc/passwd",
+      ]) {
+        const output = await attack(
+          stranger,
+          (profile) => callbackEvent(profile, data),
+          data,
+        );
+        expect(output.texts.join("\n"), data).toContain(callbackText(true));
+        expect(output.callbackData, data).toEqual([]);
       }
     });
   });
@@ -736,28 +660,24 @@ describe("аудит изоляции данных по владельцу (T-01
 
   describe("правка и отмена", () => {
     it("гость не подтверждает, не отменяет и не откатывает чужую правку", async () => {
-      const confirm = await attack(
-        stranger,
-        (profile) => callbackEvent(profile, editConfirmCallback(owner.proposedEditId)),
-        "чужое подтверждение",
-      );
-      expect(confirm.texts.join("\n")).toContain(EDIT_NOT_FOUND);
+      const before = await snapshotOf(owner.author.id);
 
-      const cancel = await attack(
-        stranger,
-        (profile) => callbackEvent(profile, editCancelCallback(owner.appliedEditId)),
-        "чужой отказ",
-      );
-      expect(cancel.texts.join("\n")).toContain(EDIT_NOT_FOUND);
+      // Старые callback до сервиса не доходят (проверено выше), а прямые
+      // вызовы сервиса от имени гостя не находят чужую правку.
+      expect(
+        await editor.confirm(stranger.author.id, owner.proposedEditId),
+      ).toMatchObject({ kind: "not-found" });
+      expect(
+        await editor.reject(stranger.author.id, owner.appliedEditId),
+      ).toMatchObject({ kind: "not-found" });
+      // У гостя есть своя применённая правка: undo откатывает её, а не чужую.
+      const undone = await editor.undo(stranger.author.id);
+      expect(undone.kind).toBe("undone");
+      if (undone.kind === "undone") {
+        expect(undone.chapterTitle).toBe(`Глава вторая ${STRANGER_LABEL}`);
+      }
 
-      const undo = await attack(
-        stranger,
-        (profile) => textEvent(profile, "/undo"),
-        "чужой /undo",
-      );
-      // Отмена гость действует только на его активную главу и его правку.
-      expect(undo.texts.join("\n")).toContain(`Глава вторая ${STRANGER_LABEL}`);
-
+      expect(await snapshotOf(owner.author.id)).toEqual(before);
       const statuses = await rows(
         `select e.id, e.status from edits e join authors a on a.id = e.author_id
          where a.telegram_id = $1`,
@@ -773,13 +693,14 @@ describe("аудит изоляции данных по владельцу (T-01
     });
 
     it("владелец подтверждает и отменяет свою правку", async () => {
-      const confirmed = await runAs(owner, (profile) =>
-        callbackEvent(profile, editConfirmCallback(owner.proposedEditId)),
+      const confirmed = await editor.confirm(
+        owner.author.id,
+        owner.proposedEditId,
       );
-      expect(confirmed.texts.join("\n")).toContain("Правка применена");
+      expect(confirmed.kind).toBe("applied");
 
-      const undone = await runAs(owner, (profile) => textEvent(profile, "/undo"));
-      expect(undone.texts.join("\n")).toContain("Правка отменена");
+      const undone = await editor.undo(owner.author.id);
+      expect(undone.kind).toBe("undone");
 
       const statuses = await rows(
         "select status from edits where id = $1",

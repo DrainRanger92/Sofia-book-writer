@@ -3,6 +3,11 @@
 - Статус: принято
 - Дата: 2026-12-11
 - Источник: `specs/002-mvp/plan.md` §3, задачи T-003/T-004, `app/AGENTS.md`
+- **Обновление (T-017, цикл 25):** `adapters/telegram/callback-data.ts` и
+  `keyboards.ts` удалены, callback-меню в боте больше нет (ADR-029); порт
+  `MessagingPort` расширен `InlineButton.webAppUrl` и `setMenuButton`, бот —
+  только вход в TMA и голосовой fallback. Инварианты ниже (владелец из update,
+  недоверенный payload, валидация в сервисе) остаются для всех входов.
 
 ## Контекст
 

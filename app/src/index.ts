@@ -179,9 +179,9 @@ export async function main(): Promise<void> {
         });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
-  // Экспорт TMA (T-013): та же реализация `ExportService`, что у меню бота, но
-  // доставка идёт через отдельный `MessagingPort` без запуска второго long
-  // polling. Без токена и базы отправлять некуда — маршрут отвечает 503.
+  // Экспорт TMA (T-013): отдельный `ExportService` с доставкой в личный чат
+  // автора; `MessagingPort` создаётся без запуска второго long polling. Без
+  // токена и базы отправлять некуда — маршрут отвечает 503.
   const apiMessaging =
     config.telegramBotToken === undefined
       ? undefined
@@ -256,6 +256,10 @@ export async function main(): Promise<void> {
     bot = createTelegramBot({
       token: plan.token,
       logger,
+      // Меню-кнопка с тем же `web_app`, что и inline-кнопка `/start`.
+      ...(config.tmaPublicUrl === undefined
+        ? {}
+        : { menuButtonUrl: config.tmaPublicUrl }),
       routerFactory: (messaging) => {
         const botIntake = createIntakeService({
           audioFiles: repositories.audioFiles,
@@ -264,10 +268,10 @@ export async function main(): Promise<void> {
           logger,
           audioTtlHours: config.audioTtlHours,
         });
+        // T-017: в боте остались вход в TMA и голосовой fallback; книги, главы,
+        // диктовка текстом, правки и экспорт живут в мини-приложении.
         return createRouter({
           authors,
-          books,
-          chapters,
           dictation: createDictationService({
             intake: botIntake,
             audio,
@@ -281,26 +285,9 @@ export async function main(): Promise<void> {
             inFlight: dictationInFlight,
             logger,
           }),
-          edits: createEditService({
-            intake: botIntake,
-            audio,
-            asr,
-            llm,
-            chapters,
-            edits: repositories.edits,
-            transactions,
-            logger,
-          }),
-          // Экспорт (T-014): временный файл в EXPORT_DIR удаляется после отправки.
-          exporter: createExportService({
-            books: repositories.books,
-            chapters: repositories.chapters,
-            storage: createFileExportStorage(config.exportDir),
-            messaging,
-            logger,
-          }),
           messaging,
           logger,
+          tmaPublicUrl: config.tmaPublicUrl,
         });
       },
     });

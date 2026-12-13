@@ -1,16 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Api, Bot } from "grammy";
 import type { Update } from "grammy/types";
 import {
+  applyMenuButton,
   createTelegramBot,
   createUpdateDispatcher,
 } from "../src/adapters/telegram/bot.js";
-import { bookSwitchCallback } from "../src/adapters/telegram/callback-data.js";
 import { toIncomingEvent } from "../src/adapters/telegram/update.js";
 import type { MessagingPort } from "../src/ports/messaging.js";
 import type { Router } from "../src/services/router.js";
 import {
   createCapturingLogger,
+  createFakeMessagingPort,
   createSilentLogger,
 } from "./helpers/messaging.js";
 
@@ -22,6 +24,18 @@ const USER = {
 } as const;
 
 const CHAT = { id: 700_100, type: "private", first_name: "Иван" } as const;
+
+/** Промис с ручным разрешением: им проверяется, что старт не ждёт Bot API. */
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 const textUpdate: Update = {
   update_id: 1,
@@ -62,7 +76,7 @@ describe("toIncomingEvent", () => {
     });
   });
 
-  it("преобразует callback_query: id, данные и сообщение", () => {
+  it("преобразует callback_query старой кнопки: id, данные и сообщение", () => {
     const bookId = randomUUID();
     const update: Update = {
       update_id: 3,
@@ -70,7 +84,7 @@ describe("toIncomingEvent", () => {
         id: "callback-42",
         from: USER,
         chat_instance: "instance",
-        data: bookSwitchCallback(bookId),
+        data: `book:switch:${bookId}`,
         message: {
           message_id: 20,
           date: 1_700_000_000,
@@ -143,6 +157,118 @@ describe("сборка grammY-адаптера", () => {
     const messaging = routerFactory.mock.calls[0]?.[0];
     expect(messaging).toBeDefined();
     expect(typeof messaging?.sendMessage).toBe("function");
+    expect(typeof messaging?.setMenuButton).toBe("function");
+  });
+});
+
+describe("меню-кнопка TMA при старте (best-effort)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("ставит меню-кнопку с публичным URL TMA", async () => {
+    const messaging = createFakeMessagingPort();
+
+    await applyMenuButton(messaging, "https://tma.example.com", createSilentLogger());
+
+    expect(messaging.menuButtons).toEqual(["https://tma.example.com"]);
+  });
+
+  it("start ставит меню-кнопку и не ждёт её перед long polling", async () => {
+    // Меню-кнопка висит незавершённой, пока тест её не разрешит: если бы старт
+    // её ждал, `Bot.start` не был бы вызван.
+    const menuCall = createDeferred<true>();
+    const menu = vi
+      .spyOn(Api.prototype, "setChatMenuButton")
+      .mockImplementation(() => menuCall.promise);
+    const polling = vi
+      .spyOn(Bot.prototype, "start")
+      .mockResolvedValue(undefined as never);
+
+    const handle = createTelegramBot({
+      token: "123456:unit-test-token",
+      logger: createSilentLogger(),
+      menuButtonUrl: "https://tma.example.com",
+      routerFactory: () => ({ handle: async () => undefined }),
+    });
+    handle.start();
+
+    expect(menu).toHaveBeenCalledWith({
+      menu_button: {
+        type: "web_app",
+        text: "Открыть TMA",
+        web_app: { url: "https://tma.example.com" },
+      },
+    });
+    // Bot API ещё не ответил на меню-кнопку, а long polling уже запущен.
+    expect(polling).toHaveBeenCalledTimes(1);
+
+    menuCall.resolve(true);
+    await menuCall.promise;
+    await vi.waitFor(() => {
+      expect(menu).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("ошибка меню-кнопки не мешает long polling", async () => {
+    const token = "123456:unit-test-token";
+    vi.spyOn(Api.prototype, "setChatMenuButton").mockRejectedValue(
+      new Error(`Bad Request: menu button invalid (bot${token})`),
+    );
+    const polling = vi
+      .spyOn(Bot.prototype, "start")
+      .mockResolvedValue(undefined as never);
+    const logger = createCapturingLogger();
+
+    const handle = createTelegramBot({
+      token,
+      logger,
+      menuButtonUrl: "https://tma.example.com",
+      routerFactory: () => ({ handle: async () => undefined }),
+    });
+    handle.start();
+
+    expect(polling).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      const warning = logger.entries.find(
+        (entry) => entry.message === "не удалось поставить меню-кнопку TMA",
+      );
+      expect(warning?.level).toBe("warn");
+      expect(JSON.stringify(warning)).not.toContain(token);
+    });
+  });
+
+  it("без TMA_PUBLIC_URL меню-кнопка не трогается", async () => {
+    const messaging = createFakeMessagingPort();
+
+    await applyMenuButton(messaging, undefined, createSilentLogger());
+
+    expect(messaging.menuButtons).toEqual([]);
+  });
+
+  it("ошибка Bot API не пробрасывается, попадает в лог и маскирует токен", async () => {
+    const token = "123456:unit-test-token";
+    const logger = createCapturingLogger();
+    const messaging = createFakeMessagingPort({
+      setMenuButton: async () => {
+        throw new Error(
+          `Bad Request: menu button is invalid (https://api.telegram.org/bot${token}/setChatMenuButton)`,
+        );
+      },
+    });
+
+    await expect(
+      applyMenuButton(messaging, "https://tma.example.com", logger, [token]),
+    ).resolves.toBeUndefined();
+
+    const warning = logger.entries.find(
+      (entry) => entry.message === "не удалось поставить меню-кнопку TMA",
+    );
+    expect(warning?.level).toBe("warn");
+    const logged = JSON.stringify(warning);
+    expect(logged).toContain("menu button is invalid");
+    expect(logged).not.toContain(token);
+    expect(logged).toContain("[redacted]");
   });
 });
 
@@ -169,7 +295,7 @@ describe("адаптер update: вызов роутера", () => {
 
   it("не логирует токен, текст и содержимое callback при ошибке", async () => {
     const token = "123456:unit-test-token";
-    const callbackData = bookSwitchCallback(randomUUID());
+    const callbackData = `book:switch:${randomUUID()}`;
     const logger = createCapturingLogger();
     const router: Router = {
       handle: async () => {

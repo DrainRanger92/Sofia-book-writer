@@ -3,10 +3,10 @@
  *
  * TMA присылает только цель (`scope` + `targetId`) и формат; владелец берётся
  * из проверенной подписи `initData`, поэтому `ownerId` и `chatId` в теле нет.
- * Сценарий выполняет та же реализация `ExportService`, что и меню `/export` в
- * боте (в composition root — отдельный экземпляр и `MessagingPort` без long
- * polling): сервис читает книгу или главу с `ownerId`, рендерит формат MVP и
- * отправляет файл в личный чат автора (`chatId = author.telegramId`).
+ * Сценарий выполняет общий `ExportService` (в composition root — отдельный
+ * экземпляр и `MessagingPort` без long polling): сервис читает книгу или главу
+ * с `ownerId`, рендерит формат MVP и отправляет файл в личный чат автора
+ * (`chatId = author.telegramId`).
  *
  * TMA не получает содержимое файла: `summarizeExport` отбрасывает байты до
  * HTTP-слоя, в успешном ответе только `filename` и `format`. Пустая книга

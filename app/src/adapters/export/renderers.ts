@@ -23,7 +23,7 @@ import {
   renderChapterMarkdown,
 } from "./markdown.js";
 
-/** Формат файла в меню экспорта (T-014) и в сервисе. */
+/** Формат файла в сервисе экспорта и HTTP-контракте (T-013). */
 export type { ExportFormat } from "../../domain/export.js";
 
 /** Проверка формата — доменное правило, общее с контрактом HTTP API. */

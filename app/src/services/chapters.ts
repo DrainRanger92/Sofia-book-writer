@@ -74,8 +74,9 @@ export interface ChapterService {
   /** Активная глава; `null` — нет активной книги или выбранной главы. */
   getActiveChapter(ownerId: string): Promise<Chapter | null>;
   /**
-   * Глава владельца по id — нужна меню экспорта (T-014), где глава выбирается
-   * кнопкой, а не через активную книгу. `NotFoundError` — чужая или исчезла.
+   * Глава владельца по id — нужна выбору цели в экспорте (T-013), где глава
+   * задаётся явно, а не через активную книгу. `NotFoundError` — чужая или
+   * исчезла.
    */
   getChapter(ownerId: string, chapterId: string): Promise<Chapter>;
   /**

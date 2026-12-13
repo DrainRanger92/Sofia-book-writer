@@ -6,8 +6,11 @@
  * возвращаются вызывающему, который решает, что показать автору.
  */
 import { Api } from "grammy";
+import { OPEN_TMA_BUTTON } from "./texts.js";
+import type { InlineKeyboardButton, InlineKeyboardMarkup } from "grammy/types";
 import type {
   DownloadedFile,
+  InlineButton,
   InlineKeyboard,
   MessagingPort,
   OutgoingDocument,
@@ -19,6 +22,9 @@ export const TELEGRAM_TEXT_LIMIT = 4096;
 
 /** Ограничение на текст всплывающего ответа callback. */
 const CALLBACK_TEXT_LIMIT = 200;
+
+/** Текст меню-кнопки чата: открывает то же мини-приложение, что и `/start`. */
+export const MENU_BUTTON_TEXT = OPEN_TMA_BUTTON;
 
 /** Базовый URL Bot API: токен подставляется в путь и не попадает в ошибки. */
 const TELEGRAM_API_BASE = "https://api.telegram.org";
@@ -88,27 +94,28 @@ export function splitMessage(
   return chunks;
 }
 
+/**
+ * Кнопка Bot API: `web_app` открывает мини-приложение, `callback_data` —
+ * старый callback (в новом боте таких кнопок нет, но порт их поддерживает).
+ */
+function toBotButton(button: InlineButton): InlineKeyboardButton {
+  if (button.webAppUrl !== undefined) {
+    return { text: button.text, web_app: { url: button.webAppUrl } };
+  }
+  return { text: button.text, callback_data: button.data ?? "" };
+}
+
 function toReplyMarkup(keyboard: InlineKeyboard | undefined): {
-  reply_markup?: { inline_keyboard: { text: string; callback_data: string }[][] };
+  reply_markup?: InlineKeyboardMarkup;
 } {
   if (keyboard === undefined || keyboard.length === 0) {
     return {};
   }
   return {
     reply_markup: {
-      inline_keyboard: keyboard.map((row) =>
-        row.map((button) => ({ text: button.text, callback_data: button.data })),
-      ),
+      inline_keyboard: keyboard.map((row) => row.map(toBotButton)),
     },
   };
-}
-
-function isNotModified(error: unknown): boolean {
-  const description =
-    typeof error === "object" && error !== null && "description" in error
-      ? String((error as { description: unknown }).description)
-      : "";
-  return description.includes("message is not modified");
 }
 
 export function createGrammyMessagingPort(api: Api): MessagingPort {
@@ -126,22 +133,6 @@ export function createGrammyMessagingPort(api: Api): MessagingPort {
         lastMessageId = message.message_id;
       }
       return { messageId: lastMessageId };
-    },
-
-    async editMessage(chatId, messageId, text, keyboard) {
-      try {
-        await api.editMessageText(
-          chatId,
-          messageId,
-          text,
-          toReplyMarkup(keyboard),
-        );
-      } catch (error) {
-        // Повторный рендер того же текста — не ошибка для UI.
-        if (!isNotModified(error)) {
-          throw error;
-        }
-      }
     },
 
     async answerCallback(callbackId, text) {
@@ -173,6 +164,16 @@ export function createGrammyMessagingPort(api: Api): MessagingPort {
         data: new Uint8Array(await response.arrayBuffer()),
         mimeType: null,
       };
+    },
+
+    async setMenuButton(url) {
+      await api.setChatMenuButton({
+        menu_button: {
+          type: "web_app",
+          text: MENU_BUTTON_TEXT,
+          web_app: { url },
+        },
+      });
     },
   };
 }

@@ -3,6 +3,11 @@
 - Статус: принято
 - Дата: 2026-12-11
 - Источник: `specs/002-mvp/plan.md` §5, T-010, ревью T-010 (цикл 6)
+- **Обновление (T-017, цикл 25):** бот больше не ведёт `/edit` и
+  `edit:confirm|cancel`; правки живут в TMA (ADR-023, ADR-024, ADR-027), а
+  `callback-data.ts`/`keyboards.ts`/`edit-router.test.ts` удалены (ADR-029).
+  План LLM → `proposed` → применение сервисом с `base_hash` ниже — действующий
+  контракт.
 
 ## Контекст
 
@@ -66,7 +71,8 @@
 ## Как перепроверить
 
 `app/src/db/repositories/edits.ts`, `app/src/services/edits.ts`,
-`app/src/domain/edit-plan.ts`, `app/src/services/router.ts` (ветки `/edit`,
-`edit:confirm|cancel`), `app/src/adapters/telegram/{texts,keyboards,callback-data}.ts`,
-`app/test/{edits,edit-router,edit-plan,callback-data}.test.ts`.
+`app/src/domain/edit-plan.ts`, `app/src/http/api/handlers/edits.ts`
+(`/api/edits/text|audio|:id/apply|reject|undo`), `app/web/src/screens/EditScreen.tsx`
+и `EditPreviewScreen.tsx`, `app/test/api-edits.test.ts`,
+`app/test/edit-plan.test.ts`, `app/test/api-edit-decisions.test.ts`.
 Сессии: `session-f3f13913…` (T-010), `session-ed4254d5…` (ревью, APPROVE).

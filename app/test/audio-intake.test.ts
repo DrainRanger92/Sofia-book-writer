@@ -30,8 +30,7 @@ import type {
   IncomingVoice,
 } from "../src/domain/types.js";
 import {
-  PENDING_NO_BOOKS,
-  TEXT_EMPTY,
+  PENDING_OPEN_TMA,
   VOICE_DOWNLOAD_FAILED,
   VOICE_MISSING_FILE,
   VOICE_NOT_STORED,
@@ -41,6 +40,7 @@ import {
 } from "../src/adapters/telegram/texts.js";
 import type { AudioFileRepository } from "../src/ports/repositories.js";
 import { createAudioService } from "../src/services/audio.js";
+import type { DictationService } from "../src/services/dictation.js";
 import { createRouter, type Router } from "../src/services/router.js";
 import { createTestDictation } from "./helpers/dictation.js";
 import {
@@ -48,8 +48,6 @@ import {
   createFakeMessagingPort,
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
-import { createFakeEditService } from "./helpers/edits.js";
-import { createFakeExportService } from "./helpers/export.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 920_001;
@@ -101,10 +99,6 @@ function voiceEvent(
   };
 }
 
-function textEvent(author: AuthorProfile, text: string): IncomingEvent {
-  return { author, chatId: CHAT_ID, text, voice: null, callback: null };
-}
-
 async function audioRows(app: TestApp, authorId: string): Promise<AudioRow[]> {
   const result = await app.database.pool.query<AudioRow>(
     "select * from audio_files where author_id = $1",
@@ -121,6 +115,7 @@ describe("вход голоса и текста (T-006)", () => {
   let storage: ReturnType<typeof createFileAudioStorage>;
   let messaging: FakeMessagingPort;
   let router: Router;
+  let dictation: DictationService;
 
   /** Фейковые часы: от них считаются `created_at`, `expires_at` и TTL. */
   const clock = (): Date => current;
@@ -133,7 +128,7 @@ describe("вход голоса и текста (T-006)", () => {
     // Приём аудио и текст обслуживает сценарий диктовки (T-009): ASR/LLM
     // вызываются, но активной главы в этих тестах нет, поэтому результат
     // уходит в pending, а не в главу.
-    const dictation = createTestDictation({
+    const service = createTestDictation({
       app,
       messaging: port,
       logger,
@@ -141,15 +136,13 @@ describe("вход голоса и текста (T-006)", () => {
       audioFiles,
       now: clock,
     });
+    dictation = service.service;
     return createRouter({
       authors: app.authors,
-      books: app.books,
-      chapters: app.chapters,
-      dictation: dictation.service,
-      edits: createFakeEditService(),
-      exporter: createFakeExportService(),
+      dictation: dictation,
       messaging: port,
       logger,
+      tmaPublicUrl: "https://tma.example.com",
     });
   }
 
@@ -205,10 +198,10 @@ describe("вход голоса и текста (T-006)", () => {
     expect(await readFile(row.path)).toEqual(Buffer.from(AUDIO_BYTES));
 
     // Активной главы нет: аудио сохранено и доступно до TTL, а расшифровка
-    // отложена до выбора книги и главы (T-019), поэтому не теряется.
+    // отложена, поэтому не теряется; бот подсказывает открыть TMA.
     const reply = messaging.lastMessage()?.text ?? "";
     expect(reply).toContain(pendingSavedText(2, 60));
-    expect(reply).toContain(PENDING_NO_BOOKS);
+    expect(reply).toContain(PENDING_OPEN_TMA);
     // Аудио автору не отправляется.
     expect(messaging.documents).toEqual([]);
   });
@@ -354,38 +347,34 @@ describe("вход голоса и текста (T-006)", () => {
     });
   });
 
-  it("текст без активной главы откладывается до выбора книги и главы", async () => {
-    const profile: AuthorProfile = {
-      telegramId: 920_106,
-      username: "text-author",
-      firstName: "Анна",
-    };
+  it("текст без активной главы откладывается до выбора главы в TMA", async () => {
+    const author = await createAuthor(app, 920_106, "text-author");
 
-    await router.handle(textEvent(profile, "  Это черновик главы.  "));
+    // Бот текст не диктует (T-017), но сервис TMA нормализует его тем же путём.
+    const result = await dictation.handleText(author, "  Это черновик главы.  ");
+    expect(result.kind).toBe("pending-saved");
 
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(pendingSavedText(3, 60));
-    expect(reply).toContain(PENDING_NO_BOOKS);
+    const pending = await app.database.pool.query<{ text: string }>(
+      "select text from pending_dictations where author_id = $1",
+      [author.id],
+    );
+    expect(pending.rows).toEqual([{ text: "Это черновик главы." }]);
 
-    const author = await app.authors.findByTelegramId(profile.telegramId);
-    expect(author).not.toBeNull();
-    if (author === null) {
-      throw new Error("автор не создан");
-    }
     // Активной книги/главы нет, и приём текста этого не требует.
     expect((await app.books.listBooks(author.id)).books).toEqual([]);
     expect(await audioRows(app, author.id)).toHaveLength(0);
 
     // Пустой текст — понятный отказ, а не падение.
-    await router.handle(textEvent(profile, "   "));
-    expect(messaging.lastMessage()?.text).toBe(TEXT_EMPTY);
+    expect(await dictation.handleText(author, "   ")).toEqual({
+      kind: "text-empty",
+    });
   });
 
   it("логи содержат только длительность, размер, статус и путь", async () => {
     const author = await createAuthor(app, 920_107);
 
     await router.handle(voiceEvent(profileOf(author), { durationSec: 90 }));
-    await router.handle(textEvent(profileOf(author), TEXT_MARKER));
+    await dictation.handleText(author, TEXT_MARKER);
 
     const dump = JSON.stringify(logger.entries);
     // Ни содержимого аудио, ни текста автора в логах нет.

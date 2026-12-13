@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AUDIO_UNAVAILABLE,
   DICTATION_BUSY,
-  PENDING_NO_BOOKS,
-  pendingSavedText,
+  OPEN_TMA_BUTTON,
 } from "../src/adapters/telegram/texts.js";
 import { appendFragment } from "../src/domain/dictation.js";
 import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
@@ -11,6 +10,7 @@ import type { Author, AuthorProfile, Book, Chapter, IncomingEvent } from "../src
 import type { AsrPort } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import type { AudioService } from "../src/services/audio.js";
+import type { DictationService } from "../src/services/dictation.js";
 import { createRouter, type Router } from "../src/services/router.js";
 import {
   createFakeAsr,
@@ -23,11 +23,10 @@ import {
   createFakeMessagingPort,
   type FakeMessagingPort,
 } from "./helpers/messaging.js";
-import { createFakeEditService } from "./helpers/edits.js";
-import { createFakeExportService } from "./helpers/export.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const CHAT_ID = 930_001;
+const TMA_URL = "https://tma.example.com";
 const AUDIO_MARKER = "SECRET-AUDIO-BYTES";
 const AUDIO_BYTES = new TextEncoder().encode(AUDIO_MARKER);
 
@@ -74,10 +73,6 @@ function voiceEvent(author: AuthorProfile): IncomingEvent {
   };
 }
 
-function textEvent(author: AuthorProfile, text: string): IncomingEvent {
-  return { author, chatId: CHAT_ID, text, voice: null, callback: null };
-}
-
 describe("диктовка: склейка фрагментов", () => {
   it("добавляет текст в конец главы через пустую строку", () => {
     expect(appendFragment("Первый абзац.", "Второй абзац.")).toBe(
@@ -104,7 +99,12 @@ describe("сценарий диктовки (T-009)", () => {
   /** Управляемые часы: метрики шагов проверяются точными значениями. */
   const clockMs = (): number => nowMs;
 
-  function buildRouter(asr: AsrPort, llm: LlmPort): Router {
+  interface Harness {
+    router: Router;
+    dictation: DictationService;
+  }
+
+  function buildRouter(asr: AsrPort, llm: LlmPort): Harness {
     const dictation: TestDictation = createTestDictation({
       app,
       messaging,
@@ -113,16 +113,14 @@ describe("сценарий диктовки (T-009)", () => {
       llm,
       clockMs,
     });
-    return createRouter({
+    const router = createRouter({
       authors: app.authors,
-      books: app.books,
-      chapters: app.chapters,
       dictation: dictation.service,
-      edits: createFakeEditService(),
-      exporter: createFakeExportService(),
       messaging,
       logger,
+      tmaPublicUrl: TMA_URL,
     });
+    return { router, dictation: dictation.service };
   }
 
   interface Seeded {
@@ -198,7 +196,7 @@ describe("сценарий диктовки (T-009)", () => {
       nowMs += 300;
       return "  Второй абзац.  ";
     });
-    const router = buildRouter(asr, llm);
+    const { router } = buildRouter(asr, llm);
 
     await router.handle(voiceEvent(profileOf(author)));
 
@@ -230,10 +228,13 @@ describe("сценарий диктовки (T-009)", () => {
     expect(Number(run.total_ms)).toBe(460);
     expect(run.audio_file_id).toBe(fragment.audio_file_id);
 
-    // Ответ: название главы и число добавленных слов.
+    // Ответ: название главы и число добавленных слов, кнопка в TMA.
     const reply = messaging.lastMessage()?.text ?? "";
     expect(reply).toContain("«Глава 1»");
     expect(reply).toContain("2 слова");
+    expect((messaging.lastMessage()?.keyboard ?? []).flat()).toEqual([
+      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
+    ]);
 
     // Текст виден в структуре книги (экспорт проверяется в T-012).
     const structure = await app.chapters.getStructure(author.id);
@@ -261,9 +262,11 @@ describe("сценарий диктовки (T-009)", () => {
       nowMs += 150;
       return raw.replace(/\s+/gu, " ").trim();
     });
-    const router = buildRouter(createFakeAsr(), llm);
+    const { dictation } = buildRouter(createFakeAsr(), llm);
 
-    await router.handle(textEvent(profileOf(author), "  второй   абзац "));
+    // Текстовая диктовка боту больше недоступна (T-017), но сервис TMA
+    // по-прежнему нормализует текст тем же путём.
+    await dictation.handleText(author, "  второй   абзац ");
 
     expect(await chapterText(author.id)).toBe("Первый абзац.\n\nвторой абзац");
     const fragments = await fragmentsOf(chapter.id);
@@ -280,7 +283,6 @@ describe("сценарий диктовки (T-009)", () => {
     expect(Number(runs[0]?.total_ms)).toBe(150);
     // ASR для текста не вызывается.
     expect(llm.formatted).toEqual(["  второй   абзац "]);
-    expect(messaging.lastMessage()?.text).toContain("2 слова");
   });
 
   it("ошибка ASR: понятное сообщение, глава не меняется, статус asr-error", async () => {
@@ -290,7 +292,7 @@ describe("сценарий диктовки (T-009)", () => {
       throw new TranscriptionError("providers-unavailable");
     });
     const llm = createFakeLlm();
-    const router = buildRouter(asr, llm);
+    const { router } = buildRouter(asr, llm);
 
     await router.handle(voiceEvent(profileOf(author)));
 
@@ -335,13 +337,10 @@ describe("сценарий диктовки (T-009)", () => {
     });
     const router = createRouter({
       authors: app.authors,
-      books: app.books,
-      chapters: app.chapters,
       dictation: dictation.service,
-      edits: createFakeEditService(),
-      exporter: createFakeExportService(),
       messaging,
       logger,
+      tmaPublicUrl: TMA_URL,
     });
 
     await router.handle(voiceEvent(profileOf(author)));
@@ -366,7 +365,7 @@ describe("сценарий диктовки (T-009)", () => {
       nowMs += 40;
       throw new PlanningError("timeout");
     });
-    const router = buildRouter(asr, llm);
+    const { router } = buildRouter(asr, llm);
 
     await router.handle(voiceEvent(profileOf(author)));
 
@@ -383,7 +382,7 @@ describe("сценарий диктовки (T-009)", () => {
     expect(reply).toContain("Глава не изменилась");
   });
 
-  it("на автора одна диктовка: второе сообщение получает «дождитесь окончания»", async () => {
+  it("на автора одна диктовка: второе голосовое получает «дождитесь окончания»", async () => {
     const { author, chapter } = await seed(930_105);
     let releaseAsr: () => void = () => undefined;
     const asrGate = new Promise<void>((resolve) => {
@@ -399,12 +398,12 @@ describe("сценарий диктовки (T-009)", () => {
       return { text: "сырая расшифровка", model: "fake-asr" };
     });
     const llm = createFakeLlm(async () => "Первый вариант.");
-    const router = buildRouter(asr, llm);
+    const { router } = buildRouter(asr, llm);
 
     const first = router.handle(voiceEvent(profileOf(author)));
     await asrStarted;
     // Пока первая диктовка в ASR, второе сообщение не обрабатывается.
-    await router.handle(textEvent(profileOf(author), "Второй текст."));
+    await router.handle(voiceEvent(profileOf(author)));
     expect(messaging.lastMessage()?.text).toBe(DICTATION_BUSY);
 
     releaseAsr();
@@ -420,18 +419,16 @@ describe("сценарий диктовки (T-009)", () => {
     expect(await runsOf(author.id)).toHaveLength(1);
   });
 
-  it("без активной главы текст откладывается и метрика фиксирует no-active-chapter", async () => {
+  it("без активной главы голосовое откладывается, бот ведёт в TMA", async () => {
     const author = await createAuthor(app, 930_106);
-    const llm = createFakeLlm();
-    const router = buildRouter(createFakeAsr(), llm);
+    const llm = createFakeLlm(async () => "Текст без главы.");
+    const { dictation } = buildRouter(createFakeAsr(), llm);
 
-    await router.handle(textEvent(profileOf(author), "Текст без главы."));
+    // Текст из TMA идёт тем же сервисом: без активной главы он откладывается.
+    await dictation.handleText(author, "Текст без главы.");
 
     // Текст прошёл нормализацию и сохранён в pending_dictations, а не потерян.
     expect(llm.formatted).toEqual(["Текст без главы."]);
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(pendingSavedText(3, 60));
-    expect(reply).toContain(PENDING_NO_BOOKS);
 
     const pendingRows = await app.database.pool.query<{ text: string }>(
       "select text from pending_dictations where author_id = $1",
@@ -469,8 +466,8 @@ describe("сценарий диктовки (T-009)", () => {
     await app.chapters.setActiveChapter(author.id, firstChapter.id);
 
     const llm = createFakeLlm(async (raw) => raw.trim());
-    const router = buildRouter(createFakeAsr(), llm);
-    await router.handle(textEvent(profileOf(author), "Новая диктовка."));
+    const { dictation } = buildRouter(createFakeAsr(), llm);
+    await dictation.handleText(author, "Новая диктовка.");
 
     expect(await chapterText(author.id)).toBe(
       "Текст первой книги.\n\nНовая диктовка.",
@@ -484,8 +481,11 @@ describe("сценарий диктовки (T-009)", () => {
 
     // Чужой автор текст в главу владельца не добавляет.
     const stranger = await seed(930_108, "Текст чужой книги.");
-    const strangerRouter = buildRouter(createFakeAsr(), createFakeLlm(async () => "Чужой текст."));
-    await strangerRouter.handle(textEvent(profileOf(stranger.author), "Чужой текст."));
+    const strangerHarness = buildRouter(
+      createFakeAsr(),
+      createFakeLlm(async () => "Чужой текст."),
+    );
+    await strangerHarness.dictation.handleText(stranger.author, "Чужой текст.");
 
     expect(await chapterText(author.id)).toBe(
       "Текст первой книги.\n\nНовая диктовка.",
