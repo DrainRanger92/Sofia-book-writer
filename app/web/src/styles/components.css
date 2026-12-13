@@ -433,6 +433,16 @@ textarea.field__control {
   font-size: var(--font-size-sm);
 }
 
+.chapter-view__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.chapter-view__actions > .button {
+  flex: 1 1 auto;
+}
+
 .chapter-view__text {
   /* Переводы строк из рукописи сохраняются; высота блока не ограничивается —
      длинный текст читается прокруткой страницы, данные не обрезаются. */
@@ -447,4 +457,187 @@ textarea.field__control {
     padding-left: calc(var(--space-5) + var(--safe-left));
     padding-right: calc(var(--space-5) + var(--safe-right));
   }
+}
+
+/* Экран «Диктовка»: таймер, прогресс, отложенный текст и результат. */
+.dictation__chapter {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.dictation__tabs {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+
+.dictation__tab {
+  flex: 1 1 0;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dictation__tab[aria-selected="true"] {
+  border-color: var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dictation__tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.dictation__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dictation__timer {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.dictation__warning {
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.dictation__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dictation__actions > .button {
+  flex: 1 1 auto;
+}
+
+.dictation__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.dictation__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.dictation__sending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dictation__progress {
+  /* Шкала прогресса загрузки: ширина полосы — `aria-valuenow` в процентах. */
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-muted);
+}
+
+.dictation__progress-value {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 120ms linear;
+}
+
+.dictation__progress-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.dictation__result {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dictation__result-title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dictation__added {
+  margin: 0;
+  /* Добавленный фрагмент показывается как в главе: переводы строк сохранены. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
+.dictation__result-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.dictation__pending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.dictation__pending-title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.dictation__fallback {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.dictation__fallback-title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
 }

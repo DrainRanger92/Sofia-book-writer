@@ -39,7 +39,9 @@ Postgres-схема и книги, а также Telegram-бот с команд
 обновлённая глава в ответе и `409` на повтор, устаревший план и изменённую
 главу — T-012. Экспорт TMA: `POST /api/export` собирает книгу или главу
 владельца и отправляет Markdown/DOCX в его личный чат, не отдавая содержимое
-мини-приложению, — T-013.
+мини-приложению, — T-013. Экран «Диктовка» TMA: запись голоса с таймером и
+лимитом 10 минут, отмена, прогресс загрузки, «Расшифровываю…», текстовая
+диктовка, результат в главе и отложенный текст с выбором главы — T-014.
 
 ## Стек
 
@@ -194,23 +196,31 @@ web/
     telegram/adapter.ts # единственное чтение window.Telegram.WebApp; мост __SOFIA_NATIVE__
     telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
     api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
-    api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi
+    api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
+                        # useDictationApi/useSessionApi
     api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
     api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
+    api/dictation.ts    # текстовая диктовка, отложенный текст и его применение
+    api/session.ts      # GET /api/session: имя бота для голосового fallback
     api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
     components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
     screens/            # books (T-007), chapters (T-008), chapter (T-009),
-                        # dictation, edit, edit-preview, export, open-from-bot
+                        # dictation (T-014), edit, edit-preview, export,
+                        # open-from-bot
     styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
                         # components.css (.chapter-view__text — pre-wrap, без обрезки)
     lib/validation.ts   # названия книги и главы 1…200 символов, русские тексты как у API
     lib/errors.ts       # describeError/isNotFound: русский текст ошибки и 404 без повтора
     lib/words.ts        # объём в словах (1 слово, 2 слова, 5 слов), как на сервере
     lib/uuid.ts         # проверка id из URL и Idempotency-Key (UUID v4)
+    media/recorder.ts   # MediaRecorder-порт: MIME по поддержке, 32 кбит/с, моно,
+                        # лимит 600 с и предупреждение на 570 с
     test/setup.ts       # jsdom, jest-dom, cleanup
     test/fakes.ts       # фейковые Response, Deferred, TelegramContext и управляемая
                         # back-кнопка для компонентных тестов
+    test/dictation-fakes.ts  # фейковые сервер диктовки, MediaRecorder и AudioUploader
+    test/dictation-render.tsx # рендер экрана диктовки без сети и микрофона
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -268,8 +278,9 @@ Telegram SDK и значений `initData`.
 (`styles/components.css`): переводы строк и крайние пробелы сохраняются, высота
 не ограничивается и данные не обрезаются — длинная глава прокручивается
 страницей (это же проверяет `styles/tokens.test.ts`). Полей ручного
-редактирования нет и экран только для чтения: кнопки действий появятся вместе с
-T-014, T-015 и T-016, поэтому мёртвых кнопок в текущем инкременте нет. Пустой и
+редактирования нет и экран только для чтения; действие «Диктовать» ведёт на
+экран диктовки (T-014), а «Правка голосом» и «Экспорт» появятся вместе с T-015
+и T-016 — мёртвых кнопок в текущем инкременте нет. Пустой и
 пробельный текст дают «Глава пока пустая», загрузка — «Загрузка главы…», сбой —
 русский текст с кнопкой «Повторить», а чужой/несуществующий `chapterId` —
 «Не найдено.» без названий, текста и id и без повтора (`lib/errors.ts`).
@@ -281,6 +292,34 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 «глава не выбрана», ошибка сети с повтором, чужой/несуществующий id и возврат
 ссылкой и back-кнопкой (управляемый адаптер `fakeTelegramWithBack` из
 `test/fakes.ts`) — без сети и токенов.
+
+Экран «Диктовка» (T-014, `web/src/screens/DictationScreen.tsx`) открывается по
+`/chapters/:chapterId/dictate` и после чтения главы (`GET /api/chapters/:id`)
+делает её активной через `POST /api/chapters/:chapterId/activate`: диктовка
+попадает именно в главу из URL. Если книга главы не активна, сначала вызывается
+`POST /api/books/:bookId/activate` — `DictationService` пишет в активную главу
+активной книги, поэтому одной активации главы мало. Запись — `MediaRecorder` за портом
+`media/recorder.ts`: MIME выбирается по поддержке (`audio/webm;codecs=opus` →
+`audio/webm` → `audio/mp4`), битрейт 32 кбит/с, `channelCount: 1`; таймер
+показывает `мм:сс`, на 570 с появляется предупреждение, на 600 с запись
+останавливается автоматически и сразу отправляется с сообщением о лимите 10
+минут. «Отменить» до отправки очищает Blob и не вызывает API, «Отменить» во
+время загрузки вызывает `abort()` XHR (сервер не создаёт `audio_files`), а
+повторная отправка во время обработки заблокирована. Пока идёт запрос,
+показаны прогресс загрузки и «Расшифровываю…»; ответ кладёт обновлённую главу в
+`["chapter", id]` и объём в `["structure", bookId]`, поэтому добавленный текст
+и новый объём видны без перезагрузки. Текстовая диктовка идёт через
+`POST /api/dictation/text` под тем же `Idempotency-Key` на попытку: ошибка
+сохраняет введённый текст и ключ, повтор не дублирует текст, `409 busy`
+показывает «Дождитесь окончания обработки.». Недоступные `MediaRecorder` и
+микрофон объясняются по-русски, а ссылка «Открыть бота в Telegram» появляется
+только когда `GET /api/session` вернул `botUsername`. Отложенный текст
+(`GET /api/dictation/pending`) показывается с выбором главы и применяется через
+`pending/apply` один раз. Проверки — `web/src/screens/DictationScreen.test.tsx`,
+`web/src/screens/DictationScreen.text.test.tsx` (фейковые `MediaRecorder`,
+`AudioUploader` и сервер диктовки, без сети) и `web/src/media/recorder.test.ts`
+(MIME, битрейт, моно, отмена, пустая запись); CSS таймера, прогресса и
+результата — `styles/components.css`.
 
 ## Команды
 

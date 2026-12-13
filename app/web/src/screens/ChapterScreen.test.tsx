@@ -253,11 +253,16 @@ describe("экран «Глава»: чтение", () => {
     expect(call?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
     expect(call?.url).not.toMatch(/owner|author|user/u);
 
-    // Только чтение: ни полей ввода, ни редактируемых блоков, ни кнопок действий
-    // (они появятся вместе с T-014, T-015, T-016).
+    // Только чтение: ни полей ввода, ни редактируемых блоков, ни кнопок
+    // (действия «Правка» и «Экспорт» появятся вместе с T-015 и T-016).
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(document.querySelector("[contenteditable]")).toBeNull();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
+    // Действие «Диктовать» ведёт на экран диктовки (T-014).
+    expect(screen.getByRole("link", { name: "Диктовать" })).toHaveAttribute(
+      "href",
+      `/chapters/${CHAPTER_ID}/dictate`,
+    );
   });
 
   it("длинный текст доступен целиком: 800 абзацев без обрезки", async () => {

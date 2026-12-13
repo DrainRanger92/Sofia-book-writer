@@ -1,0 +1,318 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderDictation } from "../test/dictation-render";
+import {
+  createRecorderHarness,
+  FakeDictationServer,
+  FakeUploader,
+  testBook,
+  testChapter,
+  type FakeDictationServerOptions,
+} from "../test/dictation-fakes";
+import { apiError, deferred, jsonResponse } from "../test/fakes";
+
+/**
+ * Компонентные тесты текстовой диктовки и отложенного текста (T-014).
+ *
+ * Сеть не используется: `POST /api/dictation/text`, `GET /api/dictation/pending`
+ * и `POST /api/dictation/pending/apply` отвечает `FakeDictationServer`.
+ * Проверяются блокировка кнопки на время запроса, сохранение текста при ошибке,
+ * повтор с тем же `Idempotency-Key`, выбор главы для отложенного текста и
+ * сообщения `expired`/`none`.
+ */
+
+const BOOK_ID = "11111111-1111-4111-8111-111111111111";
+const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
+const OTHER_CHAPTER_ID = "33333333-3333-4333-8333-333333333333";
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+function createServer(
+  overrides: Partial<FakeDictationServerOptions> = {},
+): FakeDictationServer {
+  return new FakeDictationServer({
+    book: testBook(BOOK_ID, "Повесть"),
+    chapters: [
+      testChapter(CHAPTER_ID, "Начало", {
+        position: 0,
+        text: "Первая строка.",
+        wordCount: 2,
+      }),
+      testChapter(OTHER_CHAPTER_ID, "Продолжение", {
+        position: 1,
+        text: "",
+        wordCount: 0,
+      }),
+    ],
+    botUsername: "sofia_bot",
+    ...overrides,
+  });
+}
+
+function setup(server: FakeDictationServer = createServer()): {
+  server: FakeDictationServer;
+  uploader: FakeUploader;
+} {
+  const harness = createRecorderHarness();
+  const uploader = new FakeUploader();
+  renderDictation({
+    server,
+    chapterId: CHAPTER_ID,
+    recorder: harness.recorder,
+    uploader,
+  });
+  return { server, uploader };
+}
+
+async function openText(): Promise<void> {
+  await screen.findByRole("button", { name: "Начать запись" });
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Текст" }));
+}
+
+async function typeText(value: string): Promise<void> {
+  const user = userEvent.setup();
+  const field = screen.getByRole("textbox", { name: "Текст диктовки" });
+  await user.clear(field);
+  await user.type(field, value);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("текстовая диктовка", () => {
+  it("отправляет текст, блокирует кнопку и обновляет главу", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Новый абзац.");
+
+    server.textGate = deferred<void>();
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    // Пока сервер обрабатывает, повторная отправка заблокирована.
+    await waitFor(() => {
+      expect(server.callsTo("/api/dictation/text")).toHaveLength(1);
+    });
+    expect(screen.getByRole("button", { name: "Отправить текст" })).toBeDisabled();
+    expect(
+      screen.getByRole("textbox", { name: "Текст диктовки" }),
+    ).toBeDisabled();
+    expect(screen.getByText("Сохраняю текст…")).toBeInTheDocument();
+
+    const request = server.callsTo("/api/dictation/text")[0];
+    expect(JSON.parse(request?.body ?? "{}")).toEqual({ text: "Новый абзац." });
+    expect(request?.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+
+    const callsBefore = server.calls.length;
+    server.textGate.resolve();
+
+    expect(await screen.findByText("Новый абзац.")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
+    expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
+    // Текст очищен после успеха, данные обновились одним ответом.
+    expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue("");
+    expect(server.calls.length).toBe(callsBefore);
+  });
+
+  it("ошибка сохраняет текст, а повтор идёт с тем же ключом", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Черновик главы.");
+    server.textResponse = apiError(
+      502,
+      "llm_failed",
+      "Не удалось получить ответ модели.",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    expect(
+      await screen.findByText("Не удалось получить ответ модели."),
+    ).toBeInTheDocument();
+    // Введённый текст не потерян.
+    expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue(
+      "Черновик главы.",
+    );
+    const first = server.callsTo("/api/dictation/text")[0];
+    expect(first?.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
+
+    server.textResponse = null;
+    await user.click(screen.getByRole("button", { name: "Повторить отправку" }));
+
+    expect(await screen.findByText("Черновик главы.")).toBeInTheDocument();
+    const repeats = server.callsTo("/api/dictation/text");
+    expect(repeats).toHaveLength(2);
+    expect(repeats[1]?.headers.get("Idempotency-Key")).toBe(
+      first?.headers.get("Idempotency-Key"),
+    );
+    // Сервер не добавил текст дважды: объём вырос на число слов один раз.
+    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
+  });
+
+  it("новый текст после успеха идёт с новым ключом идемпотентности", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Первый абзац.");
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+    await screen.findByText("Первый абзац.");
+
+    await typeText("Второй абзац.");
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    await waitFor(() => {
+      expect(server.callsTo("/api/dictation/text")).toHaveLength(2);
+    });
+    const [first, second] = server.callsTo("/api/dictation/text");
+    expect(second?.headers.get("Idempotency-Key")).not.toBe(
+      first?.headers.get("Idempotency-Key"),
+    );
+    expect(await screen.findByText("Второй абзац.")).toBeInTheDocument();
+  });
+
+  it("пустой текст не отправляется и показывает русскую ошибку", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    expect(screen.getByText("Введите текст.")).toBeInTheDocument();
+    expect(server.callsTo("/api/dictation/text")).toHaveLength(0);
+  });
+
+  it("409 busy показывает «Дождитесь окончания» и сохраняет текст", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Текст под занятым сервером.");
+    server.textResponse = apiError(
+      409,
+      "busy",
+      "Запрос уже выполняется. Попробуйте ещё раз.",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    expect(
+      await screen.findByText("Дождитесь окончания обработки."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue(
+      "Текст под занятым сервером.",
+    );
+  });
+
+  it("ответ pending показывает отложенный текст и выбор главы", async () => {
+    const { server } = setup();
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Текст без активной главы.");
+    server.textResponse = jsonResponse({
+      status: "pending",
+      addedWords: 4,
+      chapter: null,
+      pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 4 },
+    });
+
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    expect(
+      await screen.findByText(/Текст сохранён и будет добавлен/u),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Глава" })).toBeInTheDocument();
+    expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(0);
+  });
+});
+
+describe("отложенный текст при открытии экрана", () => {
+  it("показывает сообщение, выбор главы и применяет текст", async () => {
+    const server = createServer({
+      pending: { kind: "active", expiresAt: "2026-02-15T10:00:00.000Z" },
+    });
+    setup(server);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Есть отложенный текст")).toBeInTheDocument();
+    const select = screen.getByRole("combobox", { name: "Глава" });
+    await user.selectOptions(select, OTHER_CHAPTER_ID);
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+
+    await waitFor(() => {
+      expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(1);
+    });
+    const request = server.callsTo("/api/dictation/pending/apply")[0];
+    expect(JSON.parse(request?.body ?? "{}")).toEqual({
+      chapterId: OTHER_CHAPTER_ID,
+    });
+    expect(
+      await screen.findByText("Текст добавлен в главу «Продолжение»."),
+    ).toBeInTheDocument();
+    // Панель отложенного текста закрылась, повторно применять нечего.
+    expect(screen.queryByText("Есть отложенный текст")).toBeNull();
+  });
+
+  it("просроченный отложенный текст не применяется", async () => {
+    const server = createServer({
+      pending: { kind: "expired", expiresAt: "2026-02-01T10:00:00.000Z" },
+    });
+    setup(server);
+
+    expect(
+      await screen.findByText("Отложенный текст устарел и не был добавлен."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Применить текст" })).toBeNull();
+    expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(0);
+  });
+
+  it("ошибка применения показывает русский текст и позволяет повторить", async () => {
+    const server = createServer({
+      pending: { kind: "active", expiresAt: "2026-02-15T10:00:00.000Z" },
+    });
+    setup(server);
+    const user = userEvent.setup();
+    await screen.findByText("Есть отложенный текст");
+    server.pendingApplyError = apiError(
+      409,
+      "no_active_chapter",
+      "Нет активной главы.",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+
+    expect(await screen.findByText("Нет активной главы.")).toBeInTheDocument();
+    server.pendingApplyError = null;
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+
+    expect(
+      await screen.findByText("Текст добавлен в главу «Начало»."),
+    ).toBeInTheDocument();
+    expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(2);
+  });
+
+  it("«применять нечего» показывает сообщение и закрывает панель", async () => {
+    const server = createServer({
+      pending: { kind: "active", expiresAt: "2026-02-15T10:00:00.000Z" },
+    });
+    server.pendingApplyResponse = {
+      kind: "none",
+      chapter: null,
+      addedWords: 0,
+      expiresAt: null,
+    };
+    setup(server);
+    const user = userEvent.setup();
+    await screen.findByText("Есть отложенный текст");
+
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+
+    expect(
+      await screen.findByText("Отложенный текст уже применён."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Есть отложенный текст")).toBeNull();
+  });
+});

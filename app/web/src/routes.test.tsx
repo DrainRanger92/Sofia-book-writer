@@ -140,7 +140,7 @@ describe("маршруты мини-приложения", () => {
   it("открывает диктовку с возвратом к главе", async () => {
     await open(PATHS.dictate(CHAPTER_ID));
     expect(await screen.findByRole("heading", { level: 1, name: "Диктовка" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Назад" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
       "href",
       PATHS.chapter(CHAPTER_ID),
     );

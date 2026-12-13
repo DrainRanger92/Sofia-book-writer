@@ -10,6 +10,8 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { createBooksApi, type BooksApi } from "./books";
 import { createChaptersApi, type ChaptersApi } from "./chapters";
 import { api, type ApiClient } from "./client";
+import { createDictationApi, type DictationApi } from "./dictation";
+import { createSessionApi, type SessionApi } from "./session";
 
 const ApiClientContext = createContext<ApiClient | null>(null);
 
@@ -42,4 +44,16 @@ export function useBooksApi(): BooksApi {
 export function useChaptersApi(): ChaptersApi {
   const client = useApiClient();
   return useMemo(() => createChaptersApi(client), [client]);
+}
+
+/** API диктовки (текст и отложенный текст) поверх клиента из контекста. */
+export function useDictationApi(): DictationApi {
+  const client = useApiClient();
+  return useMemo(() => createDictationApi(client), [client]);
+}
+
+/** API сессии: имя бота для резервного голосового в его чат. */
+export function useSessionApi(): SessionApi {
+  const client = useApiClient();
+  return useMemo(() => createSessionApi(client), [client]);
 }

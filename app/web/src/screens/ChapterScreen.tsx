@@ -21,8 +21,9 @@ const LOAD_FAILED_MESSAGE = "Не удалось загрузить главу. 
  * чужой/несуществующий id даёт одинаковый `404` — экран показывает
  * «Не найдено.» без названий и id.
  *
- * Кнопки действий («Диктовать», «Правка голосом», «Экспорт») появятся вместе со
- * своими задачами (T-014, T-015, T-016), поэтому мёртвых кнопок здесь нет.
+ * Действие «Диктовать» ведёт на экран диктовки (T-014); «Правка голосом» и
+ * «Экспорт» появятся вместе со своими задачами (T-015, T-016), поэтому сейчас
+ * других мёртвых кнопок здесь нет.
  */
 export function ChapterScreen(): ReactNode {
   const { chapterId } = useParams<{ chapterId: string }>();
@@ -132,6 +133,11 @@ function ChapterTextView({ chapter }: ChapterTextViewProps): ReactNode {
         <p className="chapter-view__meta">
           {`Позиция ${chapter.position + 1} · ${wordsLabel(chapter.wordCount)}`}
         </p>
+      </div>
+      <div className="chapter-view__actions">
+        <Link className="button button--primary" to={PATHS.dictate(chapter.id)}>
+          Диктовать
+        </Link>
       </div>
       {hasText ? (
         // `white-space: pre-wrap` (components.css) сохраняет переводы строк
