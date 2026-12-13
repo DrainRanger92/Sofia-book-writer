@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_VOICE_DURATION_SEC } from "../src/domain/audio.js";
 import {
   ALICE,
+  ALICE_TEXT,
   AUDIO_BYTES,
   BOB,
   DICTATION_ASR_TEXT,
@@ -479,6 +480,34 @@ describe("HTTP API: безопасность (T-019)", () => {
       ...markersOf(alice),
       ...markersOf(bob),
     ];
+    // Самопроверка (T-027): список запрещённых маркеров обязан покрывать
+    // актуальные данные авторов, а не исходные константы. Если заменить
+    // `markersOf(alice)`/`markersOf(bob)` на `ALICE_TEXT` (замечание ревью №2),
+    // проверки ниже краснеют: актуальный текст, pending, сводка и `audioPath`
+    // после применённой правки отличаются от `ALICE_TEXT`.
+    expect(alice.text).not.toBe(ALICE_TEXT);
+    expect(() =>
+      expectNoMarkers(`лог ${alice.text}`, [ALICE_TEXT]),
+    ).not.toThrow();
+    for (const marker of [
+      alice.text,
+      bob.text,
+      alice.pendingText,
+      bob.pendingText,
+      alice.editSummary,
+      bob.editSummary,
+      alice.audioPath,
+      bob.audioPath,
+      DICTATION_ASR_TEXT,
+      previewBody.summary,
+      dictationText,
+      aliceInitData,
+      bobInitData,
+      ...keys,
+    ]) {
+      expect(forbidden, marker).toContain(marker);
+    }
+    expect(forbidden).not.toContain(ALICE_TEXT);
     expectNoMarkers(serialized, forbidden);
     expect(serialized).not.toContain("x-telegram-init-data");
     expect(serialized).not.toContain("idempotency-key");

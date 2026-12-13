@@ -42,6 +42,14 @@ import {
 import { createTestApp, type TestApp } from "./helpers/services.js";
 import type { TestServer } from "./helpers/http.js";
 
+/**
+ * Фактически исполненные проходы матрицы: `актор→владелец объектов` → имена
+ * маршрутов. Сами проходы проверяют поведение, а проверка покрытия ниже делает
+ * «удаление второго прохода» красным: без направления `BOB→ALICE` (и без
+ * любого маршрута в нём) файл не проходит (T-027).
+ */
+const EXECUTED_PASSES = new Map<string, Set<string>>();
+
 describe("HTTP API: матрица изоляции по владельцу (T-019)", () => {
   let app: TestApp;
   let alice: SeededAuthor;
@@ -189,8 +197,13 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     const markers = markersOf(foreign);
     const initial = await snapshot(app);
     const documentsBefore = current.messaging.documents.length;
+    // Учёт исполнения: направление и каждый пройденный маршрут.
+    const direction = `${actorTelegramId}→${foreign.author.telegramId}`;
+    const executed = EXECUTED_PASSES.get(direction) ?? new Set<string>();
+    EXECUTED_PASSES.set(direction, executed);
 
     for (const route of matrixRoutes(foreign)) {
+      executed.add(route.name);
       const variants = route.uuidOnly
         ? [route.foreignId, randomUUID()]
         : [route.foreignId, randomUUID(), "not-a-uuid"];
@@ -225,6 +238,24 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
   it("матрица: те же маршруты от имени второго автора не открывают данные первого", async () => {
     const current = await start();
     await expectForeignMatrix(current, BOB, alice);
+  });
+
+  it("матрица: покрытие — оба направления и все маршруты исполнены (T-027)", () => {
+    // Самопроверка файла: проходы выше должны были исполнить ровно два
+    // направления (ALICE по объектам bob и BOB по объектам alice) и все
+    // маршруты в каждом. Удаление второго прохода или маршрута краснит эту
+    // проверку, а не проходит молча.
+    const directions = [`${ALICE}→${BOB}`, `${BOB}→${ALICE}`];
+    const routeNames = matrixRoutes(bob)
+      .map((route) => route.name)
+      .sort();
+    expect([...EXECUTED_PASSES.keys()].sort()).toEqual([...directions].sort());
+    for (const direction of directions) {
+      expect(
+        [...(EXECUTED_PASSES.get(direction) ?? [])].sort(),
+        direction,
+      ).toEqual(routeNames);
+    }
   });
 
   it("матрица: коллекции каждого автора содержат только его данные", async () => {
