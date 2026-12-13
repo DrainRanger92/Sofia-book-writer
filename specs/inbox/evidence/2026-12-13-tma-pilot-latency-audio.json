@@ -1,0 +1,51 @@
+[
+  {
+    "status": "ok",
+    "download_ms": 35,
+    "asr_ms": 3771,
+    "llm_ms": 6621,
+    "total_ms": 10412
+  },
+  {
+    "status": "ok",
+    "download_ms": 53,
+    "asr_ms": 5592,
+    "llm_ms": 5345,
+    "total_ms": 10960
+  },
+  {
+    "status": "ok",
+    "download_ms": 67,
+    "asr_ms": 8522,
+    "llm_ms": 28831,
+    "total_ms": 37367
+  },
+  {
+    "status": "ok",
+    "download_ms": 2,
+    "asr_ms": 4421,
+    "llm_ms": 6995,
+    "total_ms": 11433
+  },
+  {
+    "status": "ok",
+    "download_ms": 2,
+    "asr_ms": 3570,
+    "llm_ms": 6592,
+    "total_ms": 10186
+  },
+  {
+    "status": "ok",
+    "download_ms": 4,
+    "asr_ms": 8811,
+    "llm_ms": 2788,
+    "total_ms": 11618
+  },
+  {
+    "status": "ok",
+    "download_ms": 78,
+    "asr_ms": 6565,
+    "llm_ms": 4618,
+    "total_ms": 11209
+  }
+]

@@ -1,0 +1,143 @@
+# Гейты пилота T-023. Коммит 34451e4, в рабочем дереве изменены только specs/.
+# Состав лога: lint и build перезапущены 2026-12-13T14:18–14:19Z с полным
+# выводом npm (строки "> … lint", "> … build", "> … build:backend" и
+# "> … build:web" на месте, вывод не сокращён); тестовый прогон — 13:57:07Z
+# из первого прогона, вывод vitest сохранён полностью.
+
+$ npm run lint  # app/
+
+> sofia-book-writer@0.43.0 lint
+> tsc --noEmit && tsc -p web/tsconfig.json
+
+exit=0
+
+$ npm run build  # app/
+
+> sofia-book-writer@0.43.0 build
+> npm run build:backend && npm run build:web
+
+
+> sofia-book-writer@0.43.0 build:backend
+> tsc -p tsconfig.build.json && node scripts/copy-migrations.mjs
+
+
+> sofia-book-writer@0.43.0 build:web
+> vite build web
+
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 125 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.83 kB │ gzip:   0.53 kB
+dist/assets/index-Cgv7JWmW.css   15.05 kB │ gzip:   2.70 kB
+dist/assets/index-BwoQEFjW.js   427.02 kB │ gzip: 131.26 kB
+✓ built in 1.20s
+exit=0
+
+$ SOFIA_TEST_BUILD=1 npm test  # app/
+
+> sofia-book-writer@0.43.0 test
+> SOFIA_TEST_BUILD=1 vitest run
+
+
+ RUN  v4.1.12 /workspace/app
+
+ ✓ |node| test/test-timeouts-hygiene.test.ts (1 test) 4489ms
+     ✓ сохраняет исходную причину и не добавляет вторичную ошибку гигиены  4487ms
+ ✓ |node| test/owner-isolation.test.ts (17 tests) 1283ms
+ ✓ |node| test/api-isolation-matrix.test.ts (11 tests) 976ms
+ ✓ |node| test/api-dictation.test.ts (17 tests) 721ms
+ ✓ |node| test/api-chapters.test.ts (27 tests) 789ms
+ ✓ |node| test/edit-undo.test.ts (12 tests) 595ms
+ ✓ |node| test/shutdown.test.ts (6 tests) 611ms
+     ✓ npm run dev-процесс закрывается по SIGTERM с кодом 0  331ms
+ ✓ |node| test/latency.test.ts (8 tests) 598ms
+ ✓ |node| test/api-edits.test.ts (17 tests) 640ms
+ ✓ |node| test/migrate-command.test.ts (3 tests) 598ms
+ ✓ |node| test/api-edit-decisions.test.ts (12 tests) 576ms
+ ✓ |node| test/api-security.test.ts (4 tests) 543ms
+ ✓ |node| test/api-export.test.ts (15 tests) 559ms
+ ✓ |node| test/api-books.test.ts (21 tests) 529ms
+ ✓ |node| test/edits.test.ts (12 tests) 428ms
+ ✓ |node| test/api-chapter-text.test.ts (10 tests) 344ms
+ ✓ |node| test/chapters.test.ts (14 tests) 299ms
+ ✓ |node| test/pending-dictation.test.ts (10 tests) 290ms
+ ✓ |node| test/dictation.test.ts (9 tests) 249ms
+ ✓ |node| test/api-idempotency.test.ts (12 tests) 222ms
+ ✓ |node| test/audio-intake.test.ts (13 tests) 213ms
+ ✓ |node| test/export-docx.test.ts (12 tests) 204ms
+ ✓ |node| test/e2e.test.ts (1 test) 190ms
+ ✓ |node| test/router.test.ts (14 tests) 186ms
+ ✓ |node| test/api-session.test.ts (11 tests) 175ms
+ ✓ |node| test/export.test.ts (14 tests) 163ms
+ ✓ |node| test/http-server.test.ts (14 tests) 164ms
+ ✓ |node| test/api-requests.test.ts (9 tests) 153ms
+ ✓ |node| test/api-body.test.ts (11 tests) 148ms
+ ✓ |node| test/books.test.ts (8 tests) 136ms
+ ✓ |node| test/migrations.test.ts (15 tests) 125ms
+ ✓ |node| test/retention.test.ts (8 tests) 131ms
+ ✓ |node| test/schema-isolation.test.ts (7 tests) 133ms
+ ✓ |node| test/authors.test.ts (6 tests) 80ms
+ ✓ |node| test/readiness.test.ts (4 tests) 58ms
+ ✓ |node| test/telegram-adapter.test.ts (12 tests) 60ms
+ ✓ |node| test/asr-adapter.test.ts (32 tests) 50ms
+ ✓ |node| test/llm-adapter.test.ts (23 tests) 35ms
+ ✓ |node| test/health.test.ts (6 tests) 27ms
+ ✓ |node| test/docs.test.ts (35 tests) 23ms
+ ✓ |node| test/telegram-messaging.test.ts (9 tests) 13ms
+ ✓ |node| test/deploy-config.test.ts (27 tests) 13ms
+ ✓ |node| test/config.test.ts (21 tests) 9ms
+ ✓ |node| test/edit-plan.test.ts (22 tests) 6ms
+ ✓ |node| test/init-data.test.ts (14 tests) 5ms
+ ✓ |node| test/edit-preview.test.ts (10 tests) 4ms
+ ✓ |node| test/db-pool.test.ts (5 tests) 3ms
+ ✓ |node| test/repository-ports.test.ts (6 tests) 4ms
+ ✓ |node| test/word-count.test.ts (5 tests) 2ms
+ ✓ |node| test/validation-text-parity.test.ts (4 tests) 2ms
+ ✓ |node| test/startup.test.ts (3 tests) 1ms
+ ↓ |node| test/api-requests-live.test.ts (1 test | 1 skipped)
+ ↓ |node| test/edit-transaction-live.test.ts (2 tests | 2 skipped)
+ ↓ |node| test/migrate-live.test.ts (1 test | 1 skipped)
+ ✓ |node| test/test-timeouts.test.ts (7 tests) 60737ms
+     ✓ основные лимиты 60 с и 30 с обрывают зависший тест, а не пропускают его  60734ms
+ ✓ |web| web/src/screens/EditScreen.test.tsx (16 tests) 892ms
+ ✓ |web| web/src/test/e2e-main.test.tsx (2 tests) 1271ms
+     ✓ создаёт книгу и главы, диктует голосом и текстом, правит, отменяет и экспортирует  1087ms
+ ✓ |web| web/src/screens/ChaptersScreen.test.tsx (14 tests) 735ms
+ ✓ |web| web/src/screens/DictationScreen.text.test.tsx (10 tests) 769ms
+ ✓ |web| web/src/screens/ExportScreen.test.tsx (13 tests) 811ms
+ ✓ |web| web/src/screens/DictationScreen.test.tsx (20 tests) 776ms
+ ✓ |web| web/src/screens/BooksScreen.test.tsx (16 tests) 718ms
+ ✓ |web| web/src/test/e2e-edits.test.tsx (2 tests) 647ms
+     ✓ голосовая правка показывает summary и фрагмент, «Применить» меняет текст, /undo возвращает before_text  424ms
+ ✓ |web| web/src/test/e2e-isolation.test.tsx (1 test) 573ms
+     ✓ не видит и не меняет книги, главы, правки, pending и экспорт первого; поддельные id дают «Не найдено.»  572ms
+ ✓ |web| web/src/screens/ChapterScreen.test.tsx (15 tests) 493ms
+ ✓ |web| web/src/test/e2e-dictation.test.tsx (2 tests) 526ms
+     ✓ голосовое в боте без активной главы сохраняется в pending и применяется в TMA один раз  342ms
+ ✓ |web| web/src/test/e2e-bot.test.tsx (1 test) 482ms
+     ✓ новый /start и голосовой fallback не дублируют TMA, а старый callback не меняет данные  480ms
+ ✓ |web| web/src/screens/EditPreviewScreen.test.tsx (11 tests) 360ms
+ ✓ |web| web/src/routes.test.tsx (10 tests) 289ms
+ ✓ |web| web/src/App.test.tsx (2 tests) 139ms
+ ✓ |web| web/src/components/components.test.tsx (7 tests) 180ms
+ ✓ |web| web/src/test/hygiene.test.ts (12 tests) 54ms
+ ✓ |web| web/src/test/ui-gates.test.tsx (4 tests) 82ms
+ ✓ |web| web/src/telegram/context.test.tsx (4 tests) 31ms
+ ✓ |web| web/src/api/client.test.ts (11 tests) 29ms
+ ✓ |web| web/src/lib/validation.test.ts (12 tests) 25ms
+ ✓ |web| web/src/media/recorder.test.ts (10 tests) 25ms
+ ✓ |web| web/src/telegram/adapter.test.ts (10 tests) 23ms
+ ✓ |web| web/src/lib/edit-chapter.test.ts (5 tests) 21ms
+ ✓ |web| web/src/api/upload.test.ts (7 tests) 21ms
+ ✓ |web| web/src/styles/tokens.test.ts (9 tests) 19ms
+ ✓ |web| web/src/lib/words.test.ts (2 tests) 9ms
+ ✓ |build| test/web-build.test.ts (14 tests) 1023ms
+
+ Test Files  80 passed | 3 skipped (83)
+      Tests  868 passed | 4 skipped (872)
+   Start at  13:57:07
+   Duration  79.48s (transform 1.75s, setup 4.52s, import 7.70s, tests 89.61s, environment 13.48s)
+
+exit=0

@@ -1,0 +1,4 @@
+{"supervisor":"start","attempt":1,"time":"2026-12-13T14:04:28Z"}
+{"supervisor":"exit","attempt":1,"code":137,"time":"2026-12-13T14:04:46Z"}
+{"supervisor":"start","attempt":2,"time":"2026-12-13T14:04:48Z"}
+{"supervisor":"exit","attempt":2,"code":0,"time":"2026-12-13T14:04:58Z"}
