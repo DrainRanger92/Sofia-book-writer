@@ -189,8 +189,14 @@ describe("экран «Предпросмотр правки»: решение",
     });
     expect(server.callsTo(`/api/edits/${EDIT_ID}/reject`)).toHaveLength(1);
     expect(server.chapters[0]?.text).toBe(firstText);
-    const text = document.querySelector<HTMLElement>(".chapter-view__text");
-    expect(text?.textContent).toBe(firstText);
+    // Возврат ведёт на экран «Глава», а он читает главу тем же API: текст
+    // приходит асинхронно. Ждём отрисовку вместо синхронного чтения DOM —
+    // иначе проверка зависит от скорости машины (T-026).
+    await waitFor(() => {
+      expect(
+        document.querySelector<HTMLElement>(".chapter-view__text")?.textContent,
+      ).toBe(firstText);
+    });
   });
 
   it("«Отменить» без подсказки о главе возвращает к книгам и не меняет текст", async () => {

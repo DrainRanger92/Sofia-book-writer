@@ -1,0 +1,531 @@
+/**
+ * T-019, часть 1: матрица изоляции по владельцу для HTTP API (specs/003-tma).
+ *
+ * Матрица адресно проверяет негативные случаи, а не повторяет e2e T-020:
+ * два полных автора (книги, главы, текст, правки, pending, аудио, экспорт),
+ * все маршруты `/api/*` от имени каждого автора — Алиса по объектам Боба и Боб
+ * по объектам Алисы (критерий #1), — одинаковый `404 not_found`
+ * на чужие/несуществующие объекты и игнорирование клиентских
+ * `ownerId`/`telegramId`/`userId` в теле, query и URL. Позитивные сценарии
+ * здесь не дублируются: они остаются в e2e T-020 и тестах своих вертикалей
+ * (критерий #7).
+ *
+ * Всё внешнее заменено: `pg-mem` и настоящая миграция, фейковые ASR/LLM,
+ * `MessagingPort`, аудиохранилище в памяти и временные каталоги. Сеть наружу,
+ * токены, `.env` и живой Telegram не используются — только loopback.
+ */
+import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ALICE,
+  ALICE_CHAPTER_TITLE,
+  ALICE_TITLE,
+  BOB,
+  BOB_TEXT,
+  BOB_TITLE,
+  NOT_FOUND_BODY,
+  api,
+  countRows,
+  createIsolationDirs,
+  expectBody,
+  expectNoMarkers,
+  markersOf,
+  removeIsolationDirs,
+  seedAuthor,
+  snapshot,
+  startIsolationHarness,
+  type IsolationDirs,
+  type IsolationHarness,
+  type SeededAuthor,
+} from "./helpers/api-isolation.js";
+import { createTestApp, type TestApp } from "./helpers/services.js";
+import type { TestServer } from "./helpers/http.js";
+
+describe("HTTP API: матрица изоляции по владельцу (T-019)", () => {
+  let app: TestApp;
+  let alice: SeededAuthor;
+  let bob: SeededAuthor;
+  let dirs: IsolationDirs;
+  let servers: TestServer[];
+
+  beforeEach(async () => {
+    app = await createTestApp();
+    dirs = await createIsolationDirs();
+    servers = [];
+    alice = await seedAuthor(app, ALICE, "alice");
+    bob = await seedAuthor(app, BOB, "bob");
+  });
+
+  afterEach(async () => {
+    for (const server of servers) {
+      await server.close();
+    }
+    await app.close();
+    await removeIsolationDirs(dirs);
+  });
+
+  async function start(): Promise<IsolationHarness> {
+    const harness = await startIsolationHarness({ app, dirs });
+    servers.push(harness.server);
+    return harness;
+  }
+
+  interface MatrixRoute {
+    name: string;
+    method: string;
+    path: (id: string) => string;
+    foreignId: string;
+    body?: (id: string) => unknown;
+    key?: boolean;
+    /** Не-UUID для этого маршрута — 400 схемы тела, поэтому только UUID. */
+    uuidOnly?: boolean;
+  }
+
+  /** Маршруты матрицы: id объекта «чужого» автора подставляется в путь/тело. */
+  function matrixRoutes(foreign: SeededAuthor): MatrixRoute[] {
+    return [
+      {
+        name: "активация чужой книги",
+        method: "POST",
+        path: (id) => `/api/books/${id}/activate`,
+        foreignId: foreign.book.id,
+      },
+      {
+        name: "структура чужой книги",
+        method: "GET",
+        path: (id) => `/api/books/${id}/chapters`,
+        foreignId: foreign.book.id,
+      },
+      {
+        name: "создание главы в чужой книге",
+        method: "POST",
+        path: (id) => `/api/books/${id}/chapters`,
+        foreignId: foreign.book.id,
+        body: () => ({ title: "Чужая глава" }),
+        key: true,
+      },
+      {
+        name: "текст чужой главы",
+        method: "GET",
+        path: (id) => `/api/chapters/${id}`,
+        foreignId: foreign.activeChapterId,
+      },
+      {
+        name: "переименование чужой главы",
+        method: "PATCH",
+        path: (id) => `/api/chapters/${id}`,
+        foreignId: foreign.activeChapterId,
+        body: () => ({ title: "Чужое название" }),
+      },
+      {
+        name: "перестановка чужой главы",
+        method: "POST",
+        path: (id) => `/api/chapters/${id}/move`,
+        foreignId: foreign.activeChapterId,
+        body: () => ({ direction: "up" }),
+      },
+      {
+        name: "активация чужой главы",
+        method: "POST",
+        path: (id) => `/api/chapters/${id}/activate`,
+        foreignId: foreign.activeChapterId,
+      },
+      {
+        name: "применение pending к чужой главе",
+        method: "POST",
+        path: () => "/api/dictation/pending/apply",
+        foreignId: foreign.activeChapterId,
+        body: (id) => ({ chapterId: id }),
+        uuidOnly: true,
+      },
+      {
+        name: "предпросмотр чужой правки",
+        method: "GET",
+        path: (id) => `/api/edits/${id}`,
+        foreignId: foreign.proposedEditId,
+      },
+      {
+        name: "применение чужой правки",
+        method: "POST",
+        path: (id) => `/api/edits/${id}/apply`,
+        foreignId: foreign.proposedEditId,
+      },
+      {
+        name: "отказ по чужой правке",
+        method: "POST",
+        path: (id) => `/api/edits/${id}/reject`,
+        foreignId: foreign.proposedEditId,
+      },
+      {
+        name: "экспорт чужой книги",
+        method: "POST",
+        path: () => "/api/export",
+        foreignId: foreign.book.id,
+        body: (id) => ({ scope: "book", targetId: id, format: "markdown" }),
+        key: true,
+      },
+      {
+        name: "экспорт чужой главы",
+        method: "POST",
+        path: () => "/api/export",
+        foreignId: foreign.activeChapterId,
+        body: (id) => ({ scope: "chapter", targetId: id, format: "docx" }),
+        key: true,
+      },
+    ];
+  }
+
+  /**
+   * Один проход матрицы: `actorTelegramId` ходит по объектам `foreign` —
+   * чужого автора. Обе стороны проверяются одинаково (критерий #1), поэтому
+   * проход вызывается для Алисы против Боба и наоборот.
+   */
+  async function expectForeignMatrix(
+    current: IsolationHarness,
+    actorTelegramId: number,
+    foreign: SeededAuthor,
+  ): Promise<void> {
+    const markers = markersOf(foreign);
+    const initial = await snapshot(app);
+    const documentsBefore = current.messaging.documents.length;
+
+    for (const route of matrixRoutes(foreign)) {
+      const variants = route.uuidOnly
+        ? [route.foreignId, randomUUID()]
+        : [route.foreignId, randomUUID(), "not-a-uuid"];
+      const bodies: string[] = [];
+      for (const id of variants) {
+        const before = await snapshot(app);
+        const response = await api(current.server, route.path(id), {
+          method: route.method,
+          telegramId: actorTelegramId,
+          ...(route.key === true ? { key: randomUUID() } : {}),
+          ...(route.body === undefined ? {} : { json: route.body(id) }),
+        });
+        bodies.push(await expectBody(response, 404, NOT_FOUND_BODY));
+        expect(await snapshot(app), `${route.name}: ${id}`).toEqual(before);
+      }
+      // Чужой, случайный и невалидный id неотличимы по телу ответа.
+      expect(new Set(bodies).size, route.name).toBe(1);
+      expectNoMarkers(bodies[0] ?? "", markers);
+    }
+
+    // Ни файла экспорта, ни сообщения в чужой/свой чат отказ не создал.
+    expect(current.messaging.documents).toHaveLength(documentsBefore);
+    expect(await readdir(dirs.exportDir)).toEqual([]);
+    expect(await snapshot(app)).toEqual(initial);
+  }
+
+  it("матрица: все чужие и несуществующие объекты дают одинаковый 404 без данных (первый автор)", async () => {
+    const current = await start();
+    await expectForeignMatrix(current, ALICE, bob);
+  });
+
+  it("матрица: те же маршруты от имени второго автора не открывают данные первого", async () => {
+    const current = await start();
+    await expectForeignMatrix(current, BOB, alice);
+  });
+
+  it("матрица: коллекции каждого автора содержат только его данные", async () => {
+    const current = await start();
+
+    // Симметрично: те же коллекции запрашиваются и от имени второго автора.
+    const directions = [
+      { telegramId: ALICE, own: alice, foreign: bob, username: "alice" },
+      { telegramId: BOB, own: bob, foreign: alice, username: "bob" },
+    ];
+    for (const { telegramId, own, foreign, username } of directions) {
+      const markers = markersOf(foreign);
+
+      const session = await api(current.server, "/api/session", { telegramId });
+      expect(session.status).toBe(200);
+      const sessionText = await session.text();
+      expectNoMarkers(sessionText, markers);
+      const sessionBody = JSON.parse(sessionText) as Record<string, unknown>;
+      expect(sessionBody["author"]).toEqual({
+        firstName: "Имя",
+        username,
+      });
+
+      const books = await api(current.server, "/api/books", { telegramId });
+      expect(books.status).toBe(200);
+      const booksText = await books.text();
+      expectNoMarkers(booksText, markers);
+      const booksBody = JSON.parse(booksText) as Record<string, unknown>;
+      expect(booksBody["books"]).toEqual([
+        expect.objectContaining({ id: own.book.id, title: own.book.title }),
+      ]);
+
+      const pending = await api(current.server, "/api/dictation/pending", {
+        telegramId,
+      });
+      expect(pending.status).toBe(200);
+      const pendingText = await pending.text();
+      expectNoMarkers(pendingText, markers);
+      expect(JSON.parse(pendingText)).toEqual(
+        expect.objectContaining({ kind: "active" }),
+      );
+      // Состояние отдаёт только TTL, а не сам отложенный текст.
+      expect(pendingText).not.toContain(own.pendingText);
+    }
+  });
+
+  it("ownerId/telegramId/userId в теле не подменяют владельца при создании книги", async () => {
+    const current = await start();
+    const beforeAlice = await app.repositories.books.list(alice.author.id);
+    const beforeBob = await app.repositories.books.list(bob.author.id);
+
+    const response = await api(current.server, "/api/books", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      json: {
+        title: "Книга-инъекция",
+        ownerId: bob.author.id,
+        telegramId: BOB,
+        userId: BOB,
+      },
+    });
+
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual(
+      expect.objectContaining({
+        book: expect.objectContaining({ title: "Книга-инъекция" }),
+      }),
+    );
+    expect(JSON.stringify(body)).not.toContain(bob.author.id);
+
+    const aliceBooks = await app.repositories.books.list(alice.author.id);
+    const bobBooks = await app.repositories.books.list(bob.author.id);
+    expect(aliceBooks).toHaveLength(beforeAlice.length + 1);
+    expect(bobBooks).toHaveLength(beforeBob.length);
+    expect(aliceBooks.some((book) => book.title === "Книга-инъекция")).toBe(true);
+    expect(bobBooks.some((book) => book.title === "Книга-инъекция")).toBe(false);
+
+    const stored = await app.database.pool.query<{ owner_id: string }>(
+      "select owner_id from books where title = $1",
+      ["Книга-инъекция"],
+    );
+    expect(stored.rows[0]?.owner_id).toBe(alice.author.id);
+  });
+
+  it("ownerId/telegramId/userId в query не подменяют список и активную книгу", async () => {
+    const current = await start();
+    const query = new URLSearchParams({
+      ownerId: bob.author.id,
+      telegramId: String(BOB),
+      userId: String(BOB),
+    });
+
+    const response = await api(
+      current.server,
+      `/api/books?${query.toString()}`,
+      { telegramId: ALICE },
+    );
+
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expectNoMarkers(text, markersOf(bob));
+    const body = JSON.parse(text) as { books: { id: string }[] };
+    expect(body.books.map((book) => book.id)).toEqual([alice.book.id]);
+  });
+
+  it("ownerId в URL и query не открывает чужую книгу, главу и правку", async () => {
+    const current = await start();
+    const markers = markersOf(bob);
+
+    const requests = [
+      `/api/books/${bob.book.id}/chapters?ownerId=${alice.author.id}&telegramId=${ALICE}`,
+      `/api/chapters/${bob.activeChapterId}?ownerId=${bob.author.id}`,
+      `/api/edits/${bob.proposedEditId}?ownerId=${alice.author.id}`,
+      `/api/books/ownerId/chapters`,
+    ];
+    for (const path of requests) {
+      const response = await api(current.server, path, { telegramId: ALICE });
+      const text = await expectBody(response, 404, NOT_FOUND_BODY);
+      expectNoMarkers(text, markers);
+    }
+
+    const activate = await api(
+      current.server,
+      `/api/books/${bob.book.id}/activate?ownerId=${alice.author.id}`,
+      { method: "POST", telegramId: ALICE },
+    );
+    expectNoMarkers(await expectBody(activate, 404, NOT_FOUND_BODY), markers);
+
+    // Своя книга с чужим ownerId в query остаётся своей и открывается.
+    const own = await api(
+      current.server,
+      `/api/books/${alice.book.id}/chapters?ownerId=${bob.author.id}`,
+      { telegramId: ALICE },
+    );
+    expect(own.status).toBe(200);
+    const ownText = await own.text();
+    expect(ownText).toContain(ALICE_CHAPTER_TITLE);
+    expectNoMarkers(ownText, markers);
+  });
+
+  it("диктовка текстом пишет только в активную главу автора из подписи", async () => {
+    const current = await start();
+    const bobTextBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    const aliceTextBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [alice.activeChapterId],
+    );
+
+    const response = await api(current.server, "/api/dictation/text", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      json: {
+        text: "Текст-инъекция",
+        chapterId: bob.activeChapterId,
+        ownerId: bob.author.id,
+        telegramId: BOB,
+        userId: BOB,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    const aliceTextAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [alice.activeChapterId],
+    );
+    const bobTextAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    expect(aliceTextAfter.rows[0]?.text).toContain("Текст-инъекция");
+    expect(aliceTextAfter.rows[0]?.text).not.toBe(aliceTextBefore.rows[0]?.text);
+    expect(bobTextAfter.rows[0]?.text).toBe(bobTextBefore.rows[0]?.text);
+    expect(bobTextAfter.rows[0]?.text).not.toContain("Текст-инъекция");
+  });
+
+  it("pending применяется только к своей главе, даже с чужими id в теле", async () => {
+    const current = await start();
+    const bobPendingBefore =
+      await app.repositories.pendingDictations.findLatestUnconsumed(bob.author.id);
+    const response = await api(current.server, "/api/dictation/pending/apply", {
+      method: "POST",
+      telegramId: ALICE,
+      json: {
+        chapterId: bob.activeChapterId,
+        ownerId: alice.author.id,
+        telegramId: ALICE,
+      },
+    });
+
+    expect(await expectBody(response, 404, NOT_FOUND_BODY)).toBe(
+      JSON.stringify(NOT_FOUND_BODY),
+    );
+    const bobPendingAfter =
+      await app.repositories.pendingDictations.findLatestUnconsumed(bob.author.id);
+    expect(bobPendingAfter?.id).toBe(bobPendingBefore?.id);
+    const alicePending =
+      await app.repositories.pendingDictations.findLatestUnconsumed(alice.author.id);
+    expect(alicePending?.id).toBe(alice.pendingId);
+  });
+
+  it("правка создаётся для владельца из подписи, а не из тела", async () => {
+    const current = await start();
+    const editsBefore = await countRows(app, "edits");
+    const response = await api(current.server, "/api/edits/text", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      json: {
+        instruction: "замени слово",
+        ownerId: bob.author.id,
+        telegramId: BOB,
+        userId: BOB,
+      },
+    });
+
+    expect(response.status).toBe(201);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(typeof body["editId"]).toBe("string");
+    const editId = body["editId"];
+    if (typeof editId !== "string") {
+      throw new Error("нет editId");
+    }
+    const row = await app.database.pool.query<{
+      author_id: string;
+      chapter_id: string;
+    }>("select author_id, chapter_id from edits where id = $1", [editId]);
+    expect(row.rows[0]?.author_id).toBe(alice.author.id);
+    expect(row.rows[0]?.chapter_id).toBe(alice.activeChapterId);
+    expect(await countRows(app, "edits")).toBe(editsBefore + 1);
+  });
+
+  it("undo с поддельным ownerId отменяет только правку автора из подписи", async () => {
+    const current = await start();
+    const bobTextBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    const bobEditBefore = await app.repositories.edits.findById(
+      bob.author.id,
+      bob.appliedEditId,
+    );
+
+    const response = await api(current.server, "/api/edits/undo", {
+      method: "POST",
+      telegramId: ALICE,
+      json: { ownerId: bob.author.id, telegramId: BOB, userId: BOB },
+    });
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body["kind"]).toBe("undone");
+    expect(JSON.stringify(body)).not.toContain(BOB_TEXT);
+    expect(JSON.stringify(body)).not.toContain(bob.author.id);
+
+    const bobEditAfter = await app.repositories.edits.findById(
+      bob.author.id,
+      bob.appliedEditId,
+    );
+    expect(bobEditAfter?.status).toBe(bobEditBefore?.status);
+    expect(bobEditAfter?.status).toBe("applied");
+    const bobTextAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    expect(bobTextAfter.rows[0]?.text).toBe(bobTextBefore.rows[0]?.text);
+  });
+
+  it("экспорт с поддельным ownerId отправляет только своё в чат автора", async () => {
+    const current = await start();
+    const response = await api(current.server, "/api/export", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      json: {
+        scope: "book",
+        targetId: alice.book.id,
+        format: "markdown",
+        ownerId: bob.author.id,
+        telegramId: BOB,
+        userId: BOB,
+      },
+    });
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body["kind"]).toBe("sent");
+    expect(current.messaging.documents).toHaveLength(1);
+    const document = current.messaging.documents[0]?.document;
+    expect(current.messaging.documents[0]?.chatId).toBe(ALICE);
+    expect(document?.filename).not.toContain(BOB_TITLE);
+    const content = new TextDecoder().decode(document?.data);
+    expect(content).toContain(ALICE_TITLE);
+    expect(content).toContain(ALICE_CHAPTER_TITLE);
+    expect(content).not.toContain(BOB_TITLE);
+    expect(content).not.toContain(BOB_TEXT);
+    expect(JSON.stringify(body)).not.toContain(bob.author.id);
+  });
+});

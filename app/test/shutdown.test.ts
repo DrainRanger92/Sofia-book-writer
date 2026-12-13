@@ -27,8 +27,15 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+/**
+ * Запас на старт процесса (T-026): замер под параллельной нагрузкой — 17,4 с
+ * от `spawn` до первого 200 от `/health` (на свободной машине ~5–8 с). Дефолтные
+ * 10 с не покрывали старт `tsx` под нагрузкой и давали ложный красный.
+ */
+const READY_DEADLINE_MS = 60_000;
+
 async function waitForHealth(url: string, child: AppProcess): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + READY_DEADLINE_MS;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`процесс завершился до готовности, код ${child.exitCode}`);
@@ -43,7 +50,9 @@ async function waitForHealth(url: string, child: AppProcess): Promise<void> {
     }
     await delay(100);
   }
-  throw new Error(`/health не ответил 200 за 10 с: ${url}`);
+  throw new Error(
+    `/health не ответил 200 за ${READY_DEADLINE_MS / 1000} с: ${url}`,
+  );
 }
 
 function waitForExit(child: AppProcess): Promise<number | null> {
@@ -94,7 +103,8 @@ describe("остановка процесса", () => {
 
       expect(exitCode).toBe(0);
     },
-    20_000,
+    // 60 с ожидания готовности + запас на запуск, SIGTERM и выход процесса.
+    90_000,
   );
 });
 

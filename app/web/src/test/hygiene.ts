@@ -274,6 +274,37 @@ function clearPendingTimers(failures: string[]): void {
 }
 
 /**
+ * Варианты сброса. `testAlreadyFailed` включает «тихий» режим: тест уже упал
+ * (например, по таймауту и не успел снять свои таймеры/подписки), поэтому
+ * остатки очищаются, но новая ошибка «Гигиена теста не выполнена» не
+ * бросается — иначе она стала бы второй ошибкой и скрыла исходную причину
+ * (T-026: каскад «таймаут → ложная ошибка гигиены»).
+ */
+export interface ResetTestHygieneOptions {
+  readonly testAlreadyFailed?: boolean | undefined;
+  /** Исходная ошибка упавшего теста — попадает в stderr-отчёт, не в assert. */
+  readonly primaryMessage?: string | undefined;
+}
+
+function reportAlreadyFailed(
+  primaryMessage: string | undefined,
+  failures: readonly string[],
+): void {
+  const cause =
+    primaryMessage === undefined || primaryMessage === ""
+      ? "тест уже упал"
+      : `тест уже упал: ${primaryMessage}`;
+  const leftovers = failures.map((failure) => `\n- ${failure}`).join("");
+  try {
+    process.stderr.write(
+      `[гигиена] ${cause}; остатки очищены, вторичная ошибка не добавлена:${leftovers}\n`,
+    );
+  } catch {
+    // Без stderr диагностика всё равно уже потеряна: не маскируем исходную ошибку.
+  }
+}
+
+/**
  * Один макротакт после теста. Testing Library завершает `act` через
  * `setTimeout(0)`, jsdom — события `storage`; это не оставленные тестом
  * таймеры. После такта проверяются только те, что действительно остались.
@@ -334,7 +365,9 @@ function resetDocumentState(): void {
 }
 
 /** Вызывается из `afterEach` после `cleanup()`: чистит остатки и падает. */
-export async function resetTestHygiene(): Promise<void> {
+export async function resetTestHygiene(
+  options: ResetTestHygieneOptions = {},
+): Promise<void> {
   const failures: string[] = [];
 
   // Кэш и таймеры gcTime/staleTime снимаются до проверки таймеров.
@@ -370,6 +403,12 @@ export async function resetTestHygiene(): Promise<void> {
   }
 
   if (failures.length > 0) {
+    // Тест уже упал: сообщаем об остатках в stderr и не подменяем исходную
+    // ошибку второй (T-026). Гейт остаётся строгим для зелёных тестов.
+    if (options.testAlreadyFailed === true) {
+      reportAlreadyFailed(options.primaryMessage, failures);
+      return;
+    }
     throw new Error(`Гигиена теста не выполнена:\n- ${failures.join("\n- ")}`);
   }
 }

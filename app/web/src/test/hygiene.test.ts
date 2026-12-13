@@ -5,10 +5,24 @@
  *
  * Каждый тест вызывает `resetTestHygiene()` вручную (ожидая ошибку) и тем
  * самым очищает состояние до штатного `afterEach` из `setup.ts`.
+ *
+ * Отдельно проверяется режим T-026: если тест уже упал (таймаут), гигиена
+ * сообщает исходную причину в stderr и не добавляет вторую ошибку, но всё
+ * равно очищает остатки — иначе следующий тест получил бы чужой таймер.
  */
 import { describe, expect, it, vi } from "vitest";
 import { createAppQueryClient } from "../api/query";
 import { hygieneCounters, resetTestHygiene } from "./hygiene";
+
+/**
+ * Самопроверки ниже намеренно пишут в `console.error`, а гигиена дублирует
+ * такие сообщения в stderr для диагностики упавших тестов. В этом файле шум не
+ * нужен: лог полного прогона должен оставаться чистым (T-026), иначе штатная
+ * строка `[console.error]` неотличима от настоящей ошибки.
+ */
+function silenceStderr() {
+  return vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+}
 
 describe("гигиена компонентных тестов", () => {
   it("падает на оставленном таймере и очищает его", async () => {
@@ -26,13 +40,23 @@ describe("гигиена компонентных тестов", () => {
   });
 
   it("падает на ошибке в консоли: зелёный тест с console.error не успешен", async () => {
-    console.error("ошибка, которую нельзя проглотить");
-    await expect(resetTestHygiene()).rejects.toThrow(/console\.error/u);
+    const stderr = silenceStderr();
+    try {
+      console.error("ошибка, которую нельзя проглотить");
+      await expect(resetTestHygiene()).rejects.toThrow(/console\.error/u);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("сохраняет объект в диагностике console.error", async () => {
-    console.error({ reason: "плохой ответ", status: 502 });
-    await expect(resetTestHygiene()).rejects.toThrow(/reason/u);
+    const stderr = silenceStderr();
+    try {
+      console.error({ reason: "плохой ответ", status: 502 });
+      await expect(resetTestHygiene()).rejects.toThrow(/reason/u);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("видит фейковые таймеры, даже если тест сам вернул реальные часы", async () => {
@@ -95,5 +119,46 @@ describe("гигиена компонентных тестов", () => {
       intervals: 0,
       openRequests: 0,
     });
+  });
+
+  it("после таймаута не добавляет вторичную ошибку, но очищает остатки и называет причину", async () => {
+    const stderr = silenceStderr();
+    try {
+      setTimeout(() => undefined, 60_000);
+      setInterval(() => undefined, 1_000);
+      expect(hygieneCounters().timeouts).toBe(1);
+
+      // Первичный таймаут: гигиена не бросает вторую ошибку…
+      await expect(
+        resetTestHygiene({
+          testAlreadyFailed: true,
+          primaryMessage: "Test timed out in 20000ms.",
+        }),
+      ).resolves.toBeUndefined();
+
+      // …но остатки сняты, иначе они утекли бы в следующий тест.
+      expect(hygieneCounters()).toEqual({
+        timeouts: 0,
+        intervals: 0,
+        openRequests: 0,
+      });
+      const report = stderr.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join("");
+      expect(report).toContain("Test timed out in 20000ms.");
+      expect(report).toContain("setTimeout");
+      expect(report).toContain("setInterval");
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it("без первичной ошибки тот же остаток валит тест гигиеной", async () => {
+    setTimeout(() => undefined, 60_000);
+
+    await expect(resetTestHygiene()).rejects.toThrow(
+      /Гигиена теста не выполнена/u,
+    );
+    expect(hygieneCounters().timeouts).toBe(0);
   });
 });
