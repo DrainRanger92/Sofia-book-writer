@@ -52,10 +52,26 @@ export interface TestApp extends TestServices {
   close(): Promise<void>;
 }
 
+export interface CreateTestAppOptions {
+  /**
+   * Каталог SQL-миграций. Нужен вне Node-окружения Vitest: в `jsdom`/Vite у
+   * `import.meta.url` нет схемы `file:`, поэтому путь рядом с модулем не
+   * вычисляется, и тест передаёт `src/db/migrations` явно.
+   */
+  migrationsDir?: string;
+}
+
 /** Поднимает pg-mem, применяет миграции и собирает сервисы. Сети нет. */
-export async function createTestApp(): Promise<TestApp> {
+export async function createTestApp(
+  options: CreateTestAppOptions = {},
+): Promise<TestApp> {
   const database = createTestDatabase();
-  await runMigrations(database.pool);
+  await runMigrations(
+    database.pool,
+    options.migrationsDir === undefined
+      ? {}
+      : { migrationsDir: options.migrationsDir },
+  );
   const services = createServices(database.pool);
   return {
     ...services,

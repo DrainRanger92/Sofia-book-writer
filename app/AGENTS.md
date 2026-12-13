@@ -44,7 +44,9 @@ Postgres-схема, книги, главы и диктовка. Бот спек
 диктовка, результат в главе и отложенный текст с выбором главы — T-014.
 Экран «Правка главы» с инструкцией голосом или текстом, предпросмотр `summary`
 и фрагмента «до/после», решение и отмена последней правки на экране «Глава» —
-T-015.
+T-015. Сквозной e2e TMA на моках Telegram WebApp и API (T-020): шесть экранов,
+US-1…US-7, второй автор, бот и экспорт проходят в jsdom через настоящий
+HTTP-сервер на `pg-mem` с фейковыми ASR/LLM/Telegram, микрофоном и загрузчиком.
 
 ## Стек
 
@@ -245,6 +247,19 @@ web/
     test/ui-gates.test.tsx    # шесть экранов, их it-тесты состояний и initData
                               # не в DOM/консоли (T-018)
     test/hygiene.test.ts # проверка самой гигиены тестов (T-018)
+    test/e2e-harness.tsx # in-process e2e: живой HTTP-сервер на pg-mem, loopback
+                         # fetch с Origin, фейковые ASR/LLM/Telegram, запись и
+                         # загрузчик, MemoryRouter на боевых маршрутах (T-020)
+    test/e2e-helpers.ts  # шаги сценариев через настоящий API: книги, главы,
+                         # текст, правки, проверка 404 и текста главы (T-020)
+    test/e2e-main.test.tsx      # initData, книга/главы, диктовка, правка,
+                                # undo, экспорт Markdown/DOCX, пустая книга (T-020)
+    test/e2e-dictation.test.tsx # повтор ключа, pending после выбора главы (T-020)
+    test/e2e-edits.test.tsx     # голосовая и текстовая правка, stale, повтор,
+                                # «Отменить» и /undo (T-020)
+    test/e2e-isolation.test.tsx # второй автор, поддельные id → «Не найдено.» (T-020)
+    test/e2e-bot.test.tsx       # /start, голосовой fallback и старый callback
+                                # не дублируют и не меняют данные TMA (T-020)
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -276,6 +291,19 @@ Telegram SDK только в `web/src/telegram/` и единственный ч�
 `XMLHttpRequest`/`MediaRecorder`/`fetch`, очищаются `QueryClient`-кэши, а
 `console.error` — провал теста, дубль в `stderr` и возврат оригинала после
 файла; саму гигиену проверяет `test/hygiene.test.ts`.
+Сквозной e2e TMA (T-020). `web/src/test/e2e-*.test.tsx` запускают настоящий
+HTTP API (`startAppServer`) на `pg-mem`, боевые сервисы и миграции, а экраны —
+`web/src/routes.tsx` в `MemoryRouter` (диктовка и правка получают те же
+компоненты с инъекцией портов записи). `fetch` заменён адаптером на
+`node:http` по loopback: он ставит `Origin`, которого ждёт сервер, и
+`Connection: close`, поэтому после теста не остаётся keep-alive сокетов;
+`AudioUploader` отправляет фейковую запись в тот же `/api/dictation/audio`, а
+`MediaRecorder` — фейковый порт. `createTestApp({ migrationsDir })` передаёт
+каталог SQL явно: в jsdom у `import.meta.url` нет схемы `file:`. Внешние ASR,
+LLM, Telegram и таймеры фейковые; фикстура закрывает React-дерево, сервер, пул
+и временные каталоги, а гигиена `test/setup.ts` проверяет QueryClient и
+таймеры. Логи сервера и сервисов в e2e проверяются на отсутствие текста
+рукописи, имени, username, `telegram_id` и `initData`.
 `npm run build` собирает backend и UI, `npm run lint` — оба tsconfig,
 `npm run build:web`/`npm run dev:web` работают только с `web/`.
 `test/docs.test.ts` проверяет скрипты, пути, env-ключи, контрактные

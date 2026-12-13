@@ -1,0 +1,289 @@
+/**
+ * e2e TMA (T-020): изоляция второго автора.
+ *
+ * Первый автор проходит путь TMA (книга, глава, текст, предложенная правка,
+ * отложенный текст, экспорт в чат). Второй автор открывает ту же TMA на том же
+ * сервере: он видит только свои книги, а любые поддельные id первого дают
+ * одинаковый `404 not_found` («Не найдено.») на API и в интерфейсе. Данные,
+ * активные выборы, правка, pending и экспорт первого не меняются.
+ */
+import { readdir } from "node:fs/promises";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import type {
+  BooksResponse,
+  ChapterStructure,
+  ExportResponse,
+  PendingApplyResponse,
+  PendingDictationState,
+} from "@contracts";
+import { pendingSavedText } from "../../../src/adapters/telegram/texts.js";
+import { buildEditPlan } from "../../../src/domain/edit-plan.js";
+import { PATHS } from "../paths";
+import {
+  chapterText,
+  createBookViaApi,
+  dictateTextViaApi,
+  expectApiFailure,
+  idempotencyHeaders,
+  proposeEditViaApi,
+  seedBookWithChapter,
+} from "./e2e-helpers";
+import {
+  ALICE_FIRST_NAME,
+  ALICE_TELEGRAM_ID,
+  ALICE_USERNAME,
+  authorProfile,
+  BOB_FIRST_NAME,
+  BOB_TELEGRAM_ID,
+  BOB_USERNAME,
+  createAuthorClient,
+  initDataFor,
+  lastBotText,
+  openTma,
+  useTmaFixture,
+  voiceEvent,
+} from "./e2e-harness";
+import { fakeTelegram } from "./fakes";
+
+const ALICE_PROFILE = authorProfile(
+  ALICE_TELEGRAM_ID,
+  ALICE_FIRST_NAME,
+  ALICE_USERNAME,
+);
+const BOB_PROFILE = authorProfile(BOB_TELEGRAM_ID, BOB_FIRST_NAME, BOB_USERNAME);
+
+const ALICE_TEXT = "Текст Анны.";
+const ALICE_SHORTENED = "Текст Анны сокращён.";
+const PENDING_RAW = "расшифровка для Анны";
+const PENDING_TEXT = "Отложенный текст Анны.";
+
+const fixture = useTmaFixture();
+
+describe("e2e TMA: второй автор", () => {
+  it("не видит и не меняет книги, главы, правки, pending и экспорт первого; поддельные id дают «Не найдено.»", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+
+    // --- Данные первого автора: книга, глава, текст, правка, pending, экспорт.
+    const { bookId, chapterId } = await seedBookWithChapter(
+      f.aliceClient,
+      "Книга Анны",
+      "Глава Анны",
+    );
+    await dictateTextViaApi(f.aliceClient, ALICE_TEXT);
+    f.script.plan = async (input) =>
+      buildEditPlan({
+        summary: "Сокращает абзац.",
+        operations: [
+          { type: "shorten_paragraph", paragraphIndex: 0, text: ALICE_SHORTENED },
+        ],
+        chapterText: input.chapterText,
+      });
+    const aliceEdit = await proposeEditViaApi(f.aliceClient, "Сократи абзац");
+
+    // Вторая книга без глав делает активную главу отсутствующей: голосовое
+    // бота первого автора уходит в pending.
+    await createBookViaApi(f.aliceClient, "Книга без глав");
+    f.script.transcripts.push(PENDING_RAW);
+    f.script.formats.set(PENDING_RAW, PENDING_TEXT);
+    await f.bot.handle(
+      voiceEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, 30, "voice-isolation"),
+    );
+    expect(lastBotText(f.messaging)).toContain(pendingSavedText(3, 60));
+
+    const exported = await f.aliceClient.post<ExportResponse>(
+      "/api/export",
+      { scope: "book", targetId: bookId, format: "markdown" },
+      { headers: idempotencyHeaders() },
+    );
+    expect(exported.kind).toBe("sent");
+    expect(f.messaging.documents).toHaveLength(1);
+
+    const alice = await f.app.repositories.authors.findByTelegramId(
+      ALICE_TELEGRAM_ID,
+    );
+    if (alice === null) {
+      throw new Error("e2e: автор Анны не создан");
+    }
+    const aliceActiveBookBefore = await f.app.repositories.books.getActiveBookId(
+      alice.id,
+    );
+    const aliceTextBefore = (await chapterText(f.aliceClient, chapterId)).chapter
+      .text;
+    expect(aliceTextBefore).toBe(ALICE_TEXT);
+
+    // --- Второй автор открывает TMA: список первого не виден.
+    const bobInitData = initDataFor(BOB_TELEGRAM_ID, BOB_FIRST_NAME, BOB_USERNAME);
+    const bobClient = createAuthorClient({ server: f.server }, bobInitData);
+    const bobView = openTma({
+      fixture: f,
+      client: bobClient,
+      telegram: fakeTelegram(bobInitData),
+      uploader: f.createUploader(bobInitData),
+    });
+    expect(await screen.findByText("У вас пока нет книг")).toBeInTheDocument();
+    expect(screen.queryByText("Книга Анны")).toBeNull();
+
+    // Своя книга и глава: у Бориса появляется активная цель для проверки
+    // «поддельные id не переключают и не меняют мои данные».
+    await user.type(screen.getByLabelText("Название книги"), "Книга Бориса");
+    await user.click(screen.getByRole("button", { name: "Создать" }));
+    const bobBookRow = (await screen.findByText("Книга Бориса")).closest(
+      "li",
+    ) as HTMLElement;
+    await user.click(
+      within(bobBookRow).getByRole("link", { name: /Главы/u }),
+    );
+    await user.type(
+      await screen.findByLabelText("Название главы"),
+      "Глава Бориса",
+    );
+    await user.click(screen.getByRole("button", { name: "Добавить главу" }));
+    await screen.findByText("Глава Бориса");
+
+    const bobBooks = await bobClient.get<BooksResponse>("/api/books");
+    expect(bobBooks.books.map((book) => book.title)).toEqual(["Книга Бориса"]);
+    const bobBookId = bobBooks.books[0]?.id ?? "";
+    const bobStructure = await bobClient.get<ChapterStructure>(
+      `/api/books/${bobBookId}/chapters`,
+    );
+    const bobChapterId = bobStructure.activeChapterId;
+    if (bobChapterId === null) {
+      throw new Error("e2e: у Бориса нет активной главы");
+    }
+
+    // --- Поддельные id первого автора: одинаковый `404 not_found`.
+    await expectApiFailure(
+      bobClient.get(`/api/books/${bookId}/chapters`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.get(`/api/chapters/${chapterId}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.get(`/api/edits/${aliceEdit.editId}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(`/api/edits/${aliceEdit.editId}/apply`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(`/api/edits/${aliceEdit.editId}/reject`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.patch(`/api/chapters/${chapterId}`, { title: "Чужая глава" }),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(`/api/chapters/${chapterId}/activate`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(`/api/books/${bookId}/activate`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(
+        "/api/export",
+        { scope: "book", targetId: bookId, format: "markdown" },
+        { headers: idempotencyHeaders() },
+      ),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(
+        "/api/export",
+        { scope: "chapter", targetId: chapterId, format: "docx" },
+        { headers: idempotencyHeaders() },
+      ),
+      404,
+      "not_found",
+    );
+
+    // Pending первого автора второму не виден: у Бориса применять нечего.
+    const bobPending = await bobClient.get<PendingDictationState>(
+      "/api/dictation/pending",
+    );
+    expect(bobPending.kind).toBe("none");
+    const bobApply = await bobClient.post<PendingApplyResponse>(
+      "/api/dictation/pending/apply",
+      { chapterId },
+    );
+    expect(bobApply.kind).toBe("none");
+
+    // --- UI: чужие id показывают «Не найдено.» без названий и id.
+    await bobView.router.navigate(`/books/${bookId}/chapters`);
+    expect(
+      await screen.findByText("Книга не найдена среди ваших книг."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Книга Анны")).toBeNull();
+
+    await bobView.router.navigate(`/chapters/${chapterId}`);
+    expect(
+      await screen.findByText("Глава не найдена среди ваших глав."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(ALICE_TEXT)).toBeNull();
+
+    await bobView.router.navigate(PATHS.editPreview(aliceEdit.editId));
+    expect(
+      await screen.findByText("Правка не найдена среди ваших правок."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Сокращает абзац.")).toBeNull();
+
+    await bobView.router.navigate(
+      `/export?bookId=${bookId}&chapterId=${chapterId}`,
+    );
+    expect(
+      await screen.findByText(
+        "Не найдено. Книга или глава из ссылки недоступна — выберите цель вручную.",
+      ),
+    ).toBeInTheDocument();
+
+    // --- Данные первого автора не изменились.
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      ALICE_TEXT,
+    );
+    expect(
+      (await f.app.repositories.edits.findById(alice.id, aliceEdit.editId))
+        ?.status,
+    ).toBe("proposed");
+    expect(
+      await f.app.repositories.pendingDictations.findLatestUnconsumed(alice.id),
+    ).not.toBeNull();
+    expect(await f.app.repositories.books.getActiveBookId(alice.id)).toBe(
+      aliceActiveBookBefore,
+    );
+    const aliceBooks = await f.aliceClient.get<BooksResponse>("/api/books");
+    expect(aliceBooks.books.map((book) => book.title)).toEqual([
+      "Книга Анны",
+      "Книга без глав",
+    ]);
+    // Файл ушёл только в чат Анны и только один раз.
+    expect(f.messaging.documents).toHaveLength(1);
+    expect(f.messaging.documents[0]?.chatId).toBe(ALICE_TELEGRAM_ID);
+    expect(await readdir(f.exportDir)).toEqual([]);
+
+    // Второй автор по-прежнему работает со своей главой и своими данными.
+    expect(
+      (await bobClient.get<ChapterStructure>(`/api/books/${bobBookId}/chapters`))
+        .activeChapterId,
+    ).toBe(bobChapterId);
+    expect((await chapterText(bobClient, bobChapterId)).chapter.title).toBe(
+      "Глава Бориса",
+    );
+  });
+});
