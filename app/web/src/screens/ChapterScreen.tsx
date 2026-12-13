@@ -23,7 +23,7 @@ import {
 import { putActivatedBook } from "../lib/books-cache";
 import { describeError, isNotFound } from "../lib/errors";
 import { wordsLabel } from "../lib/words";
-import { PATHS } from "../paths";
+import { exportFromChapter, PATHS } from "../paths";
 
 const LOAD_FAILED_MESSAGE = "Не удалось загрузить главу. Попробуйте ещё раз.";
 const UNDO_FAILED_MESSAGE = "Не удалось отменить правку. Попробуйте ещё раз.";
@@ -191,6 +191,7 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
 
       {chapterQuery.isSuccess && data ? (
         <ChapterTextView
+          bookId={data.book.id}
           chapter={data.chapter}
           undoPending={undoMutation.isPending}
           notice={notice}
@@ -213,6 +214,8 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
 }
 
 interface ChapterTextViewProps {
+  /** Книга главы: нужна ссылке «Экспорт» для предвыбора цели. */
+  bookId: string;
   chapter: ChapterTextResponse["chapter"];
   undoPending: boolean;
   notice: string | null;
@@ -224,6 +227,7 @@ interface ChapterTextViewProps {
 
 /** Разметка прочитанной главы: заголовок, объём, действия и полный текст. */
 function ChapterTextView({
+  bookId,
   chapter,
   undoPending,
   notice,
@@ -252,6 +256,14 @@ function ChapterTextView({
         </Link>
         <Link className="button button--secondary" to={PATHS.edit(chapter.id)}>
           Правка голосом
+        </Link>
+        {/* Открывает экран экспорта с предвыбором этой книги и главы (T-016):
+            файл уйдёт в чат бота, активная глава при этом не меняется. */}
+        <Link
+          className="button button--secondary"
+          to={exportFromChapter(bookId, chapter.id)}
+        >
+          Экспорт
         </Link>
         <Button
           variant="secondary"

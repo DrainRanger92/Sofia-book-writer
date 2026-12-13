@@ -200,19 +200,21 @@ web/
     telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
     api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
     api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
-                        # useDictationApi/useSessionApi/useEditsApi
+                        # useDictationApi/useSessionApi/useEditsApi/useExportApi
     api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
     api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
     api/dictation.ts    # текстовая диктовка, отложенный текст и его применение
     api/edits.ts        # инструкция текстом, предпросмотр, apply/reject/undo
                         # правки и обязательный Idempotency-Key инструкции
+    api/export.ts       # POST /api/export: цель и формат, обязательный
+                        # Idempotency-Key, квитанция sent/empty-book (T-016)
     api/session.ts      # GET /api/session: имя бота для голосового fallback
     api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
     components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
     screens/            # books (T-007), chapters (T-008), chapter (T-009),
                         # dictation (T-014), edit (T-015), edit-preview (T-015),
-                        # export, open-from-bot
+                        # export (T-016), open-from-bot
     styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
                         # components.css (.chapter-view__text — pre-wrap, без обрезки;
                         # .edit-preview__fragment-text — прокрутка без обрезки)
@@ -295,7 +297,8 @@ Telegram SDK и значений `initData`.
 не ограничивается и данные не обрезаются — длинная глава прокручивается
 страницей (это же проверяет `styles/tokens.test.ts`). Полей ручного
 редактирования нет и экран только для чтения; действие «Диктовать» ведёт на
-экран диктовки (T-014), «Правка голосом» — на экран инструкции, а «Отменить
+экран диктовки (T-014), «Правка голосом» — на экран инструкции, «Экспорт» —
+на `/export` с предвыбором книги и главы (T-016), а «Отменить
 последнюю правку» вызывает `POST /api/edits/undo` (T-015). Перед отменой
 сначала делается активной книга главы, если она не активна, а затем глава из
 URL: сервер ищет правку в активной главе активной книги, поэтому одной
@@ -383,6 +386,35 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 Проверки — `EditPreviewScreen.test.tsx`: загрузка, перезагрузка, длинный
 фрагмент, «Применить» с обновлением главы, «Отменить» без изменения текста,
 stale, повторное решение, отказ с ошибкой и чужой id; сеть не используется.
+
+Экран «Экспорт» (T-016, `web/src/screens/ExportScreen.tsx`) открывается по
+`/export` и собирает файл через `POST /api/export`, не скачивая его: сервер
+отправляет Markdown/DOCX в личный чат автора (ADR-025), а TMA получает квитанцию
+`{ kind: "sent", filename, format }` и показывает «Файл отправлен в чат бота» с
+именем файла; ссылки на скачивание и предпросмотра содержимого нет. Книги
+владельца читает `GET /api/books` (`BooksApi.list`), главы выбранной книги —
+`GET /api/books/:bookId/chapters`; по умолчанию выбирается активная книга, а при
+её отсутствии экран ждёт выбора и не запрашивает структуру. После выбора книги
+видны её главы, итог и варианты «Вся книга»/«Глава»; при выборе «Глава»
+подставляется первая глава. Формат Markdown или DOCX выбирается явно и без
+умолчания (`EXPORT_FORMAT_REQUIRED_MESSAGE` в `api/export.ts`), поэтому пустой
+формат не уходит на сервер. Ссылка из экрана «Глава» —
+`exportFromChapter(bookId, chapterId)` (`paths.ts`) — передаёт
+`/export?bookId=…&chapterId=…` и предвыбирает книгу, главу и вариант «глава»;
+чужая или исчезнувшая цель не подставляется и объясняется «Не найдено.», а
+возврат ведёт в главу из ссылки. Экран ничего не меняет: не вызывает
+`/activate`, не пишет книгу/главу/структуру в кэш и не активирует выбор.
+Кнопка блокируется на время запроса (синхронный `submittingRef` и
+`mutation.isPending`), а `Idempotency-Key` живёт на выбранную цель и формат:
+повтор после ошибки и повторное нажатие после успеха возвращают сохранённый
+ответ и не отправляют второй файл; ключ сбрасывается при смене книги, главы,
+варианта или формата. Успех показывает имя файла, пустая книга — сообщение
+`empty-book` без файла, ошибка — русский текст с «Повторить» и сохранённым
+выбором, а `404` — «Не найдено.» без повтора и без названий и id. Проверки —
+`web/src/screens/ExportScreen.test.tsx` на фейковом сервере экспорта: активная
+книга по умолчанию, выбор книги и главы, предвыбор из главы и чужой id, оба
+формата, блокировка и повтор без второго файла, пустая книга, ошибка с повтором,
+исчезнувшая цель, работа без активной книги и `401`; сеть не используется.
 
 ## Команды
 

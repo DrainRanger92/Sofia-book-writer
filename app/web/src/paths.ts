@@ -15,5 +15,16 @@ export const PATHS = {
   export: "/export",
 } as const;
 
+/**
+ * Ссылка на экран экспорта с предвыбором книги и главы (T-016):
+ * `/export?bookId=…&chapterId=…`. Экран «Глава» передаёт оба id, поэтому
+ * открытие из главы сразу выбирает книгу, главу и вариант «глава»; без
+ * параметров экран берёт активную книгу или ждёт выбора.
+ */
+export function exportFromChapter(bookId: string, chapterId: string): string {
+  const params = new URLSearchParams({ bookId, chapterId });
+  return `${PATHS.export}?${params.toString()}`;
+}
+
 /** Родительский экран для невалидного id — ближайший объявленный маршрут. */
 export const FALLBACK_PATH = PATHS.books;

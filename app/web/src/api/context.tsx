@@ -12,6 +12,7 @@ import { createChaptersApi, type ChaptersApi } from "./chapters";
 import { api, type ApiClient } from "./client";
 import { createDictationApi, type DictationApi } from "./dictation";
 import { createEditsApi, type EditsApi } from "./edits";
+import { createExportApi, type ExportApi } from "./export";
 import { createSessionApi, type SessionApi } from "./session";
 
 const ApiClientContext = createContext<ApiClient | null>(null);
@@ -63,4 +64,10 @@ export function useSessionApi(): SessionApi {
 export function useEditsApi(): EditsApi {
   const client = useApiClient();
   return useMemo(() => createEditsApi(client), [client]);
+}
+
+/** API экспорта (файл книги или главы в чат бота) поверх клиента из контекста. */
+export function useExportApi(): ExportApi {
+  const client = useApiClient();
+  return useMemo(() => createExportApi(client), [client]);
 }

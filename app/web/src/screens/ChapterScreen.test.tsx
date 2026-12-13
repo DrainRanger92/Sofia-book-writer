@@ -308,6 +308,12 @@ describe("экран «Глава»: чтение", () => {
       "href",
       `/chapters/${CHAPTER_ID}/edit`,
     );
+    // «Экспорт» открывает экран экспорта с предвыбором книги и главы (T-016);
+    // активные книга и глава при этом не меняются.
+    expect(screen.getByRole("link", { name: "Экспорт" })).toHaveAttribute(
+      "href",
+      `/export?bookId=${BOOK_ID}&chapterId=${CHAPTER_ID}`,
+    );
     expect(
       screen.getByRole("button", { name: "Отменить последнюю правку" }),
     ).toBeEnabled();
