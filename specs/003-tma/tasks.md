@@ -466,6 +466,28 @@ React-экраны. Пройти US-1…US-7 и сценарий второго 
 - [ ] E2E проверяет, что бот с новым `/start` и голосовым fallback не дублирует действия TMA и что старый callback не меняет данные
 - [ ] Тест не использует сеть, токены, `.env` и реальный Postgres; сервер, пул, temp-каталоги, QueryClient и таймеры закрываются, логи без данных автора
 
+### T-021: Деплой на один сервер: Compose, Caddy, HTTPS и runbook
+- тип: sdlc
+- статус: done
+- зависит: T-017, T-020
+- размер: M
+
+**Описание**
+Добавить артефакты размещения бота, API, TMA и Postgres на одном сервере:
+multi-stage Dockerfile, Compose, Caddy с ACME TLS, health/ready, автоперезапуск,
+ротация логов и runbook. Защищённые пути (`orchestrator/`, `dsh/`, `docker/`,
+`aidevteam.toml`, `aidevteam`) не изменяются — артефакты лежат в `app/deploy/`.
+
+**Критерии приёмки**
+- [ ] `app/deploy/Dockerfile` собирает backend и web в multi-stage, runtime без devDependencies, работает от непривилегированного пользователя, содержит `HEALTHCHECK` на `/ready`; образ не содержит `.env`, ключей и `node_modules` разработки
+- [ ] `app/deploy/docker-compose.yml` описывает `app`, `db` (`postgres:16-alpine`, volume, `pg_isready`) и `caddy` (80/443, volumes), `restart: unless-stopped`, volume для аудио/экспорта, env_file и healthcheck; `docker compose config` не показывает секретов из репозитория
+- [ ] `app/deploy/Caddyfile` получает TLS через ACME, перенаправляет HTTP на HTTPS, проксирует на `app:3000`, ограничивает тело 21 МБ, не обрывает запрос раньше 240 с, выставляет HSTS и security headers
+- [ ] `app/deploy/.env.example` содержит только имена deploy-переменных (`APP_DOMAIN`, `POSTGRES_*`, `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `DATABASE_URL`, `TMA_PUBLIC_URL`) с пустыми значениями; значения в репозиторий не попадают
+- [ ] `app/deploy/README.md` описывает DNS, открытые 80/443, BotFather `/setdomain`, `TMA_PUBLIC_URL`, запуск `docker compose up -d --build`, миграции при старте, `/health` и `/ready`, логи, обновление, `pg_dump`, откат и откат на голосового бота
+- [ ] Конфигурация проверена статически (`docker compose config` без значений секретов, поля Caddyfile), runbook содержит команды проверки `/health` и `/ready`; живое развёртывание и HTTPS подтверждаются в T-023
+- [ ] Секреты хранятся только в `deploy/.env` с правами 0600; тест/проверка подтверждают отсутствие реальных значений в репозитории
+- [ ] Изменения ограничены `app/deploy/` и `app/`; защищённые пути не тронуты
+
 ## Бэклог
 
 ### T-018: Компонентные тесты, тема и гейты сборки TMA
@@ -487,28 +509,6 @@ React-экраны. Пройти US-1…US-7 и сценарий второго 
 - [ ] Сборка сканируется на имена секретных env-переменных и значения `TELEGRAM_BOT_TOKEN`/`GEMINI_API_KEY`/`GROQ_API_KEY`/`DATABASE_URL`; совпадений нет
 - [ ] Тесты не оставляют таймеров, XHR/MediaRecorder и QueryClient после завершения; ошибки в консоли не считаются успехом
 - [ ] `docs.test.ts` обновлён под новые скрипты `build:web`/`dev:web` и пути `web/`, не привязан к точным фразам README
-
-### T-021: Деплой на один сервер: Compose, Caddy, HTTPS и runbook
-- тип: sdlc
-- статус: pending
-- зависит: T-017, T-020
-- размер: M
-
-**Описание**
-Добавить артефакты размещения бота, API, TMA и Postgres на одном сервере:
-multi-stage Dockerfile, Compose, Caddy с ACME TLS, health/ready, автоперезапуск,
-ротация логов и runbook. Защищённые пути (`orchestrator/`, `dsh/`, `docker/`,
-`aidevteam.toml`, `aidevteam`) не изменяются — артефакты лежат в `app/deploy/`.
-
-**Критерии приёмки**
-- [ ] `app/deploy/Dockerfile` собирает backend и web в multi-stage, runtime без devDependencies, работает от непривилегированного пользователя, содержит `HEALTHCHECK` на `/ready`; образ не содержит `.env`, ключей и `node_modules` разработки
-- [ ] `app/deploy/docker-compose.yml` описывает `app`, `db` (`postgres:16-alpine`, volume, `pg_isready`) и `caddy` (80/443, volumes), `restart: unless-stopped`, volume для аудио/экспорта, env_file и healthcheck; `docker compose config` не показывает секретов из репозитория
-- [ ] `app/deploy/Caddyfile` получает TLS через ACME, перенаправляет HTTP на HTTPS, проксирует на `app:3000`, ограничивает тело 21 МБ, не обрывает запрос раньше 240 с, выставляет HSTS и security headers
-- [ ] `app/deploy/.env.example` содержит только имена deploy-переменных (`APP_DOMAIN`, `POSTGRES_*`, `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `DATABASE_URL`, `TMA_PUBLIC_URL`) с пустыми значениями; значения в репозиторий не попадают
-- [ ] `app/deploy/README.md` описывает DNS, открытые 80/443, BotFather `/setdomain`, `TMA_PUBLIC_URL`, запуск `docker compose up -d --build`, миграции при старте, `/health` и `/ready`, логи, обновление, `pg_dump`, откат и откат на голосового бота
-- [ ] Конфигурация проверена статически (`docker compose config` без значений секретов, поля Caddyfile), runbook содержит команды проверки `/health` и `/ready`; живое развёртывание и HTTPS подтверждаются в T-023
-- [ ] Секреты хранятся только в `deploy/.env` с правами 0600; тест/проверка подтверждают отсутствие реальных значений в репозитории
-- [ ] Изменения ограничены `app/deploy/` и `app/`; защищённые пути не тронуты
 
 ### T-022: Документация TMA, портируемость, env и пилотный чек-лист
 - тип: app

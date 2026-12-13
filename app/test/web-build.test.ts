@@ -20,35 +20,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SECRET_ENV_NAMES, SECRET_VALUE_PATTERNS } from "./helpers/secrets.js";
 
 const APP_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WEB_ROOT = join(APP_ROOT, "web");
 const VITE_BIN = join(APP_ROOT, "node_modules", "vite", "bin", "vite.js");
-
-const SECRET_NAMES = [
-  "TELEGRAM_BOT_TOKEN",
-  "GEMINI_API_KEY",
-  "GROQ_API_KEY",
-  "DATABASE_URL",
-] as const;
-
-/**
- * Характерные значения секретов. Проверяются всегда, а не только когда в
- * окружении есть токены: штатный `npm test` идёт без `.env` и значений, и
- * сканирование одних имён было бы вакуумным.
- */
-const SECRET_VALUE_PATTERNS: ReadonlyArray<{
-  readonly name: (typeof SECRET_NAMES)[number];
-  readonly pattern: RegExp;
-}> = [
-  { name: "TELEGRAM_BOT_TOKEN", pattern: /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/u },
-  { name: "GEMINI_API_KEY", pattern: /AIza[0-9A-Za-z_-]{30,}/u },
-  { name: "GROQ_API_KEY", pattern: /gsk_[A-Za-z0-9]{20,}/u },
-  {
-    name: "DATABASE_URL",
-    pattern: /postgres(?:ql)?:\/\/[^\s"'<>:]+:[^\s"'<>@]+@/u,
-  },
-];
 
 /**
  * Значения секретов, если они заданы в окружении разработчика/CI. Гейт должен
@@ -56,18 +32,18 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<{
  * Читается в момент проверки, чтобы не зависеть от порядка импорта.
  */
 function secretValues(): string[] {
-  return SECRET_NAMES.map((name) => process.env[name]).filter(
+  return SECRET_ENV_NAMES.map((name) => process.env[name]).filter(
     (value): value is string => typeof value === "string" && value.trim().length >= 8,
   );
 }
 
 /** Имена, шаблоны и фактические значения секретов в тексте. */
 function expectNoSecrets(text: string, label: string): void {
-  for (const secret of SECRET_NAMES) {
+  for (const secret of SECRET_ENV_NAMES) {
     expect(text, `${label}: ${secret}`).not.toContain(secret);
   }
-  for (const { name, pattern } of SECRET_VALUE_PATTERNS) {
-    expect(text, `${label}: значение ${name}`).not.toMatch(pattern);
+  for (const name of SECRET_ENV_NAMES) {
+    expect(text, `${label}: значение ${name}`).not.toMatch(SECRET_VALUE_PATTERNS[name]);
   }
   for (const value of secretValues()) {
     expect(text, label).not.toContain(value);
@@ -211,14 +187,14 @@ describe("исходники UI: границы адаптера и безопа
   });
 
   it("сканер значений не вакуумный: шаблоны ловят характерные формы", () => {
-    const samples: Record<(typeof SECRET_NAMES)[number], string> = {
+    const samples: Record<(typeof SECRET_ENV_NAMES)[number], string> = {
       TELEGRAM_BOT_TOKEN: `${"1".repeat(10)}:${"A".repeat(35)}`,
       GEMINI_API_KEY: `AIza${"A".repeat(35)}`,
       GROQ_API_KEY: `gsk_${"A".repeat(24)}`,
       DATABASE_URL: `postgres://user:${"A".repeat(12)}@db.example.test/app`,
     };
-    for (const { name, pattern } of SECRET_VALUE_PATTERNS) {
-      expect(pattern.test(samples[name]), name).toBe(true);
+    for (const name of SECRET_ENV_NAMES) {
+      expect(SECRET_VALUE_PATTERNS[name].test(samples[name]), name).toBe(true);
     }
   });
 

@@ -22,6 +22,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CONFIG_ENV_KEYS } from "../src/config.js";
+import { SECRET_PATTERNS as COMMON_SECRET_PATTERNS } from "./helpers/secrets.js";
 import { EXPORT_FORMATS, EXPORT_SCOPES } from "../src/domain/export.js";
 
 const APP_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -44,19 +45,8 @@ const DOCS: ReadonlyArray<{ name: string; text: string }> = [
 
 /** Признаки настоящих секретов и строк подключения, которым не место в docs. */
 const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
-  { name: "токен Telegram Bot API", pattern: /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/ },
-  { name: "ключ Google/Gemini", pattern: /AIza[0-9A-Za-z_-]{30,}/ },
-  { name: "ключ Groq", pattern: /gsk_[A-Za-z0-9]{20,}/ },
-  {
-    name: "строка подключения Postgres с учётными данными",
-    pattern: /postgres(?:ql)?:\/\/[^\s<>:]+:[^\s<>@]+@/,
-  },
-  {
-    name: "непустое значение секретной переменной",
-    pattern:
-      /^[ \t]*(?:TELEGRAM_BOT_TOKEN|GEMINI_API_KEY|GROQ_API_KEY|DATABASE_URL|TEST_DATABASE_URL)=.+$/m,
-  },
-  { name: "маркер рукописи из e2e", pattern: /МАРКЕР-РУКОПИСИ|ОТМЕНЁННЫЙ-ФРАГМЕНТ/ },
+  ...COMMON_SECRET_PATTERNS,
+  { name: "маркер рукописи из e2e", pattern: /МАРКЕР-РУКОПИСИ|ОТМЕНЁННЫЙ-ФРАГМЕНТ/u },
 ];
 
 /** `npm run <script>` из документации: имя скрипта, а не фраза вокруг него. */

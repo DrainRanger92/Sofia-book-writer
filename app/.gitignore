@@ -6,3 +6,7 @@ web/dist/
 web/node_modules/
 web/coverage/
 *.tsbuildinfo
+
+# Локальные секреты деплоя (T-021): только на сервере, права 0600.
+# Шаблон с именами переменных и пустыми значениями — deploy/.env.example.
+deploy/.env

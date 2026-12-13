@@ -1,0 +1,112 @@
+# Размещение «Софии» на одном сервере: Caddy принимает 80/443 и терминирует
+# TLS, `app` держит бота (long polling), HTTP API, TMA и миграции, `db` —
+# Postgres 16 с отдельным volume.
+#
+# Секретов в этом файле нет и быть не должно: значения приходят из
+# `deploy/.env` (права 0600, в `.gitignore`) через `env_file`. Имена переменных
+# и назначение — `deploy/.env.example`, runbook — `deploy/README.md`.
+#
+# Проверка конфигурации без значений секретов:
+#   docker compose config
+# Живое развёртывание и HTTPS подтверждаются на сервере (T-023).
+
+name: sofia
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: sofia-app:latest
+    restart: unless-stopped
+    # Один экземпляр: long polling и блокировки в памяти не допускают второй
+    # процесс. Порт 3000 не публикуется — трафик идёт только через Caddy.
+    init: true
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      APP_PORT: "3000"
+      TMA_STATIC_DIR: /app/web/dist
+      AUDIO_DIR: /data/audio
+      EXPORT_DIR: /data/exports
+    expose:
+      - "3000"
+    volumes:
+      # Аудио (AUDIO_DIR=/data/audio) и выгрузки (EXPORT_DIR=/data/exports):
+      # один volume переживает пересоздание контейнера.
+      - app-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # Готовность к трафику — `/ready` (пул и применённые миграции).
+      # Команда совпадает с HEALTHCHECK образа (`Dockerfile`): compose её
+      # перекрывает, поэтому расхождение ловит `test/deploy-config.test.ts`.
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/ready').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 6
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      # Домен для `deploy/Caddyfile`: ACME-сертификат, редирект и прокси.
+      APP_DOMAIN: ${APP_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      app:
+        condition: service_started
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+volumes:
+  app-data:
+  db-data:
+  caddy-data:
+  caddy-config:

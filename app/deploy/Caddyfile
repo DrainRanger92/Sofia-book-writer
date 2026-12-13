@@ -1,0 +1,65 @@
+# Caddy для бота, API и TMA на одном домене.
+#
+# TLS — автоматический ACME (Let's Encrypt) для `APP_DOMAIN`; HTTP
+# перенаправляется на HTTPS. Перед запуском: A/AAAA домена указывают на сервер,
+# открыты 80/tcp (ACME HTTP-01) и 443/tcp.
+#
+# Сертификаты и состояние ACME живут в volume `caddy-data`, поэтому перезапуск
+# контейнера не запрашивает новый сертификат.
+
+{
+	# Диктовка идёт до 240 с (сервер ждёт ASR/LLM): не обрываем тело запроса
+	# и ответ раньше этого времени. Лимит тела — в сайте ниже.
+	servers {
+		timeouts {
+			read_header 30s
+			read_body 240s
+			write 300s
+			idle 300s
+		}
+	}
+}
+
+# Явный редирект с HTTP на HTTPS; ACME HTTP-01 Caddy проходит сам.
+http://{$APP_DOMAIN} {
+	redir https://{host}{uri} permanent
+}
+
+# Всё остальное — на приложение; TLS через ACME с тем же доменом.
+{$APP_DOMAIN} {
+	tls {
+		issuer acme
+	}
+
+	encode gzip
+
+	# Ограничение тела запроса: 21 МБ — 20 МБ сырого аудио TMA (`readAudioBody`,
+	# без multipart) плюс запас на заголовки и обвязку HTTP. Multipart
+	# используется только ботом при `sendDocument` и через Caddy не идёт.
+	# Больший запрос получает 413 от Caddy и до приложения не доходит.
+	request_body {
+		max_size 21MB
+	}
+
+	# Заголовки, которые должны быть на краю даже при 502 от приложения.
+	# CSP и Permissions-Policy выставляет само приложение (`src/http/security.ts`),
+	# включая `frame-ancestors` для WebView Telegram, поэтому здесь их нет.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "microphone=(self)"
+		-Server
+	}
+
+	# Приложение слушает 3000 внутри compose-сети; таймауты прокси не меньше
+	# 240 с, иначе долгая диктовка оборвалась бы раньше ответа.
+	reverse_proxy app:3000 {
+		transport http {
+			dial_timeout 10s
+			read_timeout 240s
+			# Загрузка 20 МБ с мобильной сети + запас: не обрываем раньше 240 с.
+			write_timeout 300s
+		}
+	}
+}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.42.0 — цикл 29, 2026-12-13
+
+- T-021 Деплой на один сервер: Compose, Caddy, HTTPS и runbook
+
 ## 0.41.0 — цикл 28, 2026-12-13
 
 - T-020 Сквозной e2e TMA на моках Telegram WebApp и API

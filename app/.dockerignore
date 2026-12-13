@@ -1,0 +1,34 @@
+# Контекст сборки образа — корень приложения (`app/`).
+# В образ не попадают секреты, зависимости и артефакты разработки: `.env`
+# (локальный), `deploy/` (Caddyfile, compose, runbook и `deploy/.env`),
+# `node_modules`, собранные `dist/` и `web/dist/`, данные, тесты и служебные
+# файлы. `Dockerfile` читает сам сборщик, даже если `deploy/` исключён.
+# Полноту и отсутствие `.env` проверяет `test/deploy-config.test.ts`.
+
+.env
+.env.*
+**/.env
+**/.env.*
+deploy
+deploy/.env
+
+node_modules
+**/node_modules
+dist
+web/dist
+coverage
+web/coverage
+data
+
+.git
+.gitignore
+.DS_Store
+*.log
+
+test
+vitest.config.ts
+README.md
+AGENTS.md
+CHANGELOG.md
+memory
+skills
