@@ -13,7 +13,7 @@ import {
   type FakeDictationServerOptions,
   type RecorderHarness,
 } from "../test/dictation-fakes";
-import { fakeTelegram, TEST_INIT_DATA } from "../test/fakes";
+import { deferred, fakeTelegram, TEST_INIT_DATA } from "../test/fakes";
 
 /**
  * Компонентные тесты экрана «Диктовка» (T-014): голос.
@@ -228,6 +228,10 @@ describe("экран «Диктовка»: открытие и запись", ()
       screen.getByText("До лимита 10 минут осталось 30 секунд."),
     ).toBeInTheDocument();
     expect(screen.getByRole("timer")).toHaveTextContent("09:30");
+
+    // Останавливаем запись до конца теста: иначе остаётся активный setInterval.
+    fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
+    await flush();
   });
 
   it("останавливает запись на 600 с и отправляет её с сообщением о лимите", async () => {
@@ -553,5 +557,24 @@ describe("экран «Диктовка»: отложенный текст по�
     expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Глава" })).toBeInTheDocument();
     expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(0);
+  });
+});
+
+describe("экран «Диктовка»: загрузка", () => {
+  it("показывает «Загрузка главы…», пока глава не прочитана", async () => {
+    const server = createServer();
+    const gate = deferred<void>();
+    const fetchServer = server.fetch;
+    server.fetch = async (input, init) => {
+      await gate.promise;
+      return fetchServer(input, init);
+    };
+    setup({ server });
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Загрузка главы…");
+
+    gate.resolve();
+    await ready();
+    expect(screen.queryByText("Загрузка главы…")).toBeNull();
   });
 });

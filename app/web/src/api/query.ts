@@ -30,8 +30,16 @@ function shouldRetry(failureCount: number, error: unknown): boolean {
   return failureCount < 1;
 }
 
+/**
+ * Клиенты, созданные приложением и тестовыми рендерами. Экранные тесты
+ * поднимают `QueryClientProvider` напрямую, поэтому без реестра после теста
+ * остаются таймеры `gcTime`/`staleTime`. `resetAppQueryClients` вызывается из
+ * `web/src/test/setup.ts` после каждого теста (T-018).
+ */
+const appQueryClients = new Set<QueryClient>();
+
 export function createAppQueryClient(): QueryClient {
-  return new QueryClient({
+  const client = new QueryClient({
     defaultOptions: {
       queries: {
         retry: shouldRetry,
@@ -44,4 +52,14 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
+  appQueryClients.add(client);
+  return client;
+}
+
+/** Очищает кэш и снимает таймеры всех созданных клиентов; для teardown тестов. */
+export function resetAppQueryClients(): void {
+  for (const client of appQueryClients) {
+    client.clear();
+  }
+  appQueryClients.clear();
 }

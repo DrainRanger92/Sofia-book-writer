@@ -1,22 +1,41 @@
 /**
- * Документация запуска (T-017): README, `.env.example` и `AGENTS.md` — часть
- * критериев приёмки, поэтому проверяются тестом без сети и без запуска бота.
+ * Документация запуска и гейтов (T-017, обновление T-018).
  *
- * Тест ловит два класса регрессий:
- * - документация перестала описывать обязательные шаги запуска, лимиты и
- *   сценарии US-1…US-6;
- * - в документацию попали значения секретов или строка подключения.
+ * Тест проверяет не формулировки README, а контракт документации:
+ * - каждый `npm run <script>` в README/AGENTS существует в `package.json`;
+ * - каждый упомянутый файл проекта существует;
+ * - в документации есть обязательные env-ключи, маршруты, схемы и пути,
+ *   включая UI-скрипты `build:web`/`dev:web` и каталог `web/`;
+ * - документация T-017 не потеряла разделы-контракты: команды запуска
+ *   (`npm ci`/`npm run build`/`npm start`), long polling вместо webhook,
+ *   health-only, TTL аудио 24 ч и лимит 600 с, лимиты JSON/аудио
+ *   (64 КиБ/20 МБ/90 с/180 с), `no-store`/SPA-fallback, `timingSafeEqual`,
+ *   troubleshooting, пилотный чек-лист с чекбоксами, DOCX в LibreOffice Writer,
+ *   `restoredWords` и opt-in тест на живом Postgres;
+ * - в документацию не попали значения секретов и строк подключения.
+ *
+ * Поэтому текст README можно переписывать, не ломая тест: проверяются ключи,
+ * пути, скрипты и наличие разделов, а не их формулировки.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CONFIG_ENV_KEYS } from "../src/config.js";
+import { EXPORT_FORMATS, EXPORT_SCOPES } from "../src/domain/export.js";
 
-const readText = (path: string): string =>
-  readFileSync(new URL(path, import.meta.url), "utf8");
+const APP_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const README = readText("../README.md");
-const AGENTS = readText("../AGENTS.md");
-const ENV_EXAMPLE = readText("../.env.example");
+const readText = (path: string): string => readFileSync(resolve(APP_ROOT, path), "utf8");
+
+const README = readText("README.md");
+const AGENTS = readText("AGENTS.md");
+const ENV_EXAMPLE = readText(".env.example");
+const PACKAGE = JSON.parse(readText("package.json")) as {
+  scripts?: Record<string, string>;
+};
+const SCRIPTS = PACKAGE.scripts ?? {};
+
 const DOCS: ReadonlyArray<{ name: string; text: string }> = [
   { name: "README.md", text: README },
   { name: "AGENTS.md", text: AGENTS },
@@ -40,79 +59,97 @@ const SECRET_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
   { name: "маркер рукописи из e2e", pattern: /МАРКЕР-РУКОПИСИ|ОТМЕНЁННЫЙ-ФРАГМЕНТ/ },
 ];
 
-describe("app/README.md: запуск MVP", () => {
-  it("фиксирует требования Node.js 22 и Postgres 16", () => {
-    expect(README).toMatch(/Node\.js 22/);
-    expect(README).toMatch(/Postgres 16/);
+/** `npm run <script>` из документации: имя скрипта, а не фраза вокруг него. */
+function documentedScripts(text: string): string[] {
+  return [...text.matchAll(/\bnpm run ([a-z][a-z0-9:-]*[a-z0-9])/gu)].map(
+    (match) => match[1] ?? "",
+  );
+}
+
+/** Пути файлов проекта, упомянутые в документации (без шаблонов и примеров). */
+function documentedPaths(text: string): string[] {
+  const matches = text.matchAll(
+    /\b(?:src|web|test|scripts)\/[\w./-]+\.(?:tsx|ts|css|json|mjs|sql|html)/gu,
+  );
+  const paths = [...matches].map((match) => match[0]);
+  return paths.filter(
+    (path) => !path.includes("NNN") && !path.includes("*") && !path.includes("..."),
+  );
+}
+
+/**
+ * Путь из документации: дерево `web/` в AGENTS.md записано относительно `web/`
+ * (`test/setup.ts`), поэтому файл ищется и в корне приложения, и в `web/`.
+ */
+function docPathExists(path: string): boolean {
+  return (
+    existsSync(resolve(APP_ROOT, path)) ||
+    existsSync(resolve(APP_ROOT, "web", path)) ||
+    existsSync(resolve(APP_ROOT, "web", "src", path))
+  );
+}
+
+describe("package.json: скрипты сборки, тестов и типов", () => {
+  it("build собирает backend и UI, build:web — только vite build", () => {
+    expect(SCRIPTS["build"]).toContain("build:backend");
+    expect(SCRIPTS["build"]).toContain("build:web");
+    expect(SCRIPTS["build:backend"]).toContain("tsc -p tsconfig.build.json");
+    expect(SCRIPTS["build:backend"]).toContain("copy-migrations");
+    expect(SCRIPTS["build:web"]).toContain("vite build");
+    expect(SCRIPTS["build:web"]).toContain("web");
   });
 
-  it("содержит обязательные команды запуска и гейтов", () => {
-    for (const command of [
-      "npm ci",
-      "cp .env.example .env",
-      "npm run migrate",
-      "npm run dev",
-      "npm test",
-      "npm run lint",
-    ]) {
-      expect(README).toContain(command);
+  it("dev:web поднимает Vite, lint проверяет оба tsconfig, test — vitest", () => {
+    expect(SCRIPTS["dev:web"]).toContain("vite");
+    expect(SCRIPTS["dev"]).toContain("tsx src/index.ts");
+    expect(SCRIPTS["lint"]).toContain("tsc --noEmit");
+    expect(SCRIPTS["lint"]).toContain("web/tsconfig.json");
+    expect(SCRIPTS["test"]).toContain("vitest run");
+    // Скан собранного бандла входит в штатный прогон, а не в opt-in.
+    expect(SCRIPTS["test"]).toContain("SOFIA_TEST_BUILD=1");
+    expect(SCRIPTS["test:build"]).toContain("vitest run");
+    expect(SCRIPTS["start"]).toContain("node dist/index.js");
+    expect(SCRIPTS["migrate"]).toBeDefined();
+    expect(SCRIPTS["latency"]).toBeDefined();
+  });
+
+  it("все npm run из README/AGENTS существуют в package.json", () => {
+    for (const doc of DOCS) {
+      for (const script of documentedScripts(doc.text)) {
+        expect(Object.keys(SCRIPTS), `${doc.name}: npm run ${script}`).toContain(
+          script,
+        );
+      }
     }
   });
 
-  it("объясняет long polling и условие его запуска", () => {
-    expect(README).toMatch(/long polling/);
-    expect(README).toMatch(/webhook/);
-    expect(README).toMatch(/TELEGRAM_BOT_TOKEN/);
-    expect(README).toMatch(/DATABASE_URL/);
-    expect(README).toMatch(/health-only/);
-  });
-
-  it("описывает TTL аудио 24 часа и лимит 10 минут", () => {
-    expect(README).toMatch(/AUDIO_TTL_HOURS/);
-    expect(README).toMatch(/24 часа|24 часа по умолчанию/);
-    expect(README).toMatch(/10 минут|600 секунд/);
-    expect(README).toMatch(/AUDIO_DIR/);
-    expect(README).toMatch(/очистк/);
-  });
-
-  it("описывает форматы экспорта и очистку временных файлов", () => {
-    expect(README).toMatch(/Markdown/);
-    expect(README).toMatch(/DOCX/);
-    expect(README).toMatch(/text\/markdown/);
-    expect(README).toMatch(/application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document/);
-    expect(README).toMatch(/EXPORT_DIR/);
-    expect(README).toMatch(/временн[а-яё]+ файл/);
-    expect(README).toMatch(/удаля[а-яё]+ в `finally`/);
-  });
-
-  it("покрывает US-1…US-6 в пилотном чек-листе", () => {
-    for (const story of ["US-1", "US-2", "US-3", "US-4", "US-5", "US-6"]) {
-      expect(README).toContain(story);
+  it("README и AGENTS описывают UI-скрипты и каталог web/", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("npm run build:web");
+      expect(doc).toContain("npm run dev:web");
+      expect(doc).toContain("web/");
+      expect(doc).toContain("vitest");
     }
-    expect(README).toMatch(/Пилотный чек-лист US-1…US-6/);
-    // Чекбоксы чек-листа, а не только перечисление сценариев.
-    expect(README.match(/- \[ \]/g)?.length ?? 0).toBeGreaterThanOrEqual(20);
+    expect(README).toContain("web/dist");
+    expect(README).toContain("TMA_STATIC_DIR");
+    expect(README).toContain("jsdom");
+    expect(AGENTS).toContain("web/src/");
+    expect(AGENTS).toContain("web/src/telegram/adapter.ts");
+    expect(AGENTS).toContain("test/setup.ts");
+    expect(AGENTS).toContain("test/web-build.test.ts");
+    expect(AGENTS).toContain("vitest.config.ts");
   });
 
-  it("включает ручную проверку DOCX, изоляцию двух авторов и замер p95", () => {
-    expect(README).toMatch(/LibreOffice Writer/);
-    expect(README).toMatch(/Heading 1/);
-    expect(README).toMatch(/двух авторов|Второй Telegram-аккаунт/);
-    expect(README).toMatch(/изоляц/);
-    expect(README).toMatch(/npm run latency/);
-    expect(README).toMatch(/p95/);
-    expect(README).toMatch(/60 с/);
-  });
-
-  it("содержит troubleshooting без секретов", () => {
-    expect(README).toMatch(/Troubleshooting/);
-    for (const topic of ["DATABASE_URL", "GEMINI_API_KEY", "409 Conflict", "npm ci"]) {
-      expect(README).toContain(topic);
+  it("упомянутые в документации файлы существуют", () => {
+    for (const doc of DOCS) {
+      for (const path of documentedPaths(doc.text)) {
+        expect(docPathExists(path), `${doc.name}: ${path}`).toBe(true);
+      }
     }
   });
 });
 
-describe("app/.env.example: полнота и пустые значения", () => {
+describe(".env.example: полнота и пустые значения", () => {
   it("содержит все переменные, которые читает src/config.ts", () => {
     for (const key of CONFIG_ENV_KEYS) {
       expect(ENV_EXAMPLE).toMatch(new RegExp(`^${key}=$`, "m"));
@@ -139,151 +176,219 @@ describe("app/.env.example: полнота и пустые значения", ()
   });
 });
 
-describe("app/README.md: TMA, initData и /ready", () => {
-  it("объясняет /ready и его отличие от /health", () => {
+describe("README: запуск, лимиты и данные", () => {
+  it("фиксирует требования Node.js 22 и Postgres 16", () => {
+    expect(README).toMatch(/Node\.js 22/u);
+    expect(README).toMatch(/Postgres 16/u);
+    // Режим без бота: условие запуска long polling по env-ключам и health-only.
+    expect(README).toContain("TELEGRAM_BOT_TOKEN");
+    expect(README).toContain("DATABASE_URL");
+  });
+
+  it("содержит обязательные команды запуска и гейтов", () => {
+    for (const command of [
+      "npm ci",
+      "cp .env.example .env",
+      "npm run migrate",
+      "npm run dev",
+      "npm run build",
+      "npm start",
+      "npm test",
+      "npm run lint",
+    ]) {
+      expect(README, command).toContain(command);
+    }
+  });
+
+  it("объясняет long polling, webhook и режим health-only", () => {
+    expect(README).toMatch(/long polling/u);
+    expect(README).toMatch(/webhook/u);
+    expect(README).toMatch(/health-only/u);
+  });
+
+  it("описывает TTL аудио 24 ч, лимит 600 с, каталоги и лимиты по env-ключам", () => {
+    for (const key of ["AUDIO_TTL_HOURS", "AUDIO_DIR", "PENDING_TTL_MINUTES"]) {
+      expect(README).toContain(key);
+    }
+    expect(README).toMatch(/24 ч|24 часа/u);
+    expect(README).toMatch(/600 с|600 секунд/u);
+    expect(README).toMatch(/10 минут/u);
+    expect(README).toContain("EXPORT_DIR");
+  });
+
+  it("описывает форматы и цели экспорта из контракта", () => {
+    for (const format of EXPORT_FORMATS) {
+      expect(README, format).toContain(format);
+    }
+    for (const scope of EXPORT_SCOPES) {
+      expect(README, scope).toContain(scope);
+    }
+    expect(README).toContain("EXPORT_FORMATS");
+    expect(README).toContain("EXPORT_SCOPES");
+    // DOCX проверяется вручную в LibreOffice Writer, а не в гейте.
+    expect(README).toMatch(/DOCX/u);
+    expect(README).toMatch(/LibreOffice Writer/u);
+    expect(README).toMatch(/Heading 1/u);
+  });
+
+  it("покрывает US-1…US-6 в пилотном чек-листе с чекбоксами", () => {
+    for (const story of ["US-1", "US-2", "US-3", "US-4", "US-5", "US-6"]) {
+      expect(README).toContain(story);
+    }
+    expect(README).toMatch(/Пилотный чек-лист US-1…US-6/u);
+    // Чекбоксы, а не только перечисление сценариев: пилот проходят по пунктам.
+    expect(README.match(/^- \[ \]/gmu)?.length ?? 0).toBeGreaterThanOrEqual(20);
+    expect(README).toContain("npm run latency");
+  });
+
+  it("содержит troubleshooting с типовыми сбоями", () => {
+    expect(README).toMatch(/Troubleshooting/u);
+    for (const topic of ["DATABASE_URL", "GEMINI_API_KEY", "npm ci"]) {
+      expect(README, topic).toContain(topic);
+    }
+  });
+});
+
+describe("README: TMA, initData, статика и API", () => {
+  it("документирует /health и /ready без привязки к формулировкам", () => {
+    expect(README).toContain("/health");
     expect(README).toContain("/ready");
-    expect(README).toMatch(/readiness/);
-    expect(README).toMatch(/пул подключений/);
-    expect(README).toMatch(/миграци/);
-    expect(README).toMatch(/503/);
+    expect(README).toContain("503");
   });
 
   it("документирует проверку initData и Origin", () => {
-    expect(README).toContain("X-Telegram-Init-Data");
-    expect(README).toMatch(/initData/);
-    expect(README).toMatch(/HMAC-SHA256/);
-    expect(README).toMatch(/timingSafeEqual/);
-    expect(README).toMatch(/auth_date/);
-    expect(README).toMatch(/Origin/);
-    expect(README).toMatch(/tma_unavailable/);
-    expect(README).toMatch(/401/);
-    expect(README).toMatch(/403/);
+    for (const marker of [
+      "X-Telegram-Init-Data",
+      "HMAC-SHA256",
+      "timingSafeEqual",
+      "auth_date",
+      "Origin",
+      "tma_unavailable",
+      "401",
+      "403",
+    ]) {
+      expect(README).toContain(marker);
+    }
   });
 
-  it("документирует статику, SPA-fallback, кэш и заголовки безопасности", () => {
-    expect(README).toMatch(/SPA-fallback/);
-    expect(README).toMatch(/immutable/);
-    expect(README).toMatch(/no-store/);
-    expect(README).toContain("Content-Security-Policy");
-    expect(README).toContain("X-Content-Type-Options");
-    expect(README).toContain("Referrer-Policy");
-    expect(README).toContain("Permissions-Policy");
-    expect(README).toMatch(/TMA_STATIC_DIR/);
+  it("документирует статику, кэш и заголовки безопасности", () => {
+    for (const marker of [
+      "SPA-fallback",
+      "no-store",
+      "immutable",
+      "Content-Security-Policy",
+      "X-Content-Type-Options",
+      "Referrer-Policy",
+      "Permissions-Policy",
+      "TMA_STATIC_DIR",
+    ]) {
+      expect(README).toContain(marker);
+    }
   });
 
   it("документирует лимиты JSON и аудио", () => {
     expect(README).toContain("TMA_JSON_MAX_BYTES");
     expect(README).toContain("TMA_AUDIO_MAX_BYTES");
-    expect(README).toMatch(/64 КиБ/);
-    expect(README).toMatch(/20 МБ/);
-    expect(README).toMatch(/90 с/);
-    expect(README).toMatch(/180 с/);
+    expect(README).toContain("65536");
+    expect(README).toContain("20000000");
+    expect(README).toMatch(/64 КиБ/u);
+    expect(README).toMatch(/20 МБ/u);
+    expect(README).toMatch(/90 с/u);
+    expect(README).toMatch(/180 с/u);
   });
 
   it("документирует идемпотентность создающих запросов", () => {
-    expect(README).toContain("Idempotency-Key");
-    expect(README).toMatch(/400 validation_error/);
-    expect(README).toMatch(/409 busy/);
-    expect(README).toMatch(/24 ч/);
-    expect(README).toMatch(/120 с/);
-    expect(README).toMatch(/api_requests/);
+    for (const marker of ["Idempotency-Key", "400 validation_error", "409 busy", "api_requests"]) {
+      expect(README).toContain(marker);
+    }
     expect(AGENTS).toContain("IDEMPOTENT_ROUTES");
     expect(AGENTS).toContain("api_requests");
   });
 
-  it("документирует API книг, активную книгу и контракты", () => {
+  it("документирует API книг, глав и текст главы по контрактам", () => {
     for (const doc of [README, AGENTS]) {
-      expect(doc).toContain("/api/books");
-      expect(doc).toContain("activeBookId");
-      expect(doc).toContain("isActive");
-      expect(doc).toContain("author_settings");
-      expect(doc).toMatch(/400 validation_error/);
-      expect(doc).toMatch(/Idempotency-Key/);
+      for (const marker of [
+        "/api/books",
+        "/api/books/:bookId/chapters",
+        "/api/chapters/:chapterId",
+        "/api/chapters/:chapterId/move",
+        "/api/chapters/:chapterId/activate",
+        "activeBookId",
+        "activeChapterId",
+        "totalWords",
+        "wordCount",
+        "400 validation_error",
+        "404 not_found",
+        "book_settings",
+        "author_settings",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
     }
-    expect(README).toContain("/api/books/:bookId/activate");
-    expect(README).toMatch(/1…200 символов/);
-    expect(README).toMatch(/404 not_found/);
-    expect(README).toContain("src/api/contracts.ts");
-    expect(AGENTS).toContain("src/api/contracts.ts");
+    for (const doc of [README, AGENTS]) {
+      expect(doc).toContain("chapterTextResponseSchema");
+    }
+    expect(AGENTS).toContain("apiChapterTextSchema");
     expect(AGENTS).toContain("handlers/books.ts");
-    expect(AGENTS).toContain("test/api-books.test.ts");
-  });
-
-  it("документирует API глав, порядок и активную главу", () => {
-    for (const doc of [README, AGENTS]) {
-      expect(doc).toContain("/api/books/:bookId/chapters");
-      expect(doc).toContain("/api/chapters/:chapterId");
-      expect(doc).toContain("/api/chapters/:chapterId/move");
-      expect(doc).toContain("/api/chapters/:chapterId/activate");
-      expect(doc).toContain("totalWords");
-      expect(doc).toContain("activeChapterId");
-      expect(doc).toContain("wordCount");
-      expect(doc).toContain("book_settings");
-      expect(doc).toMatch(/0…N-1/);
-      expect(doc).toMatch(/400 validation_error/);
-      expect(doc).toMatch(/404 not_found/);
-    }
-    expect(README).toContain("Idempotency-Key");
     expect(AGENTS).toContain("handlers/chapters.ts");
+    expect(AGENTS).toContain("test/api-books.test.ts");
     expect(AGENTS).toContain("test/api-chapters.test.ts");
+    expect(AGENTS).toContain("test/api-chapter-text.test.ts");
+    expect(AGENTS).toContain("getChapterContext");
     expect(AGENTS).toContain("chapterTitleRequestSchema");
     expect(AGENTS).toContain("chapterStructureSchema");
   });
 
-  it("документирует полный текст главы и его контракт", () => {
-    // Экран «Глава» (T-005) читает текст тем же маршрутом, что и правка.
-    expect(README).toContain("GET /api/chapters/:chapterId");
-    expect(README).toContain("chapterTextResponseSchema");
-    expect(AGENTS).toContain("GET /api/chapters/:chapterId");
-    expect(AGENTS).toContain("chapterTextResponseSchema");
-    expect(AGENTS).toContain("apiChapterTextSchema");
-    expect(AGENTS).toContain("getChapterContext");
-    expect(AGENTS).toContain("test/api-chapter-text.test.ts");
-  });
-
-  it("документирует предпросмотр правки и его контракт", () => {
-    // Проверяются маршруты, имена схем и файлов, а не формулировки: текст
-    // документации можно править, контракт — нет.
+  it("документирует диктовку, предпросмотр и решение по правке", () => {
     for (const doc of [README, AGENTS]) {
-      expect(doc).toContain("/api/edits/text");
-      expect(doc).toContain("/api/edits/audio");
-      expect(doc).toContain("/api/edits/:editId");
-      expect(doc).toContain("editPreviewResponseSchema");
-      expect(doc).toContain("no_active_chapter");
+      for (const marker of [
+        "/api/dictation/text",
+        "/api/dictation/audio",
+        "/api/dictation/pending",
+        "/api/edits/text",
+        "/api/edits/audio",
+        "/api/edits/:editId",
+        "/api/edits/:editId/apply",
+        "/api/edits/:editId/reject",
+        "/api/edits/undo",
+        "editPreviewResponseSchema",
+        "editApplyResponseSchema",
+        "editRejectResponseSchema",
+        "editUndoResponseSchema",
+        "asr_failed",
+        "edit_stale",
+        "edit_already_decided",
+        "chapter_changed",
+        "nothing_to_undo",
+        "no_active_chapter",
+        "restoredWords",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
     }
-    expect(AGENTS).toContain("handlers/edits.ts");
-    expect(AGENTS).toContain("domain/edit-preview.ts");
+    expect(AGENTS).toContain("llm_failed");
+    expect(AGENTS).toContain("test/api-dictation.test.ts");
     expect(AGENTS).toContain("test/api-edits.test.ts");
-    expect(AGENTS).toContain("editInstructionRequestSchema");
-  });
-
-  it("документирует применение, отказ и отмену правки", () => {
-    for (const doc of [README, AGENTS]) {
-      expect(doc).toContain("/api/edits/:editId/apply");
-      expect(doc).toContain("/api/edits/:editId/reject");
-      expect(doc).toContain("/api/edits/undo");
-      expect(doc).toContain("editApplyResponseSchema");
-      expect(doc).toContain("editRejectResponseSchema");
-      expect(doc).toContain("editUndoResponseSchema");
-      expect(doc).toContain("edit_already_decided");
-      expect(doc).toContain("edit_stale");
-      expect(doc).toContain("chapter_changed");
-      expect(doc).toContain("nothing_to_undo");
-      expect(doc).toContain("restoredWords");
-    }
     expect(AGENTS).toContain("test/api-edit-decisions.test.ts");
+    // Транзакции и блокировки на живом Postgres — opt-in, но упомянуты.
     expect(AGENTS).toContain("edit-transaction-live.test.ts");
+    expect(AGENTS).toContain("domain/edit-preview.ts");
+    expect(AGENTS).toContain("editInstructionRequestSchema");
   });
 
   it("документирует экспорт TMA и его контракт", () => {
     for (const doc of [README, AGENTS]) {
-      expect(doc).toContain("/api/export");
-      expect(doc).toContain("exportRequestSchema");
-      expect(doc).toContain("exportResponseSchema");
-      expect(doc).toContain("empty-book");
-      expect(doc).toContain("export_failed");
-      expect(doc).toContain("409 busy");
-      expect(doc).toContain("404 not_found");
+      for (const marker of [
+        "/api/export",
+        "exportRequestSchema",
+        "exportResponseSchema",
+        "empty-book",
+        "export_failed",
+        "409 busy",
+        "404 not_found",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
     }
     expect(AGENTS).toContain("handlers/export.ts");
     expect(AGENTS).toContain("test/api-export.test.ts");
@@ -291,12 +396,7 @@ describe("app/README.md: TMA, initData и /ready", () => {
   });
 });
 
-describe("app/AGENTS.md: финальный стек и правила", () => {
-  it("ссылается на план MVP", () => {
-    expect(AGENTS).toContain("specs/002-mvp/plan.md");
-    expect(AGENTS).toContain("README.md");
-  });
-
+describe("AGENTS.md: стек, структура и правила", () => {
   it("фиксирует стек, структуру и команды", () => {
     for (const marker of [
       "Node.js 22",
@@ -308,16 +408,20 @@ describe("app/AGENTS.md: финальный стек и правила", () => {
       "npm test",
       "npm run lint",
       "npm run migrate",
+      "specs/002-mvp/plan.md",
+      "README.md",
+      "src/db/migrations",
+      "test/",
     ]) {
       expect(AGENTS).toContain(marker);
     }
   });
 
-  it("содержит правила тестирования и секретов", () => {
-    expect(AGENTS).toMatch(/Тесты не ходят во внешнюю сеть/);
-    expect(AGENTS).toMatch(/без сети, токенов/);
-    expect(AGENTS).toMatch(/Секреты и ключи — только через env/);
-    expect(AGENTS).toMatch(/не попадают/);
+  it("фиксирует правила тестов и секретов по ключам", () => {
+    expect(AGENTS).toMatch(/без сети/u);
+    expect(AGENTS).toMatch(/токен/u);
+    expect(AGENTS).toMatch(/\.env/u);
+    expect(AGENTS).toMatch(/секрет/u);
   });
 });
 
@@ -328,22 +432,5 @@ describe("документация без секретов и рукописей
         expect(doc.text, `${doc.name}: ${name}`).not.toMatch(pattern);
       }
     }
-  });
-
-  it("не обещает команды или файлы, которых нет в проекте", () => {
-    for (const command of [
-      "npm ci",
-      "npm run dev",
-      "npm run build",
-      "npm start",
-      "npm test",
-      "npm run lint",
-      "npm run migrate",
-      "npm run latency",
-    ]) {
-      expect(README).toContain(command);
-    }
-    expect(AGENTS).toContain("src/db/migrations");
-    expect(AGENTS).toContain("test/");
   });
 });

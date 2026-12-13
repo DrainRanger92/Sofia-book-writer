@@ -48,7 +48,8 @@ npm ci                        # установка ровно по package-lock.
 cp .env.example .env          # шаблон; заполнить локально, в git не попадает
 npm run migrate               # идемпотентные SQL-миграции в DATABASE_URL
 npm run dev                   # health на APP_PORT → PORT → 3000
-npm test                      # без сети, токенов и живого Postgres
+npm test                      # без сети и токенов: юниты, UI и скан бандла
+npm run test:build            # только гейт сборки: vite build + скан бандла
 npm run lint                  # tsc --noEmit: сервер и web/tsconfig.json
 npm run build                 # backend + vite build → web/dist
 npm run dev:web               # Vite UI с proxy /api для разработки
@@ -61,7 +62,8 @@ npm run dev:web               # Vite UI с proxy /api для разработк�
 | `npm run migrate` | применяет недостающие `src/db/migrations/*.sql`; повторный запуск ничего не меняет, версии — в `schema_migrations` |
 | `npm run dev` | запускает `tsx src/index.ts` без сборки: конфиг, миграции, HTTP-сервер (`/health`, `/ready`, `/api`, статика TMA из `web/dist`), очистка аудио и ключей идемпотентности по TTL, long polling при наличии токена и базы |
 | `npm run dev:web` | поднимает dev-сервер Vite для `web/` и проксирует `/api` на `127.0.0.1:3000` (`VITE_API_ORIGIN` переопределяет адрес); нужен запущенный `npm run dev` |
-| `npm test` | `vitest run`: проекты `node` (юниты, интеграция на `pg-mem`, in-process e2e) и `web` (jsdom + Testing Library); сеть, токены, `.env` и живой Postgres не нужны |
+| `npm test` | `vitest run`: проекты `node` (юниты, интеграция на `pg-mem`, in-process e2e) и `web` (jsdom + Testing Library), плюс скан собранного бандла (`SOFIA_TEST_BUILD=1`); сеть, токены, `.env` и живой Postgres не нужны |
+| `npm run test:build` | только гейт сборки: `vite build` во временный каталог и скан бандла на секреты, Telegram SDK и `initData` (в `npm test` он входит по умолчанию) |
 | `npm run lint` | `tsc --noEmit` по `src`, `scripts`, `test` и `tsc -p web/tsconfig.json` по UI |
 | `npm run build` | `npm run build:backend` (`tsc -p tsconfig.build.json` + копия SQL) и `npm run build:web` (`vite build` → `web/dist`) |
 | `npm run build:web` | только сборка UI в `web/dist`; каталог в `.gitignore` и сервером раздаётся как `TMA_STATIC_DIR` |
@@ -459,14 +461,55 @@ npm run build:web             # только UI, если backend не меня�
   невалидный или отсутствующий id — на ближайший родительский экран; возврат
   есть на каждом шаге (ссылка в шапке и Telegram BackButton).
 - Дизайн-токены — `web/src/styles/tokens.css`: светлая и тёмная палитра
-  (`data-theme` из `colorScheme` Telegram), safe-area через
-  `env(safe-area-inset-*)`, зона нажатия не меньше 44×44 px, mobile-first
-  вёрстка 320–430 px. Экраны и компоненты не используют `innerHTML` и
-  `dangerouslySetInnerHTML`, тексты интерфейса на русском.
+  (`data-theme` из `colorScheme` Telegram, а при его отсутствии — из яркости
+  `themeParams.bg_color`), safe-area через `env(safe-area-inset-*)`, зона
+  нажатия не меньше 44×44 px, mobile-first вёрстка 320–430 px. Экраны и
+  компоненты не используют `innerHTML` и `dangerouslySetInnerHTML`, тексты
+  интерфейса на русском.
 - В клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
-  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData`: это проверяет
-  `test/web-build.test.ts` на настоящей сборке `vite build`. Собранный
-  `web/dist/` указан в `app/.gitignore` и не коммитится.
+  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData`: имена и характерные
+  формы значений проверяются по исходникам и по собранному бандлу в `npm test`
+  (`SOFIA_TEST_BUILD=1`: `vite build` во временный каталог), а `npm run test:build`
+  запускает только этот гейт. Собранный `web/dist/` указан в `app/.gitignore` и
+  не коммитится.
+
+### UI-гейты (T-018)
+
+- `npm test` запускает оба проекта Vitest: `node` (`test/**/*.test.ts`) и
+  `web` (`web/src/**/*.test.{ts,tsx}`), где `web` — jsdom + Testing Library.
+  Тесты не ходят в сеть, не читают `.env` и не требуют токенов: `fetch`, XHR,
+  `MediaRecorder`, часы и Telegram-адаптер подменяются фейками.
+- Компонентные тесты покрывают шесть экранов — «Книги», «Главы», «Глава»,
+  «Диктовка», «Правка» (с предпросмотром) и «Экспорт» — и состояния
+  loading/empty/error/pending с русскими текстами. Сквозные правила собраны
+  в `web/src/test/ui-gates.test.tsx`: шесть экранов, компонентные тесты и
+  названия `it` для состояний, `initData` не появляется в DOM и консоли.
+- Запрет `innerHTML`/`dangerouslySetInnerHTML`, отсутствие Telegram SDK вне
+  `web/src/telegram/` и единственный читатель `window.Telegram.WebApp`
+  проверяет `test/web-build.test.ts` по исходникам и по собранному бандлу
+  (сборка входит в `npm test`) — один источник истины для этих правил.
+- Тема light/dark из `themeParams`/`colorScheme`, safe-area, минимальная зона
+  нажатия 44×44 px и mobile-first 320–430 px закреплены
+  `web/src/telegram/context.test.tsx`, `web/src/telegram/adapter.test.ts` и
+  `web/src/styles/tokens.test.ts` — проверяются CSS-токены и фактический
+  `data-theme`/`theme-color` после рендера провайдера.
+- Гигиена тестов (`web/src/test/setup.ts`, `web/src/test/hygiene.ts`): после
+  каждого теста снимаются таймеры (включая фейковые, даже если тест сам вернул
+  реальные часы), обрываются открытые XHR, возвращаются подменённые
+  `XMLHttpRequest`/`MediaRecorder`/`fetch`, очищаются `QueryClient`-кэши
+  приложения, а `console.error` означает провал теста, дублируется в `stderr`
+  и возвращается оригинал после файла. Работа самой гигиены проверяет
+  `web/src/test/hygiene.test.ts`.
+- `npm run build` собирает backend (`tsc -p tsconfig.build.json` + SQL в
+  `dist/`) и UI (`vite build` → `web/dist`), `npm run lint` проверяет
+  `tsconfig.json` и `web/tsconfig.json`, `npm run build:web`/`npm run dev:web`
+  собирают и поднимают только UI. Полноту документации по скриптам, путям,
+  env-ключам и контрактным идентификаторам, а также разделы-контракты T-017
+  (команды запуска, long polling и health-only, TTL 24 ч и лимиты, `no-store` и
+  SPA-fallback, troubleshooting, пилотный чек-лист с чекбоксами, DOCX в
+  LibreOffice Writer) проверяет `test/docs.test.ts` без привязки к точным фразам
+  README, а сборку на секреты и Telegram SDK — `test/web-build.test.ts` (сборка
+  включена в `npm test`).
 
 ## Long polling: как бот получает сообщения
 
@@ -583,7 +626,8 @@ npm run build:web             # только UI, если backend не меня�
 ## Тесты и гейты
 
 ```sh
-npm test        # vitest run: проекты node и web, без сети, токенов, .env и живого Postgres
+npm test        # vitest run: проекты node и web + скан бандла, без сети, .env и живого Postgres
+npm run test:build  # только гейт сборки: vite build во временный каталог + скан бандла
 npm run lint    # tsc --noEmit для сервера и tsc -p web/tsconfig.json для UI
 npm run build   # dist/ с копией SQL-миграций и web/dist через vite build
 ```
@@ -594,10 +638,12 @@ npm run build   # dist/ с копией SQL-миграций и web/dist чер�
   (`web/src`, jsdom + Testing Library). Тесты UI не ходят в сеть: `fetch`,
   `XMLHttpRequest` и адаптер Telegram подменяются фейками, `initData` —
   тестовое значение в памяти.
-- `test/web-build.test.ts` собирает UI настоящим `vite build` во временный
-  каталог и проверяет имена секретных переменных, отсутствие Telegram SDK,
-  значений `initData`, `innerHTML` и прямых чтений `window.Telegram.WebApp`
-  вне адаптера.
+- `test/web-build.test.ts` проверяет исходники на имена и характерные значения
+  секретов, Telegram SDK, `innerHTML`/`dangerouslySetInnerHTML` и прямые чтения
+  `window.Telegram.WebApp` вне адаптера. Настоящий `vite build` во временный
+  каталог и скан готового бандла входят в `npm test` (`SOFIA_TEST_BUILD=1`),
+  поэтому секреты в сборке ловит штатный прогон гейтов; `npm run test:build`
+  запускает только этот файл.
 - `test/e2e.test.ts` проходит путь автора на фейковых Telegram/ASR/LLM: вход в
   TMA, книги и главы, голосовые и текстовую диктовку, правку с подтверждением и
   отменой, экспорт Markdown и DOCX, второй автор без доступа к первому, старые

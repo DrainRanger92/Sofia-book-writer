@@ -1,11 +1,12 @@
 /**
- * Гейт клиентского бандла (T-006): сборка `web/dist` не содержит секретов,
- * Telegram SDK и живого `initData`, а единственный файл, читающий
+ * Гейт клиентского бандла (T-006/T-018): сборка `web/dist` не содержит
+ * секретов, Telegram SDK и живого `initData`, а единственный файл, читающий
  * `window.Telegram.WebApp`, — адаптер.
  *
- * Тест собирает UI через настоящий `vite build` во временный каталог, поэтому
- * проверяется фактический билд, а не только исходники. Сеть не нужна:
- * `vite` и плагины стоят локально.
+ * Исходники сканируются всегда. Настоящий `vite build` во временный каталог
+ * включается `SOFIA_TEST_BUILD=1` — его выставляет `npm test`, поэтому сборка
+ * сканируется в штатном прогоне гейтов (критерий T-018), а `npm run test:build`
+ * запускает только этот файл. Сеть не нужна: `vite` и плагины стоят локально.
  */
 import { execFileSync } from "node:child_process";
 import {
@@ -30,6 +31,48 @@ const SECRET_NAMES = [
   "GROQ_API_KEY",
   "DATABASE_URL",
 ] as const;
+
+/**
+ * Характерные значения секретов. Проверяются всегда, а не только когда в
+ * окружении есть токены: штатный `npm test` идёт без `.env` и значений, и
+ * сканирование одних имён было бы вакуумным.
+ */
+const SECRET_VALUE_PATTERNS: ReadonlyArray<{
+  readonly name: (typeof SECRET_NAMES)[number];
+  readonly pattern: RegExp;
+}> = [
+  { name: "TELEGRAM_BOT_TOKEN", pattern: /\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/u },
+  { name: "GEMINI_API_KEY", pattern: /AIza[0-9A-Za-z_-]{30,}/u },
+  { name: "GROQ_API_KEY", pattern: /gsk_[A-Za-z0-9]{20,}/u },
+  {
+    name: "DATABASE_URL",
+    pattern: /postgres(?:ql)?:\/\/[^\s"'<>:]+:[^\s"'<>@]+@/u,
+  },
+];
+
+/**
+ * Значения секретов, если они заданы в окружении разработчика/CI. Гейт должен
+ * проходить без `.env` и токенов, но не пропускать их в бандл, когда они есть.
+ * Читается в момент проверки, чтобы не зависеть от порядка импорта.
+ */
+function secretValues(): string[] {
+  return SECRET_NAMES.map((name) => process.env[name]).filter(
+    (value): value is string => typeof value === "string" && value.trim().length >= 8,
+  );
+}
+
+/** Имена, шаблоны и фактические значения секретов в тексте. */
+function expectNoSecrets(text: string, label: string): void {
+  for (const secret of SECRET_NAMES) {
+    expect(text, `${label}: ${secret}`).not.toContain(secret);
+  }
+  for (const { name, pattern } of SECRET_VALUE_PATTERNS) {
+    expect(text, `${label}: значение ${name}`).not.toMatch(pattern);
+  }
+  for (const value of secretValues()) {
+    expect(text, label).not.toContain(value);
+  }
+}
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".css", ".html"] as const;
 
@@ -100,6 +143,24 @@ describe("npm-скрипты сборки и проверки типов", () =>
     expect(scripts["lint"]).toContain("web/tsconfig.json");
     expect(existsSync(join(WEB_ROOT, "tsconfig.json"))).toBe(true);
   });
+
+  it("npm test запускает оба проекта Vitest: node и web (jsdom + Testing Library)", () => {
+    expect(scripts["test"]).toContain("vitest");
+
+    // Критерий «сборка сканируется» не должен быть opt-in: гейты оркестратора
+    // вызывают только `npm test`, поэтому он же включает скан бандла.
+    expect(scripts["test"]).toContain("SOFIA_TEST_BUILD=1");
+    expect(scripts["test:build"]).toContain("SOFIA_TEST_BUILD=1");
+    expect(scripts["test:build"]).toContain("test/web-build.test.ts");
+
+    const vitestConfig = readText(join(APP_ROOT, "vitest.config.ts"));
+    expect(vitestConfig).toContain('name: "node"');
+    expect(vitestConfig).toContain('name: "web"');
+    expect(vitestConfig).toContain('environment: "jsdom"');
+    expect(vitestConfig).toContain("test/**/*.test.ts");
+    expect(vitestConfig).toContain("web/src/**/*.test.{ts,tsx}");
+    expect(vitestConfig).toContain("web/src/test/setup.ts");
+  });
 });
 
 describe("web/dist в .gitignore", () => {
@@ -128,24 +189,36 @@ describe("исходники UI: границы адаптера и безопа
     expect(indexHtml).not.toMatch(/telegram\.org|telegram-web-app/);
   });
 
-  it("не использует innerHTML и dangerouslySetInnerHTML", () => {
+  it("не использует innerHTML, outerHTML и dangerouslySetInnerHTML", () => {
     for (const entry of productionSources) {
       expect(entry.text, entry.path).not.toMatch(/dangerouslySetInnerHTML/);
-      expect(entry.text, entry.path).not.toMatch(/\.innerHTML\s*=/);
+      // Ловит и `el.innerHTML = …`, и `el.innerHTML += …`.
+      expect(entry.text, entry.path).not.toMatch(/\.(?:inner|outer)HTML\s*\+?=/);
+      expect(entry.text, entry.path).not.toMatch(/insertAdjacentHTML|document\.write\s*\(/);
     }
   });
 
-  it("не содержит имён секретных переменных и значений initData", () => {
+  it("не содержит имён и характерных значений секретных переменных", () => {
     for (const entry of productionSources) {
-      for (const secret of SECRET_NAMES) {
-        expect(entry.text, `${entry.path}: ${secret}`).not.toContain(secret);
-      }
+      expectNoSecrets(entry.text, entry.path);
       // Значение initData приходит из адаптера в рантайме: в коде и фикстурах
       // не должно быть ни готовой строки, ни её характерных полей.
       expect(entry.text, entry.path).not.toMatch(/query_id=|auth_date=|hash=/);
       expect(entry.text, entry.path).not.toMatch(
         /initData\s*[:=]\s*["'`][^"'`]+["'`]/,
       );
+    }
+  });
+
+  it("сканер значений не вакуумный: шаблоны ловят характерные формы", () => {
+    const samples: Record<(typeof SECRET_NAMES)[number], string> = {
+      TELEGRAM_BOT_TOKEN: `${"1".repeat(10)}:${"A".repeat(35)}`,
+      GEMINI_API_KEY: `AIza${"A".repeat(35)}`,
+      GROQ_API_KEY: `gsk_${"A".repeat(24)}`,
+      DATABASE_URL: `postgres://user:${"A".repeat(12)}@db.example.test/app`,
+    };
+    for (const { name, pattern } of SECRET_VALUE_PATTERNS) {
+      expect(pattern.test(samples[name]), name).toBe(true);
     }
   });
 
@@ -180,7 +253,14 @@ describe("исходники UI: границы адаптера и безопа
   });
 });
 
-describe("собранный клиентский бандл", () => {
+/**
+ * Настоящий `vite build` включается `SOFIA_TEST_BUILD=1`; его выставляет
+ * `npm test`, поэтому штатный прогон гейтов сканирует и сборку, а
+ * `npm run test:build` делает то же только для этого файла.
+ */
+const RUN_BUNDLE_GATE = process.env["SOFIA_TEST_BUILD"] === "1";
+
+describe.skipIf(!RUN_BUNDLE_GATE)("собранный клиентский бандл", () => {
   let outDir = "";
 
   beforeAll(() => {
@@ -228,9 +308,7 @@ describe("собранный клиентский бандл", () => {
       .map((path) => ({ path, text: readText(path) }));
 
     for (const { path, text } of bundle) {
-      for (const secret of SECRET_NAMES) {
-        expect(text, `${path}: ${secret}`).not.toContain(secret);
-      }
+      expectNoSecrets(text, path);
       expect(text, path).not.toMatch(/telegram-web-app|telegram\.org|@telegram-apps/);
       // Живое значение initData приходит из WebApp в рантайме: в бандле нет
       // ни характерных полей строки, ни непустой константы initData.

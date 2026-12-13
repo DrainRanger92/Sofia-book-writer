@@ -423,3 +423,24 @@ describe("экран «Правка главы»: активация и ошиб
     expect(await screen.findByRole("tab", { name: "Текстом" })).toBeInTheDocument();
   });
 });
+
+describe("экран «Правка главы»: загрузка", () => {
+  it("показывает «Загрузка главы…», пока глава не прочитана", async () => {
+    const server = createServer();
+    const gate = deferred<void>();
+    const fetchChapter = server.fetch;
+    server.fetch = async (input, init) => {
+      await gate.promise;
+      return fetchChapter(input, init);
+    };
+
+    renderEdit({ server });
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Загрузка главы…");
+    expect(screen.queryByRole("tab", { name: "Текстом" })).toBeNull();
+
+    gate.resolve();
+    expect(await screen.findByRole("tab", { name: "Текстом" })).toBeInTheDocument();
+    expect(screen.queryByText("Загрузка главы…")).toBeNull();
+  });
+});

@@ -10,7 +10,7 @@ import {
   FakeEditServer,
   type FakeEditServerOptions,
 } from "../test/edit-fakes";
-import { apiError } from "../test/fakes";
+import { apiError, deferred } from "../test/fakes";
 
 /**
  * Компонентные тесты экрана «Предпросмотр правки» (T-015).
@@ -286,5 +286,29 @@ describe("экран «Предпросмотр правки»: решение",
     // Экран не ушёл с предпросмотра и не потерял данные.
     expect(screen.getByText(preview.summary)).toBeInTheDocument();
     expect(fragmentBlocks()).toHaveLength(2);
+  });
+});
+
+describe("экран «Предпросмотр правки»: загрузка", () => {
+  it("показывает «Загружаю предпросмотр…», пока правка не пришла", async () => {
+    const server = createServer();
+    seedPreview(server);
+    const gate = deferred<void>();
+    const fetchEdit = server.fetch;
+    server.fetch = async (input, init) => {
+      await gate.promise;
+      return fetchEdit(input, init);
+    };
+
+    renderPreview({ server });
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Загружаю предпросмотр…",
+    );
+
+    gate.resolve();
+    expect(
+      await screen.findByRole("button", { name: "Применить" }),
+    ).toBeInTheDocument();
   });
 });

@@ -239,6 +239,12 @@ web/
     test/edit-fakes.ts   # фейковый сервер правок (предпросмотр, apply/reject/undo)
                          # и загрузчик голосовой инструкции
     test/edit-render.tsx # рендер экранов правки и предпросмотра без сети
+    test/hygiene.ts      # обёртки таймеров/XHR/MediaRecorder, сброс QueryClient,
+                         # фейковые часы до useRealTimers и провал на console.error
+                         # (+ stderr и возврат оригинала) (T-018)
+    test/ui-gates.test.tsx    # шесть экранов, их it-тесты состояний и initData
+                              # не в DOM/консоли (T-018)
+    test/hygiene.test.ts # проверка самой гигиены тестов (T-018)
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -246,9 +252,38 @@ web/
 `dangerouslySetInnerHTML`; тексты интерфейса на русском. `web/dist/` собирается
 `vite build`, указан в `app/.gitignore`, раздаётся сервером из `TMA_STATIC_DIR`
 (по умолчанию `./web/dist`). Тесты UI — `web/src/**/*.test.ts(x)` (проект `web`
-в `vitest.config.ts`), сборка и границы адаптера — `test/web-build.test.ts`:
-`vite build` во временный каталог, имена секретных переменных, отсутствие
-Telegram SDK и значений `initData`.
+в `vitest.config.ts`), исходники и границы адаптера — `test/web-build.test.ts`
+(имена и характерные значения секретов, отсутствие Telegram SDK и `initData`),
+а настоящий `vite build` со сканом бандла входит в `npm test`
+(`SOFIA_TEST_BUILD=1`); `npm run test:build` запускает только этот гейт.
+
+UI-гейты (T-018). `npm test` запускает проекты `node` и `web`; компонентные
+тесты покрывают шесть экранов («Книги», «Главы», «Глава», «Диктовка»,
+«Правка» с предпросмотром, «Экспорт») и состояния loading/empty/error/pending
+с русскими текстами. `web/src/test/ui-gates.test.tsx` проверяет шесть экранов,
+их компонентные тесты, названия `it` для состояний (тело теста с `expect`, без
+`it.skip`/`it.todo`/`describe.skip`) и то, что `initData` не попадает в DOM и
+консоль. Запрет `innerHTML`/`dangerouslySetInnerHTML`,
+Telegram SDK только в `web/src/telegram/` и единственный читатель
+`window.Telegram.WebApp` (`telegram/adapter.ts`) — один источник истины
+`test/web-build.test.ts`, без дубля в UI-гейте.
+Тема light/dark из `themeParams` (при отсутствии `colorScheme` — по яркости
+`bg_color`), safe-area, 44×44 px и mobile-first 320–430 px проверяются
+`telegram/context.test.tsx`, `telegram/adapter.test.ts` и
+`styles/tokens.test.ts`. Гигиена (`test/setup.ts`, `test/hygiene.ts`): после
+каждого теста снимаются таймеры (фейковые — до пользовательского
+`vi.useRealTimers()`), обрываются XHR, возвращаются подменённые
+`XMLHttpRequest`/`MediaRecorder`/`fetch`, очищаются `QueryClient`-кэши, а
+`console.error` — провал теста, дубль в `stderr` и возврат оригинала после
+файла; саму гигиену проверяет `test/hygiene.test.ts`.
+`npm run build` собирает backend и UI, `npm run lint` — оба tsconfig,
+`npm run build:web`/`npm run dev:web` работают только с `web/`.
+`test/docs.test.ts` проверяет скрипты, пути, env-ключи, контрактные
+идентификаторы и разделы-контракты T-017 (команды запуска, long polling и
+health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чекбоксы
+пилота, DOCX в LibreOffice Writer) без привязки к точным фразам README, а
+`test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и в сборке
+(`npm test` собирает `vite build`).
 
 Экран «Книги» (T-007) берёт `ApiClient` из `ApiClientProvider`, поэтому
 компонентные тесты и будущая оболочка подменяют клиент целиком: `fetchImpl`
@@ -426,7 +461,8 @@ npm run dev:web        # Vite UI на 127.0.0.1:5173 с proxy /api → 127.0.0.1
 npm run build          # build:backend (tsc + SQL в dist/) + build:web (vite build → web/dist)
 npm run build:web      # только UI: vite build web
 npm start              # node dist/index.js (после build)
-npm test               # vitest run: проекты node и web, без сети, токенов и .env
+npm test               # vitest run: проекты node и web + скан бандла, без сети и токенов
+npm run test:build     # только гейт сборки: vite build во временный каталог + скан
 npm run lint           # tsc --noEmit + tsc -p web/tsconfig.json
 npm run migrate        # применить миграции (нужен DATABASE_URL)
 npm run latency        # p50/p95 по dictation_runs или --fixture <json>, цель 60 с

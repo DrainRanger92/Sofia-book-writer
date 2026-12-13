@@ -145,3 +145,46 @@ describe("адаптер Telegram: мост нативной оболочки", 
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("адаптер Telegram: тема из themeParams", () => {
+  it("выводит тёмную и светлую палитру из bg_color, если colorScheme не задан", () => {
+    const dark = createTelegramContext(
+      host({ themeParams: { bg_color: "#101010" } }),
+    );
+    expect(dark.colorScheme).toBe("dark");
+    expect(dark.themeParams).toEqual({ bg_color: "#101010" });
+
+    const light = createTelegramContext(
+      host({ themeParams: { bg_color: "#ffffff" } }),
+    );
+    expect(light.colorScheme).toBe("light");
+
+    // Короткая запись #rgb и запись без решётки тоже разбираются.
+    expect(
+      createTelegramContext(host({ themeParams: { bg_color: "#111" } })).colorScheme,
+    ).toBe("dark");
+    expect(
+      createTelegramContext(host({ themeParams: { bg_color: "fafafa" } })).colorScheme,
+    ).toBe("light");
+  });
+
+  it("colorScheme важнее themeParams, а неизвестный фон даёт светлую тему", () => {
+    const context = createTelegramContext(
+      host({ colorScheme: "light", themeParams: { bg_color: "#000000" } }),
+    );
+    expect(context.colorScheme).toBe("light");
+
+    for (const bg_color of ["", "not-a-color", "#12345", "#gggggg"]) {
+      expect(
+        createTelegramContext(host({ themeParams: { bg_color } })).colorScheme,
+      ).toBe("light");
+    }
+  });
+
+  it("мост нативной оболочки тоже выводит тему из themeParams", () => {
+    const context = createTelegramContext({
+      __SOFIA_NATIVE__: { themeParams: { bg_color: "#1b1b1b" } },
+    });
+    expect(context.colorScheme).toBe("dark");
+  });
+});

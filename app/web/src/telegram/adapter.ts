@@ -106,8 +106,45 @@ function asInset(value: unknown): number {
   return Number.isFinite(numeric) && numeric > 0 ? Math.min(Math.round(numeric), 400) : 0;
 }
 
-function asColorScheme(value: unknown): TelegramColorScheme {
-  return value === "dark" ? "dark" : "light";
+function asColorScheme(value: unknown): TelegramColorScheme | undefined {
+  return value === "dark" || value === "light" ? value : undefined;
+}
+
+/**
+ * Тема из `themeParams.bg_color`, когда Telegram не прислал `colorScheme`
+ * (нативная оболочка и старые WebView). Яркость считается по sRGB-каналам:
+ * тёмный фон — тёмная палитра, светлый — светлая.
+ */
+function inferColorScheme(
+  themeParams: Readonly<Record<string, string>>,
+): TelegramColorScheme | undefined {
+  const background = themeParams["bg_color"];
+  const match = background
+    ? /^#?([0-9a-f]{6}|[0-9a-f]{3})$/iu.exec(background.trim())
+    : null;
+  if (!match?.[1]) {
+    return undefined;
+  }
+  const hex =
+    match[1].length === 3
+      ? [...match[1]].map((char) => `${char}${char}`).join("")
+      : match[1];
+  const red = Number.parseInt(hex.slice(0, 2), 16);
+  const green = Number.parseInt(hex.slice(2, 4), 16);
+  const blue = Number.parseInt(hex.slice(4, 6), 16);
+  if (![red, green, blue].every((channel) => Number.isFinite(channel))) {
+    return undefined;
+  }
+  const luminance = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  return luminance < 0.5 ? "dark" : "light";
+}
+
+/** Палитра: `colorScheme` Telegram, затем яркость `themeParams`, затем light. */
+function resolveColorScheme(
+  colorScheme: unknown,
+  themeParams: Readonly<Record<string, string>>,
+): TelegramColorScheme {
+  return asColorScheme(colorScheme) ?? inferColorScheme(themeParams) ?? "light";
 }
 
 function asThemeParams(
@@ -155,10 +192,11 @@ function botUrl(username: string): string | null {
 
 function fromWebApp(webApp: TelegramWebAppLike, host: TelegramHost): TelegramContext {
   const backButton = webApp.BackButton;
+  const themeParams = asThemeParams(webApp.themeParams);
   return {
     initData: asString(webApp.initData),
-    colorScheme: asColorScheme(webApp.colorScheme),
-    themeParams: asThemeParams(webApp.themeParams),
+    colorScheme: resolveColorScheme(webApp.colorScheme, themeParams),
+    themeParams,
     safeArea: asSafeArea(webApp.safeAreaInset, webApp.contentSafeAreaInset),
     ready: () => {
       webApp.ready?.();
@@ -200,10 +238,11 @@ function fromWebApp(webApp: TelegramWebAppLike, host: TelegramHost): TelegramCon
 }
 
 function fromBridge(bridge: SofiaNativeBridge): TelegramContext {
+  const themeParams = asThemeParams(bridge.themeParams);
   return {
     initData: asString(bridge.initData),
-    colorScheme: asColorScheme(bridge.colorScheme),
-    themeParams: asThemeParams(bridge.themeParams),
+    colorScheme: resolveColorScheme(bridge.colorScheme, themeParams),
+    themeParams,
     safeArea: asSafeArea(bridge.safeArea),
     ready: () => {
       bridge.ready?.();
