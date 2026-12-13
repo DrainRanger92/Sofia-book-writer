@@ -58,6 +58,23 @@ describe("вёрстка компонентов", () => {
     expect(COMPONENTS).toContain("@media (min-width: 380px)");
   });
 
+  it("прокручивает длинный фрагмент правки, но не обрезает данные", () => {
+    // Критерий T-015: фрагмент «до/после» прокручивается внутри блока, а не
+    // обрезается; переводы строк сохранены, полный текст главы — на возврате.
+    expect(COMPONENTS).toMatch(
+      /\.edit-preview__fragment-text\s*\{[^}]*white-space:\s*pre-wrap/s,
+    );
+    expect(COMPONENTS).toMatch(
+      /\.edit-preview__fragment-text\s*\{[^}]*max-height:[^;]+;/s,
+    );
+    expect(COMPONENTS).toMatch(
+      /\.edit-preview__fragment-text\s*\{[^}]*overflow-y:\s*auto/s,
+    );
+    expect(COMPONENTS).not.toMatch(
+      /\.edit-preview__fragment-text\s*\{[^}]*(overflow:\s*hidden|text-overflow)/s,
+    );
+  });
+
   it("сохраняет переводы строк в тексте главы и не обрезает его", () => {
     // Критерий T-009: длинный текст доступен целиком, `white-space: pre-wrap`.
     expect(COMPONENTS).toMatch(

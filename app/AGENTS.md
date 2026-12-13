@@ -42,6 +42,9 @@ Postgres-схема и книги, а также Telegram-бот с команд
 мини-приложению, — T-013. Экран «Диктовка» TMA: запись голоса с таймером и
 лимитом 10 минут, отмена, прогресс загрузки, «Расшифровываю…», текстовая
 диктовка, результат в главе и отложенный текст с выбором главы — T-014.
+Экран «Правка главы» с инструкцией голосом или текстом, предпросмотр `summary`
+и фрагмента «до/после», решение и отмена последней правки на экране «Глава» —
+T-015.
 
 ## Стек
 
@@ -197,23 +200,33 @@ web/
     telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
     api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
     api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
-                        # useDictationApi/useSessionApi
+                        # useDictationApi/useSessionApi/useEditsApi
     api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
     api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
     api/dictation.ts    # текстовая диктовка, отложенный текст и его применение
+    api/edits.ts        # инструкция текстом, предпросмотр, apply/reject/undo
+                        # правки и обязательный Idempotency-Key инструкции
     api/session.ts      # GET /api/session: имя бота для голосового fallback
     api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
     components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
     screens/            # books (T-007), chapters (T-008), chapter (T-009),
-                        # dictation (T-014), edit, edit-preview, export,
-                        # open-from-bot
+                        # dictation (T-014), edit (T-015), edit-preview (T-015),
+                        # export, open-from-bot
     styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
-                        # components.css (.chapter-view__text — pre-wrap, без обрезки)
-    lib/validation.ts   # названия книги и главы 1…200 символов, русские тексты как у API
+                        # components.css (.chapter-view__text — pre-wrap, без обрезки;
+                        # .edit-preview__fragment-text — прокрутка без обрезки)
+    lib/books-cache.ts  # активная книга в ["books"] после activate на экранах
+                        # диктовки, правки и главы
+    lib/validation.ts   # названия книги и главы 1…200 символов, инструкция правки
+                        # 1…2000 символов, русские тексты как у API
+                        # (паритет — test/validation-text-parity.test.ts)
     lib/errors.ts       # describeError/isNotFound: русский текст ошибки и 404 без повтора
     lib/words.ts        # объём в словах (1 слово, 2 слова, 5 слов), как на сервере
     lib/uuid.ts         # проверка id из URL и Idempotency-Key (UUID v4)
+    lib/edit-chapter.ts # подсказка «правка → глава» в sessionStorage: reject
+                        # не возвращает chapterId, а возврат должен вести в главу;
+                        # не больше 20 записей на вкладку
     media/recorder.ts   # MediaRecorder-порт: MIME по поддержке, 32 кбит/с, моно,
                         # лимит 600 с и предупреждение на 570 с
     test/setup.ts       # jsdom, jest-dom, cleanup
@@ -221,6 +234,9 @@ web/
                         # back-кнопка для компонентных тестов
     test/dictation-fakes.ts  # фейковые сервер диктовки, MediaRecorder и AudioUploader
     test/dictation-render.tsx # рендер экрана диктовки без сети и микрофона
+    test/edit-fakes.ts   # фейковый сервер правок (предпросмотр, apply/reject/undo)
+                         # и загрузчик голосовой инструкции
+    test/edit-render.tsx # рендер экранов правки и предпросмотра без сети
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -279,8 +295,11 @@ Telegram SDK и значений `initData`.
 не ограничивается и данные не обрезаются — длинная глава прокручивается
 страницей (это же проверяет `styles/tokens.test.ts`). Полей ручного
 редактирования нет и экран только для чтения; действие «Диктовать» ведёт на
-экран диктовки (T-014), а «Правка голосом» и «Экспорт» появятся вместе с T-015
-и T-016 — мёртвых кнопок в текущем инкременте нет. Пустой и
+экран диктовки (T-014), «Правка голосом» — на экран инструкции, а «Отменить
+последнюю правку» вызывает `POST /api/edits/undo` (T-015). Перед отменой
+сначала делается активной книга главы, если она не активна, а затем глава из
+URL: сервер ищет правку в активной главе активной книги, поэтому одной
+активации главы мало. Пустой и
 пробельный текст дают «Глава пока пустая», загрузка — «Загрузка главы…», сбой —
 русский текст с кнопкой «Повторить», а чужой/несуществующий `chapterId` —
 «Не найдено.» без названий, текста и id и без повтора (`lib/errors.ts`).
@@ -320,6 +339,50 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 `AudioUploader` и сервер диктовки, без сети) и `web/src/media/recorder.test.ts`
 (MIME, битрейт, моно, отмена, пустая запись); CSS таймера, прогресса и
 результата — `styles/components.css`.
+
+Экран «Правка главы» (T-015, `web/src/screens/EditScreen.tsx`) открывается по
+`/chapters/:chapterId/edit` и после чтения главы делает её активной: сначала
+`POST /api/books/:bookId/activate`, если книга не активна, затем
+`POST /api/chapters/:chapterId/activate` — план правки строится для активной
+главы, поэтому ссылка из заголовка без активации отменила бы или изменила другую
+главу. Инструкция принимается двумя вкладками: «Голосом» (`MediaRecorder` за
+портом `media/recorder.ts` → `AudioUploader` на `POST /api/edits/audio` с
+`Content-Type`, `X-Audio-Duration-Sec`, прогрессом и `abort`) и «Текстом»
+(`Field` с пределом 2000 символов и `POST /api/edits/text`). Оба запроса идут
+под одним `Idempotency-Key` на попытку: ключ сбрасывается при изменении
+инструкции и после успеха, поэтому повтор после обрыва получает ту же правку, а
+не вторую. Пока сервер отвечает, видно «Готовлю правку…», а после ответа экран
+запоминает главу правки (`lib/edit-chapter.ts`) и открывает `/edits/:editId`.
+Ошибка ASR/LLM (`502 asr_failed`/`planning_failed`), `409 busy` («Дождитесь
+окончания обработки.») и сетевой сбой показываются русским текстом: запись или
+введённый текст остаются на месте, «Повторить» отправляет их повторно с тем же
+ключом. «Отменить запись» очищает Blob и не вызывает API; уход с экрана
+останавливает запись, обрывает загрузку и текстовую инструкцию (поздний ответ
+не открывает предпросмотр), а переключение вкладки сбрасывает ошибку и
+«Повторить» прошлого способа. Проверки — `EditScreen.test.tsx` на
+фейковом сервере правок (`test/edit-fakes.ts`), запись — `FakeMediaRecorder` из
+`test/dictation-fakes.ts`.
+
+Экран «Предпросмотр правки» (T-015, `web/src/screens/EditPreviewScreen.tsx`)
+открывается по `/edits/:editId` и восстанавливает предпросмотр из
+`GET /api/edits/:editId`: `summary`, название главы и затронутый фрагмент
+«до/после». Сервер пересчитывает фрагмент по сохранённому плану (ADR-023),
+поэтому перезагрузка страницы не теряет правку, а чужая/несуществующая правка
+даёт «Не найдено.» без названий, текста и id и без «Повторить». «Применить»
+вызывает `POST /api/edits/:editId/apply`, кладёт главу и объём в
+`["chapter", id]`/`["structure", bookId]` и возвращает на `/chapters/:chapterId`
+(глава приходит в ответе, поэтому второго `GET` нет); «Отменить» вызывает
+`reject`, текст главы не меняется, и возврат ведёт в ту же главу по подсказке
+из `sessionStorage` (правку, открытую по прямой ссылке, возвращает к `/books`).
+Устаревший план и повторное решение (`409 edit_stale`/`edit_already_decided`)
+показываются русским текстом, не теряют `summary` и фрагмент, не блокируют
+возврат и предлагают «Построить правку заново». Фрагмент выводится двумя
+блоками `.edit-preview__fragment-text` с `white-space: pre-wrap` и прокруткой
+внутри блока (`max-height`/`overflow-y` в `styles/components.css`), поэтому
+длинный абзац не обрезается, а полный текст главы доступен по возврату.
+Проверки — `EditPreviewScreen.test.tsx`: загрузка, перезагрузка, длинный
+фрагмент, «Применить» с обновлением главы, «Отменить» без изменения текста,
+stale, повторное решение, отказ с ошибкой и чужой id; сеть не используется.
 
 ## Команды
 
@@ -640,6 +703,18 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `edit_id` неотличим от несуществующего; callback `edit:confirm|cancel:<uuid>`
   не содержит владельца. Предпросмотр режется по операциям и укладывается в
   4096 символов Telegram; в логи идут только статусы, число операций и объёмы.
+- Правки в TMA (T-015): экраны `/chapters/:chapterId/edit` и `/edits/:editId`
+  работают только через `EditsApi` (`web/src/api/edits.ts`) поверх
+  `ApiClientProvider`, поэтому компонентные тесты не выходят в сеть. Инструкция
+  голосом идёт тем же `AudioUploader`, что и диктовка, но на
+  `POST /api/edits/audio`; `Idempotency-Key` один на попытку и сбрасывается при
+  изменении инструкции. Решение принимает только `apply`/`reject`; `reject` не
+  возвращает `chapterId`, поэтому экран правки кладёт его в `sessionStorage`
+  (`lib/edit-chapter.ts`), чтобы возврат после перезагрузки вёл в ту же главу.
+  Перед `/api/edits/undo` экран «Глава» делает активной книгу главы (если она
+  не активна), а затем саму главу из URL: сервер ищет правку в активной главе
+  активной книги, поэтому одной активации главы мало; ответ обновляет
+  `["chapter", id]`/`["structure", bookId]` без второго `GET`.
 - Отмена правки (T-011): `/undo` находит последнюю применённую правку активной
   главы (более ранняя, перекрытая отменой, не выбирается) и восстанавливает
   `before_text`; статус становится `undone`, ставится `undone_at`. Отмена

@@ -641,3 +641,170 @@ textarea.field__control {
   font-size: var(--font-size-md);
   font-weight: 600;
 }
+
+/* Экран «Правка главы»: способ инструкции, таймер записи, состояние обработки. */
+.edit__chapter {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.edit__tabs {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+
+.edit__tab {
+  flex: 1 1 0;
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.edit__tab[aria-selected="true"],
+.edit__tab--active {
+  border-color: var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.edit__tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.edit__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+/* `display: flex` выше перебивает пользовательское `[hidden]`, поэтому
+   скрытая вкладка выключается явно: у неактивной панели нет ни фокуса, ни
+   собственного места в дереве доступности. */
+.edit__panel[hidden] {
+  display: none;
+}
+
+.edit__panel-title {
+  margin: 0;
+  font-size: var(--font-size-md);
+  font-weight: 600;
+}
+
+.edit__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.edit__timer {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.edit__sending {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Экран «Предпросмотр правки»: summary и фрагмент «до/после». */
+.edit-preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.edit-preview__title {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.edit-preview__summary {
+  margin: 0;
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+}
+
+.edit-preview__meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.edit-preview__fragment {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.edit-preview__fragment-part {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.edit-preview__fragment-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.edit-preview__fragment-text {
+  margin: 0;
+  /* Длинный фрагмент прокручивается внутри блока, но данные не обрезаются:
+     сервер отдаёт абзац целиком, а полный текст главы доступен по возврату. */
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
+.edit-preview__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.edit-preview__actions > .button {
+  flex: 1 1 auto;
+}
+
+.edit-preview__hint {
+  margin: 0;
+}

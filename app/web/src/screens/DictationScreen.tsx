@@ -36,8 +36,6 @@ import {
 import { Link, useParams } from "react-router-dom";
 import type {
   ApiChapterText,
-  BookResponse,
-  BooksResponse,
   ChapterActivatedResponse,
   ChapterStructure,
   ChapterTextResponse,
@@ -61,6 +59,7 @@ import {
   Screen,
   Toast,
 } from "../components";
+import { putActivatedBook } from "../lib/books-cache";
 import { describeError, isNotFound } from "../lib/errors";
 import { newIdempotencyKey } from "../lib/uuid";
 import { wordsLabel } from "../lib/words";
@@ -1019,24 +1018,6 @@ function describeDictationError(error: unknown, fallback: string): string {
 
 function isAborted(error: unknown): boolean {
   return error instanceof ApiError && error.code === "aborted";
-}
-
-/** Активная книга автора: список книг в кэше сразу показывает новый выбор. */
-function putActivatedBook(
-  queryClient: QueryClient,
-  activated: BookResponse,
-): void {
-  queryClient.setQueryData<BooksResponse>(queryKeys.books, (previous) =>
-    previous
-      ? {
-          books: previous.books.map((book) => ({
-            ...book,
-            isActive: book.id === activated.activeBookId,
-          })),
-          activeBookId: activated.activeBookId,
-        }
-      : previous,
-  );
 }
 
 /**

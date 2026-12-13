@@ -34,6 +34,39 @@ const fakeClient = (): ApiClient =>
           chapters: [],
           totalWords: 0,
         });
+      } else if (/^\/api\/chapters\/[^/]+\/activate$/u.test(url)) {
+        body = JSON.stringify({
+          structure: {
+            book: {
+              id: BOOK_ID,
+              title: "Тестовая книга",
+              isActive: true,
+              createdAt: "2026-02-14T10:00:00.000Z",
+            },
+            activeChapterId: CHAPTER_ID,
+            chapters: [
+              {
+                id: CHAPTER_ID,
+                title: "Тестовая глава",
+                position: 0,
+                wordCount: 2,
+              },
+            ],
+            totalWords: 2,
+          },
+          activeChapterId: CHAPTER_ID,
+        });
+      } else if (/^\/api\/edits\/[^/]+$/u.test(url)) {
+        body = JSON.stringify({
+          editId: EDIT_ID,
+          chapterTitle: "Тестовая глава",
+          summary: "Сократить первый абзац.",
+          fragment: {
+            paragraphIndex: 0,
+            before: "Текст главы.",
+            after: "Текст.",
+          },
+        });
       } else if (/^\/api\/chapters\/[^/]+$/u.test(url)) {
         body = JSON.stringify({
           book: {
@@ -149,9 +182,11 @@ describe("маршруты мини-приложения", () => {
   it("открывает правку главы и предпросмотр правки", async () => {
     await open(PATHS.edit(CHAPTER_ID));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Правка голосом" }),
+      await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Назад" })).toHaveAttribute(
+    // Глава из URL активируется: инструкция относится именно к ней.
+    expect(await screen.findByRole("tab", { name: "Текстом" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
       "href",
       PATHS.chapter(CHAPTER_ID),
     );
@@ -162,6 +197,7 @@ describe("маршруты мини-приложения", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
     ).toBeInTheDocument();
+    expect(await screen.findByText("Сократить первый абзац.")).toBeInTheDocument();
   });
 
   it("открывает экспорт", async () => {

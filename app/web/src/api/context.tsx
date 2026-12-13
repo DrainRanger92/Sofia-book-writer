@@ -11,6 +11,7 @@ import { createBooksApi, type BooksApi } from "./books";
 import { createChaptersApi, type ChaptersApi } from "./chapters";
 import { api, type ApiClient } from "./client";
 import { createDictationApi, type DictationApi } from "./dictation";
+import { createEditsApi, type EditsApi } from "./edits";
 import { createSessionApi, type SessionApi } from "./session";
 
 const ApiClientContext = createContext<ApiClient | null>(null);
@@ -56,4 +57,10 @@ export function useDictationApi(): DictationApi {
 export function useSessionApi(): SessionApi {
   const client = useApiClient();
   return useMemo(() => createSessionApi(client), [client]);
+}
+
+/** API правок (предпросмотр, решение и отмена) поверх клиента из контекста. */
+export function useEditsApi(): EditsApi {
+  const client = useApiClient();
+  return useMemo(() => createEditsApi(client), [client]);
 }

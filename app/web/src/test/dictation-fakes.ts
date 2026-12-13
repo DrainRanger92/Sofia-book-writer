@@ -76,6 +76,8 @@ export interface RecordedCall {
   url: string;
   headers: Headers;
   body: string | null;
+  /** Сигнал отмены запроса: тест проверяет, что уход с экрана его оборвал. */
+  signal?: AbortSignal | null;
 }
 
 export interface FakeDictationServerOptions {
@@ -291,19 +293,20 @@ export interface UploaderCall {
 
 /**
  * Фейковый загрузчик аудио: запрос не уходит в XHR, а ждёт команды теста.
- * Прогресс, успех, ошибка и `abort` управляются методами класса.
+ * Прогресс, успех, ошибка и `abort` управляются методами класса. Ответ
+ * произвольный: диктовка отдаёт `DictationResponse`, правка — предпросмотр.
  */
 export class FakeUploader implements AudioUploader {
   readonly calls: UploaderCall[] = [];
   private readonly pending: Array<{
-    resolve: (value: DictationResponse) => void;
+    resolve: (value: unknown) => void;
     reject: (reason?: unknown) => void;
   }> = [];
 
   upload<T>(request: UploadRequestOptions): UploadHandle<T> {
     const call: UploaderCall = { request, aborted: false };
     this.calls.push(call);
-    const gate: Deferred<DictationResponse> = deferred<DictationResponse>();
+    const gate: Deferred<unknown> = deferred<unknown>();
     this.pending.push({
       resolve: (value) => {
         gate.resolve(value);
@@ -341,7 +344,7 @@ export class FakeUploader implements AudioUploader {
     });
   }
 
-  succeed(body: DictationResponse): void {
+  succeed(body: unknown): void {
     this.pending.at(-1)?.resolve(body);
   }
 

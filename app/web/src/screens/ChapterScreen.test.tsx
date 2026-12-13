@@ -18,6 +18,13 @@ import {
   type ControllableTelegram,
   type Deferred,
 } from "../test/fakes";
+import {
+  testBook,
+  testChapter,
+  type RecordedCall,
+  type TestBook,
+  type TestChapter,
+} from "../test/dictation-fakes";
 import { TelegramProvider } from "../telegram/context";
 
 /**
@@ -34,47 +41,22 @@ const BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
 const OTHER_CHAPTER_ID = "33333333-3333-4333-8333-333333333333";
 
-interface TestBook {
-  id: string;
-  title: string;
-  isActive: boolean;
-  createdAt: string;
-}
-
-interface TestChapter {
-  id: string;
-  title: string;
-  position: number;
-  text: string;
-  wordCount: number;
-}
-
-const testBook = (id: string, title: string): TestBook => ({
-  id,
-  title,
-  isActive: true,
-  createdAt: "2026-02-14T10:00:00.000Z",
-});
-
-const testChapter = (overrides: Partial<TestChapter> = {}): TestChapter => ({
-  id: CHAPTER_ID,
-  title: "Начало",
-  position: 0,
-  text: "Первая строка.\nВторая строка.",
-  wordCount: 4,
-  ...overrides,
-});
-
-interface RecordedCall {
-  method: string;
-  url: string;
-  headers: Headers;
-}
+/** Глава с текстом по умолчанию; фикстуры книги и главы — общие с T-014. */
+const chapter = (overrides: Partial<TestChapter> = {}): TestChapter =>
+  testChapter(CHAPTER_ID, "Начало", {
+    text: "Первая строка.\nВторая строка.",
+    wordCount: 4,
+    ...overrides,
+  });
 
 interface ServerOptions {
   /** `null` — главы нет у автора: любой запрос получает одинаковый `404`. */
   book?: TestBook | null;
   chapter?: TestChapter | null;
+  /** Активная глава книги: `null` — перед отменой правки её надо активировать. */
+  activeChapterId?: string | null;
+  /** Итог отмены правки по умолчанию: без него текст главы не меняется. */
+  undoResult?: { text: string; wordCount: number } | null;
 }
 
 const notFound = (): Response => apiError(404, "not_found", "Не найдено.");
@@ -88,14 +70,29 @@ class FakeChapterServer {
   readonly book: TestBook | null;
   readonly chapter: TestChapter | null;
   readonly calls: RecordedCall[] = [];
+  activeChapterId: string | null;
+  /** Итог отмены правки: новый текст и объём главы. */
+  undoResult: { text: string; wordCount: number } | null;
   /** Подмена ответа текста: ошибка сети, 401 или задержка. */
   textOverride: (() => Promise<Response> | Response) | null = null;
+  /** Подмена ответа отмены правки: `chapter_changed`, `nothing_to_undo` и т. п. */
+  undoOverride: (() => Promise<Response> | Response) | null = null;
   /** Пока не разрешена, `GET /api/chapters/:id` не отвечает. */
   gate: Deferred<void> | null = null;
+
+  /** Запросы к указанному пути: удобно считать вызовы отмены и активации. */
+  callsTo(path: string): RecordedCall[] {
+    return this.calls.filter((call) => call.url === path);
+  }
 
   constructor(options: ServerOptions = {}) {
     this.book = options.book ?? null;
     this.chapter = options.chapter ?? null;
+    this.activeChapterId =
+      options.activeChapterId === undefined
+        ? (this.chapter?.id ?? null)
+        : options.activeChapterId;
+    this.undoResult = options.undoResult ?? null;
   }
 
   fetch = async (
@@ -104,7 +101,12 @@ class FakeChapterServer {
   ): Promise<Response> => {
     const url = String(input);
     const method = init?.method ?? "GET";
-    this.calls.push({ method, url, headers: new Headers(init?.headers) });
+    this.calls.push({
+      method,
+      url,
+      headers: new Headers(init?.headers),
+      body: null,
+    });
 
     const chapterRequest = /^\/api\/chapters\/([^/]+)$/u.exec(url);
     if (chapterRequest && method === "GET") {
@@ -125,6 +127,45 @@ class FakeChapterServer {
       return jsonResponse(this.structureResponse());
     }
 
+    const activateBookRequest = /^\/api\/books\/([^/]+)\/activate$/u.exec(url);
+    if (activateBookRequest && method === "POST") {
+      if (!this.book || this.book.id !== activateBookRequest[1]) {
+        return notFound();
+      }
+      this.book.isActive = true;
+      return jsonResponse({ book: { ...this.book }, activeBookId: this.book.id });
+    }
+
+    const activateRequest = /^\/api\/chapters\/([^/]+)\/activate$/u.exec(url);
+    if (activateRequest && method === "POST") {
+      if (!this.chapter || this.chapter.id !== activateRequest[1]) {
+        return notFound();
+      }
+      this.activeChapterId = this.chapter.id;
+      return jsonResponse({
+        structure: this.structureResponse(),
+        activeChapterId: this.chapter.id,
+      });
+    }
+
+    if (url === "/api/edits/undo" && method === "POST") {
+      if (this.undoOverride) {
+        return this.undoOverride();
+      }
+      if (!this.chapter) {
+        return notFound();
+      }
+      if (this.undoResult) {
+        this.chapter.text = this.undoResult.text;
+        this.chapter.wordCount = this.undoResult.wordCount;
+      }
+      return jsonResponse({
+        kind: "undone",
+        chapter: { ...this.chapter },
+        restoredWords: this.chapter.wordCount,
+      });
+    }
+
     return notFound();
   };
 
@@ -135,7 +176,7 @@ class FakeChapterServer {
     return jsonResponse({
       book: { ...this.book },
       chapter: { ...this.chapter },
-      activeChapterId: this.chapter.id,
+      activeChapterId: this.activeChapterId,
     });
   }
 
@@ -156,7 +197,7 @@ class FakeChapterServer {
       : [];
     return {
       book: { ...this.book },
-      activeChapterId: this.chapter?.id ?? null,
+      activeChapterId: this.activeChapterId,
       chapters,
       totalWords: this.chapter?.wordCount ?? 0,
     };
@@ -221,7 +262,7 @@ describe("экран «Глава»: чтение", () => {
   it("загружает главу и показывает книгу, название, объём и полный текст", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({
+      chapter: chapter({
         title: "Глава 1. Начало",
         position: 2,
         text: "Первая строка.\n\nВторая строка.",
@@ -253,16 +294,23 @@ describe("экран «Глава»: чтение", () => {
     expect(call?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
     expect(call?.url).not.toMatch(/owner|author|user/u);
 
-    // Только чтение: ни полей ввода, ни редактируемых блоков, ни кнопок
-    // (действия «Правка» и «Экспорт» появятся вместе с T-015 и T-016).
+    // Только чтение: полей ввода и редактируемых блоков нет. Действия ведут
+    // на свои экраны (T-014, T-015), а не редактируют текст на месте.
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(document.querySelector("[contenteditable]")).toBeNull();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
     // Действие «Диктовать» ведёт на экран диктовки (T-014).
     expect(screen.getByRole("link", { name: "Диктовать" })).toHaveAttribute(
       "href",
       `/chapters/${CHAPTER_ID}/dictate`,
     );
+    // «Правка голосом» открывает экран инструкции (T-015).
+    expect(screen.getByRole("link", { name: "Правка голосом" })).toHaveAttribute(
+      "href",
+      `/chapters/${CHAPTER_ID}/edit`,
+    );
+    expect(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    ).toBeEnabled();
   });
 
   it("длинный текст доступен целиком: 800 абзацев без обрезки", async () => {
@@ -274,7 +322,7 @@ describe("экран «Глава»: чтение", () => {
     const text = paragraphs.join("\n\n");
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Роман"),
-      chapter: testChapter({ title: "Длинная глава", text, wordCount: 6_400 }),
+      chapter: chapter({ title: "Длинная глава", text, wordCount: 6_400 }),
     });
 
     renderChapter(server);
@@ -297,7 +345,7 @@ describe("экран «Глава»: чтение", () => {
   it("пустой текст показывает пустое состояние вместо пустой области", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({ title: "Новая глава", text: "", wordCount: 0 }),
+      chapter: chapter({ title: "Новая глава", text: "", wordCount: 0 }),
     });
 
     renderChapter(server);
@@ -311,7 +359,7 @@ describe("экран «Глава»: чтение", () => {
     cleanup();
     const whitespaceServer = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({ title: "Новая глава", text: "  \n\t ", wordCount: 0 }),
+      chapter: chapter({ title: "Новая глава", text: "  \n\t ", wordCount: 0 }),
     });
     renderChapter(whitespaceServer);
 
@@ -337,7 +385,7 @@ describe("экран «Глава»: ошибки", () => {
     const user = userEvent.setup();
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({ title: "Начало" }),
+      chapter: chapter({ title: "Начало" }),
     });
     server.textOverride = () => Promise.reject(new TypeError("Failed to fetch"));
 
@@ -365,7 +413,7 @@ describe("экран «Глава»: ошибки", () => {
   it("чужая или несуществующая глава показывает «Не найдено.» без названий и id", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Чужая повесть"),
-      chapter: testChapter({ title: "Чужая глава" }),
+      chapter: chapter({ title: "Чужая глава" }),
     });
 
     renderChapter(server, { path: `/chapters/${OTHER_CHAPTER_ID}` });
@@ -399,7 +447,7 @@ describe("экран «Глава»: возврат", () => {
     // Ссылка в шапке.
     const firstServer = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({ title: "Начало" }),
+      chapter: chapter({ title: "Начало" }),
     });
     const telegram = renderChapter(firstServer);
 
@@ -423,7 +471,7 @@ describe("экран «Глава»: возврат", () => {
     cleanup();
     const secondServer = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: testChapter({ title: "Начало" }),
+      chapter: chapter({ title: "Начало" }),
     });
     const backTelegram = renderChapter(secondServer);
 
@@ -442,5 +490,211 @@ describe("экран «Глава»: возврат", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Главы" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("экран «Глава»: отмена последней правки", () => {
+  it("вызывает undo, показывает восстановленный текст и новый объём", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+      undoResult: { text: "Текст до правки.", wordCount: 4 },
+    });
+
+    renderChapter(server);
+
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    expect(await screen.findByText("Правка отменена. В главе снова 4 слова.")).toBeInTheDocument();
+    expect(screen.getByText("Позиция 1 · 4 слова")).toBeInTheDocument();
+    expect(textBlock().textContent).toBe("Текст до правки.");
+    expect(server.callsTo("/api/edits/undo")).toHaveLength(1);
+    // Глава уже активна: лишней активации нет.
+    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}/activate`)).toHaveLength(0);
+  });
+
+  it("перед отменой делает главу из URL активной", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+      activeChapterId: null,
+      undoResult: { text: "Возвращённый текст.", wordCount: 2 },
+    });
+
+    renderChapter(server);
+
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    await screen.findByText("Правка отменена. В главе снова 2 слова.");
+    expect(server.callsTo(`/api/books/${BOOK_ID}/activate`)).toHaveLength(0);
+    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}/activate`)).toHaveLength(1);
+    const activateIndex = server.calls.findIndex(
+      (call) => call.url === `/api/chapters/${CHAPTER_ID}/activate`,
+    );
+    const undoIndex = server.calls.findIndex((call) => call.url === "/api/edits/undo");
+    expect(activateIndex).toBeGreaterThanOrEqual(0);
+    expect(activateIndex).toBeLessThan(undoIndex);
+  });
+
+  it("в неактивной книге сначала активирует книгу, затем главу и только потом отменяет", async () => {
+    const user = userEvent.setup();
+    const book = testBook(BOOK_ID, "Повесть");
+    book.isActive = false;
+    const server = new FakeChapterServer({
+      book,
+      chapter: chapter({ title: "Начало" }),
+      activeChapterId: null,
+      undoResult: { text: "Возвращённый текст.", wordCount: 2 },
+    });
+
+    renderChapter(server);
+
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    await screen.findByText("Правка отменена. В главе снова 2 слова.");
+    const bookIndex = server.calls.findIndex(
+      (call) => call.url === `/api/books/${BOOK_ID}/activate`,
+    );
+    const chapterIndex = server.calls.findIndex(
+      (call) => call.url === `/api/chapters/${CHAPTER_ID}/activate`,
+    );
+    const undoIndex = server.calls.findIndex((call) => call.url === "/api/edits/undo");
+    expect(bookIndex).toBeGreaterThanOrEqual(0);
+    expect(bookIndex).toBeLessThan(chapterIndex);
+    expect(chapterIndex).toBeLessThan(undoIndex);
+    expect(book.isActive).toBe(true);
+    expect(textBlock().textContent).toBe("Возвращённый текст.");
+  });
+
+  it("неактивную книгу активирует, даже если глава в ней уже выбрана", async () => {
+    const user = userEvent.setup();
+    const book = testBook(BOOK_ID, "Повесть");
+    book.isActive = false;
+    const server = new FakeChapterServer({
+      book,
+      chapter: chapter({ title: "Начало" }),
+      undoResult: { text: "Возвращённый текст.", wordCount: 2 },
+    });
+
+    renderChapter(server);
+
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    await screen.findByText("Правка отменена. В главе снова 2 слова.");
+    expect(server.callsTo(`/api/books/${BOOK_ID}/activate`)).toHaveLength(1);
+    // Глава уже активна в книге: повторно её не выбираем.
+    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}/activate`)).toHaveLength(0);
+    expect(server.callsTo("/api/edits/undo")).toHaveLength(1);
+    expect(server.calls.at(-1)?.url).toBe("/api/edits/undo");
+  });
+
+  it("«глава изменилась» объясняет отказ и не трогает текст", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    server.undoOverride = () =>
+      apiError(
+        409,
+        "chapter_changed",
+        "Глава изменилась после правки. Отмена невозможна.",
+      );
+
+    renderChapter(server);
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    const before = textBlock().textContent;
+
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    expect(
+      await screen.findByText(
+        "Глава изменилась после правки. Отмена невозможна — текст остался прежним.",
+      ),
+    ).toBeInTheDocument();
+    expect(textBlock().textContent).toBe(before);
+  });
+
+  it("«нечего отменять» объясняет, что применённых правок нет", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    server.undoOverride = () => apiError(409, "nothing_to_undo", "Нечего отменять.");
+
+    renderChapter(server);
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    expect(
+      await screen.findByText("Нечего отменять: применённых правок нет."),
+    ).toBeInTheDocument();
+  });
+
+  it("«нет активной главы» подсказывает выбрать главу", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    server.undoOverride = () =>
+      apiError(409, "no_active_chapter", "Сначала выберите главу.");
+
+    renderChapter(server);
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    expect(
+      await screen.findByText("Сначала выберите главу, затем повторите отмену."),
+    ).toBeInTheDocument();
+  });
+
+  it("сетевая ошибка отмены показывает русский текст и не теряет главу", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    server.undoOverride = () => Promise.reject(new TypeError("Failed to fetch"));
+
+    renderChapter(server);
+    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    const before = textBlock().textContent;
+
+    await user.click(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    );
+
+    expect(
+      await screen.findByText("Нет соединения с сервером. Проверьте сеть."),
+    ).toBeInTheDocument();
+    expect(textBlock().textContent).toBe(before);
+    // Уведомление можно закрыть, текст остаётся на месте.
+    await user.click(screen.getByRole("button", { name: "Закрыть уведомление" }));
+    expect(screen.queryByText("Нет соединения с сервером. Проверьте сеть.")).toBeNull();
+    expect(textBlock().textContent).toBe(before);
   });
 });

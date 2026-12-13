@@ -6,9 +6,13 @@ import {
   CHAPTER_TITLE_REQUIRED_MESSAGE,
   CHAPTER_TITLE_SINGLE_LINE_MESSAGE,
   CHAPTER_TITLE_TOO_LONG_MESSAGE,
+  EDIT_INSTRUCTION_MAX_LENGTH,
+  EDIT_INSTRUCTION_REQUIRED_MESSAGE,
+  EDIT_INSTRUCTION_TOO_LONG_MESSAGE,
   TITLE_MAX_LENGTH,
   validateBookTitle,
   validateChapterTitle,
+  validateEditInstruction,
 } from "./validation";
 
 describe("валидация названия книги", () => {
@@ -94,6 +98,39 @@ describe("валидация названия главы", () => {
     // Эмодзи занимает две единицы UTF-16; предел — 200 символов.
     expect(validateChapterTitle("😀".repeat(TITLE_MAX_LENGTH)).ok).toBe(true);
     expect(validateChapterTitle("😀".repeat(TITLE_MAX_LENGTH + 1)).ok).toBe(false);
+  });
+});
+
+describe("валидация инструкции правки", () => {
+  it("принимает инструкцию 1…2000 символов после trim", () => {
+    expect(validateEditInstruction("Сократи первый абзац.")).toEqual({
+      ok: true,
+      value: "Сократи первый абзац.",
+    });
+    expect(validateEditInstruction("  переставь финал  ")).toEqual({
+      ok: true,
+      value: "переставь финал",
+    });
+    expect(
+      validateEditInstruction("а".repeat(EDIT_INSTRUCTION_MAX_LENGTH)).ok,
+    ).toBe(true);
+  });
+
+  it("не считает пробелы инструкцией и не теряет ввод", () => {
+    expect(validateEditInstruction("   ")).toEqual({
+      ok: false,
+      value: "",
+      error: EDIT_INSTRUCTION_REQUIRED_MESSAGE,
+    });
+  });
+
+  it("отклоняет инструкцию длиннее 2000 символов, сохраняя текст", () => {
+    const long = "а".repeat(EDIT_INSTRUCTION_MAX_LENGTH + 1);
+    expect(validateEditInstruction(long)).toEqual({
+      ok: false,
+      value: long,
+      error: EDIT_INSTRUCTION_TOO_LONG_MESSAGE,
+    });
   });
 });
 
