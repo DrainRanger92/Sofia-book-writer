@@ -47,14 +47,107 @@ export interface GeminiLlmDeps {
 /**
  * Результат одной попытки LLM. `ok` — получен текст ответа (для плана — JSON
  * строкой, его разбирает `domain/edit-plan.ts`); `retryable` — 429/5xx;
- * `fatal` — 4xx, сетевая ошибка, нечитаемый или пустой ответ; `timeout` —
- * провайдер не ответил за `LLM_TIMEOUT_MS`, повтора нет.
+ * `quota-exhausted` — 429 с признаками исчерпанной дневной квоты: повтор до
+ * сброса квоты бесполезен; `fatal` — 4xx, сетевая ошибка, нечитаемый или
+ * пустой ответ; `timeout` — провайдер не ответил за `LLM_TIMEOUT_MS`, повтора
+ * нет.
  */
 export type LlmAttempt =
   | { kind: "ok"; text: string }
   | { kind: "retryable"; status: number }
+  | { kind: "quota-exhausted"; status: number }
   | { kind: "fatal"; status: number | null; reason: string }
   | { kind: "timeout" };
+
+/**
+ * Маркер исчерпания дневной квоты в теле ответа Gemini. Провайдер называет
+ * метрику `generate_content_free_tier_requests` — это суточный лимит, ждать
+ * сброса внутри запроса бессмысленно.
+ *
+ * `RESOURCE_EXHAUSTED` сюда намеренно не входит: это штатный `status` любого
+ * `429`, включая поминутный rate limit, поэтому по нему нельзя отличить
+ * временную ошибку от квоты. Такой `429` остаётся `retryable` и получает
+ * единственный разрешённый повтор; если повтор снова вернёт `429`, адаптер
+ * классифицирует его как `quota-exhausted` (`adapters/llm.ts`).
+ */
+export const GEMINI_QUOTA_MARKERS: readonly string[] = [
+  "generate_content_free_tier_requests",
+];
+
+/** Есть ли в теле 429 признак исчерпанной дневной квоты. */
+export function mentionsQuotaExhaustion(body: string): boolean {
+  return GEMINI_QUOTA_MARKERS.some((marker) => body.includes(marker));
+}
+
+/**
+ * Сколько байт тела 429 нужно для поиска маркера квоты. Тело ошибки — данные
+ * провайдера, а не рукопись: в логи оно не попадает, а читать его целиком
+ * незачем — метрика стоит в начале ответа.
+ */
+export const FAILURE_BODY_MAX_BYTES = 16 * 1024;
+
+/**
+ * Предел чтения тела 429 после получения заголовков. `fetchWithTimeout` снимает
+ * таймер сразу после заголовков, поэтому тело ограничивается здесь: зависший
+ * провайдер не должен вывести попытку за `LLM_TIMEOUT_MS` и бюджет p95.
+ */
+export const FAILURE_BODY_TIMEOUT_MS = 2_000;
+
+/**
+ * Текст тела ответа для классификации 429: не больше `FAILURE_BODY_MAX_BYTES` и
+ * не дольше переданного таймаута. Сбой чтения — «маркеров нет» (тогда сработает
+ * обычный повтор), а не квота.
+ */
+async function readFailureBody(
+  response: Response,
+  timeoutMs: number,
+): Promise<string> {
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const body = response.body;
+    if (body === null) {
+      return "";
+    }
+    reader = body.getReader();
+  } catch {
+    return "";
+  }
+
+  const decoder = new TextDecoder();
+  let text = "";
+  let bytes = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+
+  try {
+    for (;;) {
+      const chunk = await Promise.race([reader.read(), deadline]);
+      if (chunk === "timeout" || chunk.done) {
+        break;
+      }
+      const remaining = FAILURE_BODY_MAX_BYTES - bytes;
+      if (chunk.value.byteLength > remaining) {
+        text += decoder.decode(chunk.value.subarray(0, remaining), { stream: true });
+        break;
+      }
+      bytes += chunk.value.byteLength;
+      text += decoder.decode(chunk.value, { stream: true });
+      if (bytes >= FAILURE_BODY_MAX_BYTES) {
+        break;
+      }
+    }
+    text += decoder.decode();
+    return text;
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+    // Недочитанное тело отменяем: сокет не должен висеть после ответа.
+    void reader.cancel().catch(() => undefined);
+  }
+}
 
 /** URL запроса: модель кодируется, ключ в URL не попадает. */
 export function geminiLlmEndpoint(model: string): string {
@@ -161,6 +254,17 @@ async function requestGenerateContent(
   const status = outcome.response.status;
   const failure = httpFailureForStatus(status);
   if (failure !== null) {
+    // 429 с маркерами квоты — не «попробуй ещё раз», а исчерпанный дневной
+    // лимит: повтор до сброса бесполезен, поэтому тело читается сразу.
+    if (failure.kind === "retryable" && status === 429) {
+      const body = await readFailureBody(
+        outcome.response,
+        Math.min(deps.timeoutMs, FAILURE_BODY_TIMEOUT_MS),
+      );
+      if (mentionsQuotaExhaustion(body)) {
+        return { kind: "quota-exhausted", status };
+      }
+    }
     return failure;
   }
 
