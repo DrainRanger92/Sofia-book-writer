@@ -44,3 +44,18 @@ live-тест. Ревьюеру — начинать с новой таблиц�
 `replaceTextIfCurrent`); дифф — `git diff f073438` плюс untracked-файлы
 `app/src/ports/transaction.ts`, `app/src/db/transaction.ts`,
 `app/test/edit-transaction-live.test.ts`, `app/test/edit-undo.test.ts`.
+
+## Разрешение (цикл 38, T-032/T-033)
+
+Гонка закрыта через 31 цикл после описания. T-032 сделала `appendText` CAS с
+перечитыванием главы (до 5 попыток), T-033 — уникальный `(book_id, position)`
+(миграция `004`) и блокировку строки книги для `create`/`reorder`/`delete`.
+Главное уточнение к severity-правилу: ревью №1 цикла 38 нашло, что «закрытая»
+гонка всё равно теряла текст на исчерпании CAS — `appendText` бросал обычный
+`Error`, `DictationService` пробрасывал его в `500`, расшифровка не
+сохранялась. То есть **`ISSUES` заслуживает не только гонка, но и путь её
+исчерпания без доменного исхода**: фикс добавил `ChapterBusyError` →
+`409 chapter_busy` и fallback в `pending_dictations`, а `pending/apply` при
+занятой главе отвечает `409` и не тратит запись (факт `086`). Стоимость
+закрытия: цикл 38 — 75,53M без LEARN, фикс 34,13M (факт `084`). См. ADR-044,
+скил `db-concurrency`.

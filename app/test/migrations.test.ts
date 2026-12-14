@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -31,7 +31,18 @@ const MIGRATION_VERSIONS = [
   "001_init",
   "002_dictation_download_ms",
   "003_api_requests",
+  "004_chapter_positions",
 ];
+
+/** Миграции, предшествующие отчёту по дублям позиций глав (T-033). */
+const PRE_POSITIONS_UNIQUE_VERSIONS = [
+  "001_init",
+  "002_dictation_download_ms",
+  "003_api_requests",
+];
+
+/** Уникальный индекс позиции главы в книге из `004_chapter_positions.sql`. */
+const CHAPTER_POSITION_INDEX = "chapters_book_position_uidx";
 
 const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
   api_requests: [
@@ -461,6 +472,95 @@ describe("миграции", () => {
     ).rejects.toThrow();
   });
 
+  it("уникальный индекс не даёт двум главам одной книги занять одну позицию", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 800_000_001);
+    const bookId = await insertBook(pool, ownerId);
+    await insertChapter(pool, bookId, 0);
+
+    await expect(insertChapter(pool, bookId, 0)).rejects.toThrow();
+
+    // Другая книга с той же позицией уникальности не нарушает.
+    const otherBookId = await insertBook(pool, ownerId, "Другая книга");
+    await expect(insertChapter(pool, otherBookId, 0)).resolves.toEqual(expect.any(String));
+  });
+
+  /**
+   * Схема до T-033: миграции 001…003 в отдельном каталоге, без уникального
+   * индекса позиции. Нужна, чтобы воспроизвести базу с историей дублей.
+   */
+  async function migrateBeforePositionsUnique(
+    pool: TestDatabase["pool"],
+  ): Promise<string[]> {
+    const dir = await mkdtemp(join(tmpdir(), "sofia-pre-positions-"));
+    tempDirs.push(dir);
+    for (const filename of [
+      "001_init.sql",
+      "002_dictation_download_ms.sql",
+      "003_api_requests.sql",
+    ]) {
+      await copyFile(join(defaultMigrationsDir(), filename), join(dir, filename));
+    }
+    const result = await runMigrations(pool, { migrationsDir: dir });
+    expect(result.applied).toEqual(PRE_POSITIONS_UNIQUE_VERSIONS);
+    return result.applied;
+  }
+
+  it("миграция 004 при дублях позиций не создаёт индекс и не переписывает данные", async () => {
+    const pool = database!.pool;
+    await migrateBeforePositionsUnique(pool);
+
+    const ownerId = await insertAuthor(pool, 800_000_002);
+    const bookId = await insertBook(pool, ownerId);
+    await insertChapter(pool, bookId, 0);
+    await insertChapter(pool, bookId, 0);
+
+    // Дубли позиций: миграция падает, версия не пишется, данные не переписаны.
+    await expect(runMigrations(pool)).rejects.toBeInstanceOf(MigrationError);
+
+    const versions = await pool.query<{ version: string }>(
+      "select version from schema_migrations order by version",
+    );
+    expect(versions.rows.map((row) => row.version)).toEqual(PRE_POSITIONS_UNIQUE_VERSIONS);
+    const duplicated = await pool.query<{ position: number }>(
+      "select position from chapters where book_id = $1 order by position, id",
+      [bookId],
+    );
+    expect(duplicated.rows.map((row) => row.position)).toEqual([0, 0]);
+
+    // Индекс не создан: такой же дубль по-прежнему вставляется, а не «лечится».
+    await expect(insertChapter(pool, bookId, 0)).resolves.toEqual(expect.any(String));
+  });
+
+  it("миграция 004 применяется после нормализации дублей и включает ограничение", async () => {
+    // Состояние базы после ручной чистки из deploy/README.md: позиции 0…N-1 без
+    // дублей. Повторный `create index` на той же базе pg-mem не проверяет: после
+    // неудачного `create unique index` он оставляет имя индекса в каталоге и
+    // больше этот индекс не создаёт (фантом), поэтому ретрай после сбоя
+    // доказывается на Postgres, а не здесь.
+    const pool = database!.pool;
+    await migrateBeforePositionsUnique(pool);
+    const ownerId = await insertAuthor(pool, 800_000_003);
+    const bookId = await insertBook(pool, ownerId);
+    const first = await insertChapter(pool, bookId, 0);
+    const second = await insertChapter(pool, bookId, 1);
+
+    const applied = await runMigrations(pool);
+    expect(applied.applied).toEqual(["004_chapter_positions"]);
+
+    const kept = await pool.query<{ id: string; position: number }>(
+      "select id, position from chapters where book_id = $1 order by position",
+      [bookId],
+    );
+    expect(kept.rows.map((row) => [row.id, row.position])).toEqual([
+      [first, 0],
+      [second, 1],
+    ]);
+    await expect(insertChapter(pool, bookId, 0)).rejects.toThrow();
+    await expect(insertChapter(pool, bookId, 2)).resolves.toEqual(expect.any(String));
+  });
+
   it("падающая миграция не записывает версию", async () => {
     const dir = await mkdtemp(join(tmpdir(), "sofia-migrations-"));
     tempDirs.push(dir);
@@ -487,6 +587,9 @@ describe("миграции", () => {
     expect(sql).toMatch(/owner_id uuid not null references authors \(id\) on delete cascade/);
     expect(sql).toMatch(
       /create index if not exists api_requests_expires_at_idx on api_requests \(expires_at\)/,
+    );
+    expect(sql).toMatch(
+      /create unique index if not exists chapters_book_position_uidx\s+on chapters \(book_id, position\)/,
     );
     expect(sql).not.toMatch(/postgres(?:ql)?:\/\//);
     expect(sql).not.toMatch(/password|secret|token/i);

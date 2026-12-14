@@ -209,12 +209,17 @@ describe("ExportService: DOCX (T-013)", () => {
     if (first === undefined || second === undefined || third === undefined) {
       throw new Error("тестовые главы не созданы");
     }
-    for (const [position, chapter] of [third, first, second].entries()) {
-      await app.database.pool.query("update chapters set position = $1 where id = $2", [
-        position,
-        chapter.id,
-      ]);
-    }
+    // Позиции переписываются через репозиторий: прямой update по одной строке
+    // упирался бы в уникальный индекс `(book_id, position)` (T-033).
+    const reordered = await app.transactions.transaction((tx) =>
+      app.repositories.chapters.reorder(
+        author.id,
+        book.id,
+        [third.id, first.id, second.id],
+        tx,
+      ),
+    );
+    expect(reordered?.map((chapter) => chapter.id)).toEqual([third.id, first.id, second.id]);
 
     const tempEntriesDuringSend: string[][] = [];
     const send = messaging.sendDocument.bind(messaging);

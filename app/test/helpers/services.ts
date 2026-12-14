@@ -20,14 +20,16 @@ export interface TestServices {
 
 export function createServices(pool: Pool): TestServices {
   const repositories = createRepositories(pool);
+  const transactions = createTransactionRunner(pool);
   return {
     repositories,
-    transactions: createTransactionRunner(pool),
+    transactions,
     authors: createAuthorService(repositories.authors),
-    books: createBookService(repositories.books),
+    books: createBookService({ books: repositories.books, transactions }),
     chapters: createChapterService({
       books: repositories.books,
       chapters: repositories.chapters,
+      transactions,
     }),
   };
 }

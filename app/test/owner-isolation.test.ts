@@ -752,17 +752,23 @@ describe("аудит изоляции данных по владельцу (T-01
       expect(await chapters.findById(strangerId, chapterId)).toBeNull();
       expect(await chapters.listByBook(strangerId, owner.bookId)).toEqual([]);
       expect(
-        await chapters.create(strangerId, owner.bookId, { title: `Взлом ${STRANGER_LABEL}` }),
+        await app.transactions.transaction((tx) =>
+          chapters.create(strangerId, owner.bookId, { title: `Взлом ${STRANGER_LABEL}` }, tx),
+        ),
       ).toBeNull();
       expect(await chapters.rename(strangerId, chapterId, "Взлом")).toBeNull();
       expect(await chapters.appendText(strangerId, chapterId, "Взлом.")).toBeNull();
-      expect(await chapters.delete(strangerId, chapterId)).toBe(false);
+      expect(
+        await app.transactions.transaction((tx) => chapters.delete(strangerId, chapterId, tx)),
+      ).toBe(false);
       expect(await chapters.getActiveChapterId(strangerId, owner.bookId)).toBeNull();
       expect(
         await chapters.setActiveChapterId(strangerId, owner.bookId, chapterId),
       ).toBe(false);
       expect(
-        await chapters.reorder(strangerId, owner.bookId, [...owner.chapterIds]),
+        await app.transactions.transaction((tx) =>
+          chapters.reorder(strangerId, owner.bookId, [...owner.chapterIds], tx),
+        ),
       ).toBeNull();
 
       const ownerChapter = await chapters.findById(owner.author.id, chapterId);

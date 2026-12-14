@@ -10,12 +10,24 @@ import type {
   MoveDirection,
 } from "../domain/types.js";
 import { countTotalWords, countWords } from "../domain/word-count.js";
-import type { BookRepository, ChapterRepository } from "../ports/repositories.js";
-import type { SqlExecutor } from "../ports/transaction.js";
+import {
+  ChapterPositionTakenError,
+  type BookRepository,
+  type ChapterRepository,
+} from "../ports/repositories.js";
+import type { SqlExecutor, TransactionRunner } from "../ports/transaction.js";
+
+/** Сколько раз добавление главы повторяется, если позицию занял соседний insert. */
+const ADD_CHAPTER_MAX_ATTEMPTS = 5;
 
 export interface ChapterServiceDeps {
   books: BookRepository;
   chapters: ChapterRepository;
+  /**
+   * Транзакция «глава + активная глава»: `addChapter` пишет обе строки одним
+   * `SqlExecutor`, поэтому сбой второй записи не оставляет главу без активной.
+   */
+  transactions: TransactionRunner;
 }
 
 /**
@@ -40,7 +52,11 @@ export interface ChapterService {
   renameChapter(ownerId: string, chapterId: string, title: string): Promise<Chapter>;
   /**
    * Дописывает фрагмент диктовки в конец главы владельца (через пустую строку).
-   * `NotFoundError` — глава чужая или исчезла: текст не меняется.
+   * Склейка идёт от актуального текста: при конкурентной правке репозиторий
+   * перечитывает главу (CAS-повтор), поэтому подтверждённая правка не
+   * затирается. `NotFoundError` — глава чужая или исчезла: текст не меняется.
+   * `ChapterBusyError` — текст главы меняется непрерывно и фрагмент не удалось
+   * дописать: глава не тронута, вызывающий код сохраняет фрагмент отдельно.
    */
   appendToChapter(ownerId: string, chapterId: string, addition: string): Promise<Chapter>;
   /**
@@ -107,8 +123,19 @@ function toSummary(chapter: Chapter): ChapterSummary {
  * UUID сначала ищет главу с `ownerId`, и только потом меняет данные. Активная
  * глава хранится в `book_settings`; объём считается по каноническому
  * `chapters.text`.
+ *
+ * `addChapter` — одна транзакция: глава и активная глава пишутся через один
+ * `SqlExecutor`. Позиция считается репозиторием под блокировкой строки книги,
+ * поэтому параллельные добавления не дублируют позицию. Если позицию всё же
+ * занял соседний insert (`pg-mem` не держит `for update`), операция повторяется
+ * в новой транзакции и пересчитывает позицию: автор не видит ошибку базы, а
+ * дубля не появляется.
  */
-export function createChapterService({ books, chapters }: ChapterServiceDeps): ChapterService {
+export function createChapterService({
+  books,
+  chapters,
+  transactions,
+}: ChapterServiceDeps): ChapterService {
   async function findBook(ownerId: string, bookId: string): Promise<Book> {
     const book = await books.findById(ownerId, bookId);
     if (book === null) {
@@ -137,26 +164,50 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
   return {
     async addChapter(ownerId, input) {
       const title = normalizeTitle(input.title, "chapter");
-      let bookId = input.bookId ?? null;
-      if (bookId === null) {
+      // Книга (активная или указанная) проверяется до транзакции: чужой id не
+      // открывает соединение и не создаёт главу.
+      const resolvedBookId = input.bookId ?? null;
+      let bookId: string;
+      if (resolvedBookId === null) {
         const activeBookId = await books.getActiveBookId(ownerId);
         if (activeBookId === null) {
           return { kind: "no-active-book" };
         }
         bookId = (await findBook(ownerId, activeBookId)).id;
       } else {
-        bookId = (await findBook(ownerId, bookId)).id;
+        bookId = (await findBook(ownerId, resolvedBookId)).id;
       }
 
-      const chapter = await chapters.create(ownerId, bookId, { title });
-      if (chapter === null) {
-        throw new NotFoundError("book", bookId);
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await transactions.transaction(async (executor) => {
+            const chapter = await chapters.create(ownerId, bookId, { title }, executor);
+            if (chapter === null) {
+              throw new NotFoundError("book", bookId);
+            }
+            // Та же транзакция: глава и активная глава пишутся одним соединением.
+            const selected = await chapters.setActiveChapterId(
+              ownerId,
+              bookId,
+              chapter.id,
+              executor,
+            );
+            if (!selected) {
+              throw new Error("не удалось сохранить активную главу");
+            }
+            return { kind: "created" as const, chapter };
+          });
+        } catch (error) {
+          // Повторяем только занятую позицию: остальные ошибки (чужая книга,
+          // сбой записи активной главы) откатывают транзакцию и уходят автору.
+          if (
+            attempt >= ADD_CHAPTER_MAX_ATTEMPTS ||
+            !(error instanceof ChapterPositionTakenError)
+          ) {
+            throw error;
+          }
+        }
       }
-      const selected = await chapters.setActiveChapterId(ownerId, bookId, chapter.id);
-      if (!selected) {
-        throw new Error("не удалось сохранить активную главу");
-      }
-      return { kind: "created", chapter };
     },
 
     async renameChapter(ownerId, chapterId, title) {
@@ -188,31 +239,48 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
     },
 
     async moveChapter(ownerId, chapterId, direction) {
-      const chapter = await findChapter(ownerId, chapterId);
-      const current = await chapters.listByBook(ownerId, chapter.bookId);
-      const index = current.findIndex((item) => item.id === chapter.id);
-      if (index < 0) {
-        throw new NotFoundError("chapter", chapterId);
-      }
-      const target = direction === "up" ? index - 1 : index + 1;
-      if (target < 0 || target >= current.length) {
-        return current.map(toSummary);
-      }
+      return transactions.transaction(async (executor) => {
+        const chapter = await chapters.findById(ownerId, chapterId, executor);
+        if (chapter === null) {
+          throw new NotFoundError("chapter", chapterId);
+        }
+        // Блокировка книги до чтения порядка: конкурентное добавление или
+        // перестановка дождутся её и не оставят дубль позиции или пропуск.
+        if (!(await chapters.lockBook(ownerId, chapter.bookId, executor))) {
+          throw new NotFoundError("book", chapter.bookId);
+        }
+        const current = await chapters.listByBook(ownerId, chapter.bookId, executor);
+        const index = current.findIndex((item) => item.id === chapter.id);
+        if (index < 0) {
+          throw new NotFoundError("chapter", chapterId);
+        }
+        const target = direction === "up" ? index - 1 : index + 1;
+        if (target < 0 || target >= current.length) {
+          // Граница списка — no-op: текущий порядок без исключения.
+          return current.map(toSummary);
+        }
 
-      const order = current.map((item) => item.id);
-      const neighbour = order[target];
-      const moved = order[index];
-      if (neighbour === undefined || moved === undefined) {
-        throw new Error("не удалось вычислить новый порядок глав");
-      }
-      order[index] = neighbour;
-      order[target] = moved;
+        const order = current.map((item) => item.id);
+        const neighbour = order[target];
+        const moved = order[index];
+        if (neighbour === undefined || moved === undefined) {
+          throw new Error("не удалось вычислить новый порядок глав");
+        }
+        order[index] = neighbour;
+        order[target] = moved;
 
-      const reordered = await chapters.reorder(ownerId, chapter.bookId, order);
-      if (reordered === null) {
-        throw new ValidationError("порядок глав изменился, обновите список");
-      }
-      return reordered.map(toSummary);
+        // Репозиторий валидирует набор id ещё раз под блокировкой. В этой
+        // транзакции он совпадает с прочитанным, поэтому ветка — защита
+        // контракта `reorder`, а не ожидаемый сценарий. Блокировка книги уже
+        // взята выше, поэтому повторный `for update` в `reorder` не нужен.
+        const reordered = await chapters.reorder(ownerId, chapter.bookId, order, executor, {
+          bookLocked: true,
+        });
+        if (reordered === null) {
+          throw new ValidationError("порядок глав изменился, обновите список");
+        }
+        return reordered.map(toSummary);
+      });
     },
 
     async setActiveChapter(ownerId, chapterId) {
@@ -274,10 +342,14 @@ export function createChapterService({ books, chapters }: ChapterServiceDeps): C
     },
 
     async deleteChapter(ownerId, chapterId) {
-      const deleted = await chapters.delete(ownerId, chapterId);
-      if (!deleted) {
-        throw new NotFoundError("chapter", chapterId);
-      }
+      // Удаление и перенумерация оставшихся глав — одна транзакция: порядок
+      // `0…N-1` не теряет непрерывность даже при сбое посередине.
+      await transactions.transaction(async (executor) => {
+        const deleted = await chapters.delete(ownerId, chapterId, executor);
+        if (!deleted) {
+          throw new NotFoundError("chapter", chapterId);
+        }
+      });
     },
   };
 }

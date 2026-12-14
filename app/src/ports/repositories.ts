@@ -35,19 +35,29 @@ export interface NewBook {
 }
 
 export interface BookRepository {
-  create(ownerId: string, input: NewBook): Promise<Book>;
+  /**
+   * Создаёт книгу владельца. `executor` — соединение транзакции: `BookService`
+   * создаёт книгу и делает её активной одной транзакцией, поэтому оба insert
+   * идут через один `SqlExecutor` и сбой второго откатывает первый.
+   */
+  create(ownerId: string, input: NewBook, executor?: SqlExecutor): Promise<Book>;
   /** Книги автора в порядке создания; пустой массив — валидное состояние. */
   list(ownerId: string): Promise<Book[]>;
-  findById(ownerId: string, bookId: string): Promise<Book | null>;
+  findById(ownerId: string, bookId: string, executor?: SqlExecutor): Promise<Book | null>;
   /** `true` — книга удалена; `false` — не найдена или чужая. */
   delete(ownerId: string, bookId: string): Promise<boolean>;
   /** Активная книга автора из `author_settings`; `null` — выбор не сделан. */
   getActiveBookId(ownerId: string): Promise<string | null>;
   /**
    * Сохраняет активную книгу (или сбрасывает выбор при `null`). `false` —
-   * книга не принадлежит автору.
+   * книга не принадлежит автору. `executor` — соединение транзакции, в которой
+   * создаётся книга: проверка владельца и upsert видят одну и ту же запись.
    */
-  setActiveBookId(ownerId: string, bookId: string | null): Promise<boolean>;
+  setActiveBookId(
+    ownerId: string,
+    bookId: string | null,
+    executor?: SqlExecutor,
+  ): Promise<boolean>;
 }
 
 export interface NewAudioFile {
@@ -89,21 +99,68 @@ export interface NewChapter {
   text?: string;
 }
 
+/**
+ * Позиция главы уже занята: `create` упёрся в уникальный индекс
+ * `chapters_book_position_uidx` (две главы одной книги не могут стоять на одной
+ * позиции). Репозиторий сообщает об этом отдельным типом, чтобы сервис повторил
+ * операцию в новой транзакции и пересчитал позицию, а не показывал автору
+ * ошибку базы. На живом Postgres до этого не доходит: `create` считает позицию
+ * под `select ... for update` по строке книги.
+ */
+export class ChapterPositionTakenError extends Error {
+  override readonly name = "ChapterPositionTakenError";
+
+  constructor() {
+    super("позиция главы уже занята: повторите добавление");
+  }
+}
+
+/**
+ * Параметры `reorder`: вызывающий уже взял блокировку строки книги в этой же
+ * транзакции (`moveChapter`), поэтому повторный `select ... for update` не нужен.
+ */
+export interface ReorderOptions {
+  /** `true` — блокировка книги уже взята вызывающим в этой транзакции. */
+  bookLocked?: boolean;
+}
+
 export interface ChapterRepository {
   /**
-   * Добавляет главу в конец книги (позиция = max + 1). `null` — книга не
-   * принадлежит автору.
+   * Добавляет главу в конец книги (позиция = max + 1) и возвращает её. Позиция
+   * считается под блокировкой строки книги (`select ... for update`), поэтому
+   * параллельные создания не получают одну и ту же: `executor` — соединение
+   * транзакции, в которой взята блокировка. `null` — книга не принадлежит
+   * автору. `ChapterPositionTakenError` — позицию занял другой insert, хотя
+   * блокировки не хватило (например, `pg-mem` не держит `for update`): сервис
+   * повторяет операцию и пересчитывает позицию.
    */
-  create(ownerId: string, bookId: string, input: NewChapter): Promise<Chapter | null>;
+  create(
+    ownerId: string,
+    bookId: string,
+    input: NewChapter,
+    executor: SqlExecutor,
+  ): Promise<Chapter | null>;
   /** Главы книги в порядке `position`, с текстом; чужая книга даёт `[]`. */
-  listByBook(ownerId: string, bookId: string): Promise<Chapter[]>;
-  findById(ownerId: string, chapterId: string): Promise<Chapter | null>;
+  listByBook(ownerId: string, bookId: string, executor?: SqlExecutor): Promise<Chapter[]>;
+  findById(
+    ownerId: string,
+    chapterId: string,
+    executor?: SqlExecutor,
+  ): Promise<Chapter | null>;
   /** `null` — глава не найдена или чужая. */
   rename(ownerId: string, chapterId: string, title: string): Promise<Chapter | null>;
   /**
    * Дописывает фрагмент в конец главы, отделяя его пустой строкой, и возвращает
-   * главу с новым текстом. `null` — глава не найдена или чужая: данные не
-   * меняются. Склейку задаёт `domain/dictation.ts`, а не SQL.
+   * главу с новым текстом. Новый текст вычисляется из актуальной строки:
+   * запись идёт compare-and-set по прочитанному тексту, поэтому если главу
+   * изменили между чтением и записью (подтверждение/отмена правки, соседняя
+   * диктовка), операция перечитывает главу и дописывает фрагмент к новому
+   * тексту, а не затирает его. `null` — глава не найдена, удалена или чужая:
+   * данные не меняются. Пустой/пробельный фрагмент тоже ничего не меняет и не
+   * двигает `updated_at`. `ChapterBusyError` — глава меняется так часто, что
+   * фрагмент не удалось дописать за отведённое число попыток: текст главы не
+   * перезаписан, вызывающий код обязан сохранить фрагмент (диктовка — в
+   * `pending_dictations`). Склейку задаёт `domain/dictation.ts`, а не SQL.
    */
   appendText(ownerId: string, chapterId: string, addition: string): Promise<Chapter | null>;
   /**
@@ -128,26 +185,48 @@ export interface ChapterRepository {
    */
   lockActiveChapter(ownerId: string, executor: SqlExecutor): Promise<Chapter | null>;
   /**
-   * Переписывает позиции глав в заданном порядке (0…n-1). `null` — набор id не
-   * совпадает с главами книги (устаревший список в UI) или книга чужая.
+   * Блокирует строку книги на время транзакции (`select ... for update`):
+   * `create`, `reorder` и `delete` главы сериализуются по одной книге, поэтому
+   * позиции `0…N-1` не дублируются и не пропускают шаг посреди перестановки.
+   * `false` — книга чужая или её нет: данные не меняются.
+   */
+  lockBook(ownerId: string, bookId: string, executor: SqlExecutor): Promise<boolean>;
+  /**
+   * Переписывает позиции глав в заданном порядке (0…n-1) под блокировкой книги.
+   * Запись двухфазная: сначала все позиции уводятся в отрицательные, затем
+   * выдаются итоговые 0…n-1, поэтому обмен соседних глав не падает на
+   * промежуточном совпадении с уникальным индексом `(book_id, position)`.
+   * `options.bookLocked` — блокировка книги уже взята вызывающим в этой же
+   * транзакции: повторный `for update` не выполняется.
+   * `null` — набор id не совпадает с главами книги (устаревший список в UI) или
+   * книга чужая; данные не меняются.
    */
   reorder(
     ownerId: string,
     bookId: string,
     orderedChapterIds: readonly string[],
+    executor: SqlExecutor,
+    options?: ReorderOptions,
   ): Promise<Chapter[] | null>;
-  /** `true` — глава удалена; `false` — не найдена или чужая. */
-  delete(ownerId: string, chapterId: string): Promise<boolean>;
+  /**
+   * Удаляет главу и переписывает позиции оставшихся в `0…n-1`, чтобы порядок не
+   * терял непрерывность. `executor` — соединение транзакции, в которой взята
+   * блокировка книги. `false` — глава не найдена или чужая.
+   */
+  delete(ownerId: string, chapterId: string, executor: SqlExecutor): Promise<boolean>;
   /** Активная глава книги из `book_settings`; `null` — выбор не сделан. */
   getActiveChapterId(ownerId: string, bookId: string): Promise<string | null>;
   /**
    * Сохраняет активную главу книги (или сбрасывает выбор при `null`). `false` —
-   * глава не принадлежит книге/автору.
+   * глава не принадлежит книге/автору. `executor` — соединение транзакции, в
+   * которой создаётся глава: `addChapter` пишет главу и активную главу одной
+   * транзакцией.
    */
   setActiveChapterId(
     ownerId: string,
     bookId: string,
     chapterId: string | null,
+    executor?: SqlExecutor,
   ): Promise<boolean>;
 }
 

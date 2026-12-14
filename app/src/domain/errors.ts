@@ -30,6 +30,23 @@ export class ValidationError extends Error {
 }
 
 /**
+ * Глава меняется слишком часто: compare-and-set дописывания не применил
+ * фрагмент за отведённое число попыток (подтверждение/отмена правки или соседняя
+ * диктовка пишут непрерывно). Текст главы при этом не перезаписан.
+ *
+ * Это не внутренняя ошибка (`500`): вызывающий код обязан сохранить фрагмент —
+ * диктовка уходит в `pending_dictations`, как и при исчезнувшей главе, — а
+ * HTTP-слой отвечает `409 chapter_busy` с русским текстом.
+ */
+export class ChapterBusyError extends Error {
+  override readonly name = "ChapterBusyError";
+
+  constructor() {
+    super("глава меняется слишком часто: фрагмент не добавлен");
+  }
+}
+
+/**
  * Почему расшифровка не удалась. Различие нужно для понятного сообщения автору
  * (T-009): `gemini-unavailable` — fallback отключён без `GROQ_API_KEY`,
  * `providers-unavailable` — не смогли ни Gemini, ни Groq.

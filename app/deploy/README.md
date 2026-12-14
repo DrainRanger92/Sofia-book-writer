@@ -255,6 +255,63 @@ curl -fsS "https://$APP_DOMAIN/ready"
 - Отдельный тег образа для отката: `docker tag sofia-app:latest
   sofia-app:backup-<дата>` перед обновлением.
 
+### Уникальные позиции глав (миграция 004)
+
+`004_chapter_positions.sql` создаёт уникальный индекс
+`chapters_book_position_uidx` на `chapters (book_id, position)`: две главы одной
+книги не могут стоять на одной позиции. Миграция аддитивная (только индекс),
+идемпотентная и ничего не переписывает; приложение само держит порядок `0…N-1`
+и меняет позиции двухфазно.
+
+На базе с историей до этой версии дубли позиций возможны: их оставляла гонка
+`max(position)+1` без блокировки. **Перед обновлением** проверьте их:
+
+```sh
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' <<'SQL'
+select book_id, position, count(*) as chapters
+from chapters
+group by book_id, position
+having count(*) > 1
+order by book_id, position;
+SQL
+```
+
+- Строк нет — можно обновляться: миграция применится при старте `app`.
+- Строки есть — сначала нормализуйте данные (ниже). Если этого не сделать,
+  `create unique index` упадёт, транзакция миграции откатится, версия
+  `004_chapter_positions` не запишется, а `app` не запустится: `/ready`
+  отвечает `503`, контейнер unhealthy. Данные миграция при этом не меняет —
+  вслепую ничего не перенумеровывается.
+- Порядок чистки: снимите дамп (§8), сохраните `id`/`position` глав и
+  перенумеруйте каждую книгу в её текущем порядке (`position, created_at, id`)
+  в `0…N-1`:
+
+```sql
+with numbered as (
+  select id,
+         row_number() over (
+           partition by book_id order by position, created_at, id
+         ) - 1 as next_position
+  from chapters
+)
+update chapters c
+set position = numbered.next_position, updated_at = now()
+from numbered
+where c.id = numbered.id
+  and c.position <> numbered.next_position;
+```
+
+- Нормализацию выполняйте **до** применения 004: пока уникального индекса нет,
+  одиночный `update` может пройти через промежуточное совпадение. После
+  обновления те же позиции переписывает само приложение (`create`/`reorder`/
+  `delete`), вручную это уже не нужно.
+- После чистки повторите запрос проверки (он должен быть пустым) и снова
+  поднимите `app`: миграция создаст ограничение и запишет версию. Повторный
+  запуск ничего не меняет.
+- Откат кода на версию до 004 уникальный индекс не ломает, но старый код снова
+  может создавать дубли позиций — после отката держите проверку из этого
+  раздела в мониторинге.
+
 ## 8. Бэкап
 
 ```sh

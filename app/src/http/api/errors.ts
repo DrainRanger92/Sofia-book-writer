@@ -5,6 +5,7 @@
  * ключей: для чужого и несуществующего объекта ответ одинаковый.
  */
 import {
+  ChapterBusyError,
   ExportDeliveryError,
   NotFoundError,
   PlanningError,
@@ -59,6 +60,14 @@ export const EDIT_NOT_ACTIVE_CHAPTER_MESSAGE =
 export const CHAPTER_CHANGED_MESSAGE =
   "Глава изменилась после правки. Отмена невозможна.";
 export const NOTHING_TO_UNDO_MESSAGE = "Нечего отменять.";
+/**
+ * Дописывание в главу не удалось: текст главы менялся непрерывно, поэтому
+ * compare-and-set не применил фрагмент за отведённое число попыток. Это не
+ * сбой сервера: текст не потерян (диктовка сохраняется отложенной), автору
+ * достаточно повторить действие.
+ */
+export const CHAPTER_BUSY_MESSAGE =
+  "Глава меняется слишком часто. Попробуйте ещё раз.";
 
 /**
  * Экспорт TMA (T-013). Ошибка отправки файла в чат — внешний сбой, а не ошибка
@@ -125,6 +134,16 @@ export function describeHttpError(error: unknown): HttpErrorDescription {
       status: 400,
       code: "validation_error",
       message: VALIDATION_ERROR_MESSAGE,
+    };
+  }
+  // Дописывание не прошло из-за непрерывной смены текста: это конфликт
+  // состояния, а не внутренняя ошибка. Фрагмент не потерян (диктовка уходит
+  // в `pending_dictations`), поэтому `409`, а не `500`.
+  if (error instanceof ChapterBusyError) {
+    return {
+      status: 409,
+      code: "chapter_busy",
+      message: CHAPTER_BUSY_MESSAGE,
     };
   }
   if (error instanceof TranscriptionError) {

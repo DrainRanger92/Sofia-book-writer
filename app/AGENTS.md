@@ -148,8 +148,8 @@ src/
                       # (+ retention), dictation (fragments, runs), edits,
                       # pending-dictations, api-requests, index
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
-  domain/errors.ts    # NotFoundError, ValidationError, TranscriptionError, PlanningError,
-                      # ExportDeliveryError без чужих данных
+  domain/errors.ts    # NotFoundError, ValidationError, ChapterBusyError, TranscriptionError,
+                      # PlanningError, ExportDeliveryError без чужих данных
   domain/export.ts    # EXPORT_FORMATS/EXPORT_SCOPES, ExportResult/ExportSummary,
                       # summarizeExport и текст пустой книги — общий для API и UI
   domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash

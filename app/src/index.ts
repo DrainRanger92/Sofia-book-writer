@@ -100,13 +100,19 @@ export async function main(): Promise<void> {
   const audioStorage =
     repositories === undefined ? undefined : createFileAudioStorage(config.audioDir);
   const authors = repositories === undefined ? undefined : createAuthorService(repositories.authors);
-  const books = repositories === undefined ? undefined : createBookService(repositories.books);
+  // Книги и главы пишут «строку и активную строку» одной транзакцией, поэтому
+  // сервисам нужен тот же `TransactionRunner`, что и правкам.
+  const books =
+    repositories === undefined || transactions === undefined
+      ? undefined
+      : createBookService({ books: repositories.books, transactions });
   const chapters =
-    repositories === undefined
+    repositories === undefined || transactions === undefined
       ? undefined
       : createChapterService({
           books: repositories.books,
           chapters: repositories.chapters,
+          transactions,
         });
   // Сессия TMA — ровно те же авторы/книги/главы, что и у бота: активные книга
   // и глава читаются из Postgres и общие для обоих каналов.

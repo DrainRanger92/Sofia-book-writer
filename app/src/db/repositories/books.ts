@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Book } from "../../domain/types.js";
 import type { BookRepository } from "../../ports/repositories.js";
+import type { SqlExecutor } from "../../ports/transaction.js";
 import { toDate, type Queryable } from "../query.js";
 
 type BookRow = {
@@ -36,8 +37,12 @@ function toBook(row: BookRow): Book {
  * удалении книги.
  */
 export function createBookRepository(db: Queryable): BookRepository {
-  async function findById(ownerId: string, bookId: string): Promise<Book | null> {
-    const result = await db.query<BookRow>(
+  async function findById(
+    ownerId: string,
+    bookId: string,
+    executor: SqlExecutor = db,
+  ): Promise<Book | null> {
+    const result = await executor.query<BookRow>(
       `select ${BOOK_COLUMNS} from books where id = $1 and owner_id = $2`,
       [bookId, ownerId],
     );
@@ -46,8 +51,8 @@ export function createBookRepository(db: Queryable): BookRepository {
   }
 
   return {
-    async create(ownerId, input) {
-      const result = await db.query<BookRow>(
+    async create(ownerId, input, executor = db) {
+      const result = await executor.query<BookRow>(
         `insert into books (id, owner_id, title)
          values ($1, $2, $3)
          returning ${BOOK_COLUMNS}`,
@@ -87,14 +92,14 @@ export function createBookRepository(db: Queryable): BookRepository {
       return result.rows[0]?.active_book_id ?? null;
     },
 
-    async setActiveBookId(ownerId, bookId) {
+    async setActiveBookId(ownerId, bookId, executor = db) {
       if (bookId !== null) {
-        const book = await findById(ownerId, bookId);
+        const book = await findById(ownerId, bookId, executor);
         if (book === null) {
           return false;
         }
       }
-      await db.query(
+      await executor.query(
         `insert into author_settings (author_id, active_book_id)
          values ($1, $2)
          on conflict (author_id) do update set active_book_id = excluded.active_book_id`,

@@ -36,7 +36,7 @@ import {
   type FragmentSource,
   type PendingDictation,
 } from "../domain/dictation.js";
-import { NotFoundError } from "../domain/errors.js";
+import { ChapterBusyError, NotFoundError } from "../domain/errors.js";
 import type { Author, Chapter, IncomingVoice } from "../domain/types.js";
 import type { Logger } from "../logging.js";
 import type { AsrPort } from "../ports/asr.js";
@@ -260,6 +260,11 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
    * Сохраняет отформатированный текст в `pending_dictations`, когда добавлять
    * его некуда. TTL считается от текущих настенных часов, а не от `now()` БД:
    * это позволяет проверять истечение фейковыми часами.
+   *
+   * `reason` различает «нет активной главы» и «глава меняется слишком часто»
+   * (исчерпан CAS-повтор дописывания): в обоих случаях текст не теряется и
+   * сохраняется одинаково, а в метрике `dictation_runs.status` остаётся
+   * `no-active-chapter` — текст не попал в главу и ждёт выбора.
    */
   async function savePending(input: {
     authorId: string;
@@ -270,6 +275,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     asrMs: number | null;
     llmMs: number | null;
     startedAt: number;
+    reason?: "no-active-chapter" | "chapter-busy";
   }): Promise<DictationResult> {
     const createdAt = now();
     const expiresAt = new Date(createdAt.getTime() + ttlMinutes * 60_000);
@@ -319,6 +325,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
 
     const savedWords = fragmentWordCount(saved.text);
     const totalMs = elapsed(clock, input.startedAt);
+    const reason = input.reason ?? "no-active-chapter";
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
       downloadMs: input.downloadMs,
@@ -327,16 +334,22 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       totalMs,
       status: "no-active-chapter",
     });
-    logger.info("диктовка отложена: активная глава не выбрана", {
-      status: "no-active-chapter",
-      source: input.source,
-      savedWords,
-      pendingId: saved.id,
-      merged,
-      ttlMinutes,
-      downloadMs: input.downloadMs,
-      totalMs,
-    });
+    logger.info(
+      reason === "chapter-busy"
+        ? "диктовка отложена: глава меняется слишком часто"
+        : "диктовка отложена: активная глава не выбрана",
+      {
+        status: "no-active-chapter",
+        reason,
+        source: input.source,
+        savedWords,
+        pendingId: saved.id,
+        merged,
+        ttlMinutes,
+        downloadMs: input.downloadMs,
+        totalMs,
+      },
+    );
     return {
       kind: "pending-saved",
       savedWords,
@@ -371,9 +384,11 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         addition,
       );
     } catch (error) {
-      // Главу удалили или сменили, пока шли ASR/LLM: текст не теряется в чужой
-      // главе, а сохраняется как отложенный — автор выберет главу заново.
-      if (error instanceof NotFoundError) {
+      // Главу удалили или сменили, пока шли ASR/LLM, либо её текст меняется
+      // непрерывно (исчерпан CAS-повтор): текст не теряется в чужой главе и не
+      // пропадает из-за гонки, а сохраняется как отложенный — автор выберет
+      // главу заново и применит его.
+      if (error instanceof NotFoundError || error instanceof ChapterBusyError) {
         return savePending({
           authorId: input.authorId,
           addition,
@@ -383,6 +398,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
           asrMs: input.asrMs,
           llmMs: input.llmMs,
           startedAt: input.startedAt,
+          reason: error instanceof ChapterBusyError ? "chapter-busy" : "no-active-chapter",
         });
       }
       throw error;

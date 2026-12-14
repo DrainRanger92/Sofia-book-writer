@@ -51,14 +51,16 @@ async function openLiveEnvironment(url: string): Promise<LiveEnvironment> {
   const pool = createPool({ url, ssl });
   await runMigrations(pool);
   const repositories = createRepositories(pool);
+  const transactions = createTransactionRunner(pool);
   const services: TestServices = {
     repositories,
-    transactions: createTransactionRunner(pool),
+    transactions,
     authors: createAuthorService(repositories.authors),
-    books: createBookService(repositories.books),
+    books: createBookService({ books: repositories.books, transactions }),
     chapters: createChapterService({
       books: repositories.books,
       chapters: repositories.chapters,
+      transactions,
     }),
   };
   return { pool, services, close: () => closePool(pool) };

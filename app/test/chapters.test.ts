@@ -306,11 +306,19 @@ describe("ChapterService", () => {
     expect(await app.repositories.chapters.listByBook(other.id, book.id)).toEqual([]);
     expect(await app.repositories.chapters.getActiveChapterId(other.id, book.id)).toBeNull();
     expect(await app.repositories.chapters.rename(other.id, chapter.id, "Взлом")).toBeNull();
-    expect(await app.repositories.chapters.delete(other.id, chapter.id)).toBe(false);
+    expect(
+      await app.transactions.transaction((tx) =>
+        app.repositories.chapters.delete(other.id, chapter.id, tx),
+      ),
+    ).toBe(false);
     expect(
       await app.repositories.chapters.setActiveChapterId(other.id, book.id, chapter.id),
     ).toBe(false);
-    expect(await app.repositories.chapters.reorder(other.id, book.id, [chapter.id])).toBeNull();
+    expect(
+      await app.transactions.transaction((tx) =>
+        app.repositories.chapters.reorder(other.id, book.id, [chapter.id], tx),
+      ),
+    ).toBeNull();
 
     // Данные владельца не изменились.
     const structure = await app.chapters.getStructure(author.id);

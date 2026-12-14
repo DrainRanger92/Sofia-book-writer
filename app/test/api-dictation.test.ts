@@ -28,12 +28,17 @@ import {
   BOT_API_MAX_DOWNLOAD_BYTES,
   MAX_VOICE_DURATION_SEC,
 } from "../src/domain/audio.js";
-import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
+import {
+  ChapterBusyError,
+  PlanningError,
+  TranscriptionError,
+} from "../src/domain/errors.js";
 import type { Author, Chapter } from "../src/domain/types.js";
 import type { AsrPort, Transcript } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import { createAudioService } from "../src/services/audio.js";
 import { createDictationService } from "../src/services/dictation.js";
+import type { ChapterService } from "../src/services/chapters.js";
 import { createDictationRoutes } from "../src/http/api/handlers/dictation.js";
 import type { ApiRoute } from "../src/http/api/router.js";
 import {
@@ -814,6 +819,62 @@ describe("HTTP API диктовки TMA (T-010)", () => {
       await (await getPending(server)).json(),
     );
     expect(state.kind).toBe("none");
+  });
+
+  it("применение pending при исчерпании CAS отвечает 409 chapter_busy и не теряет текст", async () => {
+    const harness = await createHarness({ llm: createFakeLlm() });
+    const { chapter } = await seedWithoutActiveChapter(ALICE);
+    const plainServer = await startServer(harness);
+
+    // Текст отложен обычным путём: активной главы нет.
+    const saved = dictationResponseSchema.parse(
+      await (await postText(plainServer, "Отложенная мысль.")).json(),
+    );
+    expect(saved.status).toBe("pending");
+
+    // Применение идёт на сервисе, где дописывание исчерпало CAS-повтор: глава
+    // меняется непрерывно, поэтому текст не записывается устаревшим значением.
+    const busyChapters: ChapterService = {
+      ...app.chapters,
+      async appendToChapter(): Promise<Chapter> {
+        throw new ChapterBusyError();
+      },
+    };
+    const logs = createCapturingLogger();
+    const asr = createFakeAsr();
+    const llm = createFakeLlm();
+    const storage = createMemoryAudioStorage();
+    const busyDictation = createTestDictation({
+      app: { ...app, chapters: busyChapters },
+      messaging: createFakeMessagingPort(),
+      logger: logs,
+      storage,
+      asr,
+      llm,
+      now: fakeNow,
+      clockMs: fakeClock,
+    });
+    const server = await startServer({
+      app,
+      logs,
+      asr,
+      llm,
+      dictation: busyDictation,
+      storage,
+      uploadDir,
+    });
+
+    const response = await applyPending(server, chapter.id);
+    // Конфликт состояния, а не 500: у автора есть понятный текст и повтор.
+    expect(response.status).toBe(409);
+    expect(errorCodeOf(await jsonOf(response))).toBe("chapter_busy");
+    expect(await chapterText(chapter.id)).toBe("");
+
+    // pending не помечен применённым: текст остаётся доступен после повтора.
+    const state = pendingDictationStateSchema.parse(
+      await (await getPending(server)).json(),
+    );
+    expect(state.kind).toBe("active");
   });
 
   it("два автора: диктовка и pending одного не трогают главу другого", async () => {
