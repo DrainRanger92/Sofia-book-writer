@@ -1,0 +1,132 @@
+# Сырые данные для D-004
+Собрано: 2026-12-14T02:20:25Z
+Источник: контейнеры sofia-app-local / sofia-pg-local / sofia-tunnel, HEAD 70b1d89
+Ключи и initData в этот файл не попадают; логи приложения маскируют секреты.
+
+=== КОНФИГУРАЦИЯ ЗАПУЩЕННОГО КОНТЕЙНЕРА (без секретов) ===
+APP_PORT=3000
+NODE_ENV=development
+APP_PORT=3000
+NODE_ENV=development
+TMA_PUBLIC_URL=https://updates-traveling-previous-yearly.trycloudflare.com
+HOST=0.0.0.0
+=== КОНТЕЙНЕРЫ ===
+sofia-app-local	Up 13 minutes (healthy)	127.0.0.1:3000->3000/tcp
+sofia-tunnel	Up 38 minutes	
+sofia-pg-local	Up 48 minutes	127.0.0.1:5432->5432/tcp
+
+=== ЛОГИ ПРИЛОЖЕНИЯ (docker logs --since 2026-12-14T02:06:00 sofia-app-local) ===
+{"level":"info","time":"2026-12-14T02:06:26.870Z","message":"конфигурация загружена","host":"0.0.0.0","port":3000,"nodeEnv":"development","logLevel":"info","databaseSsl":"disable","telegramBotToken":"set","geminiApiKey":"set","databaseUrl":"set","groqApiKey":"unset","geminiAsrModel":"gemini-transcribe-1","geminiLlmModel":"gemini-4-hydrogen","asrTimeoutMs":40000,"llmTimeoutMs":12000,"audioDir":"/data/audio","exportDir":"/data/exports","audioTtlHours":24,"pendingTtlMinutes":60,"tmaPublicUrl":"https://updates-traveling-previous-yearly.trycloudflare.com","tmaStaticDir":"/app/web/dist","tmaAuthMaxAgeSec":86400,"tmaJsonMaxBytes":65536,"tmaAudioMaxBytes":20000000,"telegramBotUsername":"unset"}
+{"level":"info","time":"2026-12-14T02:06:26.961Z","message":"миграции применены","applied":[],"skipped":["001_init","002_dictation_download_ms","003_api_requests","004_chapter_positions"]}
+{"level":"info","time":"2026-12-14T02:06:26.964Z","message":"http-сервер слушает","url":"http://0.0.0.0:3000","port":3000,"host":"0.0.0.0"}
+{"level":"info","time":"2026-12-14T02:06:26.972Z","message":"режим запуска: long polling","mode":"bot"}
+{"level":"info","time":"2026-12-14T02:06:26.982Z","message":"очистка аудио завершена","status":"ok","deleted":0}
+{"level":"info","time":"2026-12-14T02:06:26.985Z","message":"очистка ключей идемпотентности завершена","status":"ok","deleted":0}
+{"level":"info","time":"2026-12-14T02:06:27.658Z","message":"long polling запущен"}
+{"level":"info","time":"2026-12-14T02:06:30.911Z","message":"http-запрос","method":"GET","route":"/health","status":200,"durationMs":7.8}
+{"level":"info","time":"2026-12-14T02:06:31.802Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":2.5}
+{"level":"info","time":"2026-12-14T02:06:31.868Z","message":"http-запрос","method":"GET","route":"static","status":200,"durationMs":3.1}
+{"level":"info","time":"2026-12-14T02:07:01.959Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":8.9}
+{"level":"info","time":"2026-12-14T02:07:32.225Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":18.1}
+{"level":"info","time":"2026-12-14T02:08:02.377Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":8}
+{"level":"info","time":"2026-12-14T02:08:32.585Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":12.5}
+{"level":"info","time":"2026-12-14T02:09:02.803Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":30.8}
+{"level":"info","time":"2026-12-14T02:09:14.171Z","message":"http-запрос","method":"GET","route":"static","status":200,"durationMs":17.5}
+{"level":"info","time":"2026-12-14T02:09:14.772Z","message":"http-запрос","method":"GET","route":"/api/books","status":200,"durationMs":76.8}
+{"level":"info","time":"2026-12-14T02:09:28.611Z","message":"http-запрос","method":"POST","route":"/api/books","status":201,"durationMs":85.8}
+{"level":"info","time":"2026-12-14T02:09:28.778Z","message":"http-запрос","method":"GET","route":"/api/books","status":200,"durationMs":19.1}
+{"level":"info","time":"2026-12-14T02:09:32.919Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":0.7}
+{"level":"info","time":"2026-12-14T02:09:33.826Z","message":"http-запрос","method":"GET","route":"/api/books/:bookId/chapters","status":200,"durationMs":21.7}
+{"level":"info","time":"2026-12-14T02:09:41.052Z","message":"http-запрос","method":"POST","route":"/api/books/:bookId/chapters","status":201,"durationMs":43.1}
+{"level":"info","time":"2026-12-14T02:09:44.094Z","message":"http-запрос","method":"GET","route":"/api/chapters/:chapterId","status":200,"durationMs":9.6}
+{"level":"info","time":"2026-12-14T02:09:52.823Z","message":"http-запрос","method":"GET","route":"/api/dictation/pending","status":200,"durationMs":13.5}
+{"level":"info","time":"2026-12-14T02:09:52.914Z","message":"http-запрос","method":"POST","route":"/api/chapters/:chapterId/activate","status":200,"durationMs":40.5}
+{"level":"info","time":"2026-12-14T02:09:52.918Z","message":"http-запрос","method":"GET","route":"/api/session","status":200,"durationMs":31}
+{"level":"info","time":"2026-12-14T02:10:03.026Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":5.2}
+{"level":"info","time":"2026-12-14T02:10:21.858Z","message":"загрузка TMA сохранена","status":"saved","durationSec":22,"sizeBytes":138491,"mimeType":"audio/webm","uploadMs":134}
+{"level":"info","time":"2026-12-14T02:10:26.060Z","message":"ASR: расшифровка получена","provider":"gemini","model":"gemini-transcribe-1","status":"ok","durationSec":22,"sizeBytes":138491,"elapsedMs":4198,"form":"interactions"}
+{"level":"warn","time":"2026-12-14T02:10:26.385Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":189,"elapsedMs":325,"httpStatus":429,"delayMs":443}
+{"level":"error","time":"2026-12-14T02:10:26.942Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":189,"elapsedMs":882,"httpStatus":429}
+{"level":"warn","time":"2026-12-14T02:10:26.948Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","downloadMs":134,"asrMs":4199,"llmMs":883,"totalMs":5093}
+{"level":"info","time":"2026-12-14T02:10:26.951Z","message":"http-запрос","method":"POST","route":"/api/dictation/audio","status":502,"durationMs":5280.2}
+{"level":"info","time":"2026-12-14T02:10:32.417Z","message":"загрузка TMA сохранена","status":"saved","durationSec":22,"sizeBytes":138491,"mimeType":"audio/webm","uploadMs":239}
+{"level":"info","time":"2026-12-14T02:10:33.129Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":0.7}
+{"level":"info","time":"2026-12-14T02:10:35.705Z","message":"ASR: расшифровка получена","provider":"gemini","model":"gemini-transcribe-1","status":"ok","durationSec":22,"sizeBytes":138491,"elapsedMs":3287,"form":"interactions"}
+{"level":"warn","time":"2026-12-14T02:10:35.813Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":189,"elapsedMs":107,"httpStatus":429,"delayMs":374}
+{"level":"error","time":"2026-12-14T02:10:36.308Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":189,"elapsedMs":602,"httpStatus":429}
+{"level":"warn","time":"2026-12-14T02:10:36.315Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","downloadMs":239,"asrMs":3288,"llmMs":603,"totalMs":3896}
+{"level":"info","time":"2026-12-14T02:10:36.319Z","message":"http-запрос","method":"POST","route":"/api/dictation/audio","status":502,"durationMs":4155.2}
+{"level":"info","time":"2026-12-14T02:10:47.689Z","message":"загрузка TMA сохранена","status":"saved","durationSec":22,"sizeBytes":138491,"mimeType":"audio/webm","uploadMs":3}
+{"level":"info","time":"2026-12-14T02:10:51.679Z","message":"ASR: расшифровка получена","provider":"gemini","model":"gemini-transcribe-1","status":"ok","durationSec":22,"sizeBytes":138491,"elapsedMs":3989,"form":"interactions"}
+{"level":"warn","time":"2026-12-14T02:10:52.021Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":189,"elapsedMs":342,"httpStatus":429,"delayMs":294}
+{"level":"error","time":"2026-12-14T02:10:52.416Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":189,"elapsedMs":737,"httpStatus":429}
+{"level":"warn","time":"2026-12-14T02:10:52.427Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","downloadMs":3,"asrMs":3989,"llmMs":739,"totalMs":4732}
+{"level":"info","time":"2026-12-14T02:10:52.430Z","message":"http-запрос","method":"POST","route":"/api/dictation/audio","status":502,"durationMs":4771.4}
+{"level":"info","time":"2026-12-14T02:11:03.368Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":23.3}
+{"level":"info","time":"2026-12-14T02:11:24.571Z","message":"http-запрос","method":"GET","route":"/health","status":200,"durationMs":0.9}
+{"level":"info","time":"2026-12-14T02:11:33.344Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":42.4}
+{"level":"info","time":"2026-12-14T02:11:54.124Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":11.7}
+{"level":"info","time":"2026-12-14T02:12:24.271Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":11.6}
+{"level":"info","time":"2026-12-14T02:12:54.390Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":8.8}
+{"level":"info","time":"2026-12-14T02:13:24.535Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":8.4}
+{"level":"info","time":"2026-12-14T02:13:54.749Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":31.3}
+{"level":"info","time":"2026-12-14T02:14:25.081Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":19.8}
+{"level":"info","time":"2026-12-14T02:14:55.249Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":25.3}
+{"level":"info","time":"2026-12-14T02:15:25.478Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":15.9}
+{"level":"info","time":"2026-12-14T02:15:55.680Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":18.8}
+{"level":"info","time":"2026-12-14T02:16:25.809Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":8.9}
+{"level":"info","time":"2026-12-14T02:16:56.041Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":25.2}
+{"level":"info","time":"2026-12-14T02:17:26.240Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":10.5}
+{"level":"info","time":"2026-12-14T02:17:56.363Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":7.3}
+{"level":"info","time":"2026-12-14T02:18:21.221Z","message":"http-запрос","method":"GET","route":"static","status":200,"durationMs":6.8}
+{"level":"info","time":"2026-12-14T02:18:21.654Z","message":"http-запрос","method":"GET","route":"static","status":404,"durationMs":2.6}
+{"level":"info","time":"2026-12-14T02:18:21.696Z","message":"http-запрос","method":"GET","route":"/api/books","status":200,"durationMs":38.7}
+{"level":"info","time":"2026-12-14T02:18:21.962Z","message":"http-запрос","method":"GET","route":"static","status":404,"durationMs":2}
+{"level":"info","time":"2026-12-14T02:18:22.073Z","message":"http-запрос","method":"GET","route":"static","status":404,"durationMs":1.4}
+{"level":"info","time":"2026-12-14T02:18:24.249Z","message":"http-запрос","method":"GET","route":"/api/books/:bookId/chapters","status":200,"durationMs":29.2}
+{"level":"info","time":"2026-12-14T02:18:26.483Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":1.7}
+{"level":"info","time":"2026-12-14T02:18:26.924Z","message":"http-запрос","method":"GET","route":"/api/chapters/:chapterId","status":200,"durationMs":12.6}
+{"level":"info","time":"2026-12-14T02:18:29.369Z","message":"http-запрос","method":"GET","route":"/api/dictation/pending","status":200,"durationMs":5.6}
+{"level":"info","time":"2026-12-14T02:18:29.373Z","message":"http-запрос","method":"GET","route":"/api/session","status":200,"durationMs":3.8}
+{"level":"info","time":"2026-12-14T02:18:29.375Z","message":"http-запрос","method":"POST","route":"/api/chapters/:chapterId/activate","status":200,"durationMs":8.7}
+{"level":"info","time":"2026-12-14T02:18:42.940Z","message":"загрузка TMA сохранена","status":"saved","durationSec":10,"sizeBytes":29938,"mimeType":"audio/webm","uploadMs":1}
+{"level":"info","time":"2026-12-14T02:18:45.946Z","message":"ASR: расшифровка получена","provider":"gemini","model":"gemini-transcribe-1","status":"ok","durationSec":10,"sizeBytes":29938,"elapsedMs":3005,"form":"interactions"}
+{"level":"warn","time":"2026-12-14T02:18:46.077Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":63,"elapsedMs":130,"httpStatus":429,"delayMs":460}
+{"level":"error","time":"2026-12-14T02:18:46.671Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":63,"elapsedMs":724,"httpStatus":429}
+{"level":"warn","time":"2026-12-14T02:18:46.680Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","downloadMs":1,"asrMs":3006,"llmMs":725,"totalMs":3735}
+{"level":"info","time":"2026-12-14T02:18:46.683Z","message":"http-запрос","method":"POST","route":"/api/dictation/audio","status":502,"durationMs":3772}
+{"level":"info","time":"2026-12-14T02:18:49.472Z","message":"загрузка TMA сохранена","status":"saved","durationSec":10,"sizeBytes":29938,"mimeType":"audio/webm","uploadMs":1}
+{"level":"info","time":"2026-12-14T02:18:52.327Z","message":"ASR: расшифровка получена","provider":"gemini","model":"gemini-transcribe-1","status":"ok","durationSec":10,"sizeBytes":29938,"elapsedMs":2854,"form":"interactions"}
+{"level":"warn","time":"2026-12-14T02:18:52.448Z","message":"LLM: временная ошибка Gemini, один повтор","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retry","inputChars":63,"elapsedMs":121,"httpStatus":429,"delayMs":435}
+{"level":"error","time":"2026-12-14T02:18:53.015Z","message":"LLM: Gemini не дал ответ","provider":"gemini","model":"gemini-4-hydrogen","operation":"format","status":"retryable","inputChars":63,"elapsedMs":688,"httpStatus":429}
+{"level":"warn","time":"2026-12-14T02:18:53.020Z","message":"диктовка: форматирование не удалось","status":"llm-error","reason":"PlanningError","downloadMs":1,"asrMs":2854,"llmMs":688,"totalMs":3545}
+{"level":"info","time":"2026-12-14T02:18:53.022Z","message":"http-запрос","method":"POST","route":"/api/dictation/audio","status":502,"durationMs":3564.9}
+{"level":"info","time":"2026-12-14T02:18:56.072Z","message":"http-запрос","method":"GET","route":"/api/books","status":200,"durationMs":19.6}
+{"level":"info","time":"2026-12-14T02:18:56.576Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":0.7}
+{"level":"info","time":"2026-12-14T02:19:26.731Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":12.3}
+{"level":"info","time":"2026-12-14T02:19:56.921Z","message":"http-запрос","method":"GET","route":"/ready","status":200,"durationMs":18.4}
+=== СОСТОЯНИЕ БД ===
+status   | count 
+-----------+-------
+ llm-error |     5
+(1 row)
+
+ audio_files 
+-------------
+           5
+(1 row)
+
+ chapter_text_chars 
+--------------------
+                  0
+(1 row)
+=== ПРЯМЫЕ ПРОБЫ ПРОВАЙДЕРА (тот же ключ и модель, без стенда) ===
+Ранее в этой же сессии, около 02:12–02:14 UTC, два прямых запроса к `generateContent` той же модели с тем же ключом возвращали HTTP 200 (обычное тело и тело в форме адаптера с `systemInstruction` и `generationConfig`).
+
+2026-12-14T02:20:26Z plain_generateContent: HTTP 429
+2026-12-14T02:20:26Z adapter_shape_generateContent: HTTP 429
+
+2026-12-14T02:20:38Z plain_generateContent: HTTP 429, status=RESOURCE_EXHAUSTED, полное сообщение провайдера:
+You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits. To monitor your current usage, head to: https://ai.dev/rate-limit.
+* Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen, description: Generate content requests per day limit exceeded on Free Tier. See https://aistudio.google.com/docs/rate-limits.
+Please retry in 5h39m20.993318851s.
