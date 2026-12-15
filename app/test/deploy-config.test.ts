@@ -339,9 +339,9 @@ describe("deploy/.env.example: имена, пустые значения и до
 
 describe("секреты только в deploy/.env", () => {
   it("в артефактах деплоя нет значений ключей и строк подключения", () => {
-    const files = readdirSync(DEPLOY_DIR)
-      .filter((name) => name !== ".env")
-      .map((name) => ({ name: `deploy/${name}`, text: readText(`deploy/${name}`) }));
+    const files = readdirSync(DEPLOY_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name !== ".env")
+      .map((entry) => ({ name: `deploy/${entry.name}`, text: readText(`deploy/${entry.name}`) }));
     files.push({ name: ".dockerignore", text: DOCKERIGNORE });
     expect(files.map((file) => file.name)).toEqual(
       expect.arrayContaining([

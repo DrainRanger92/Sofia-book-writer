@@ -10,6 +10,7 @@ Telegram-бот и мини-приложение для диктовки кни�
 - Архитектура MVP, схема Postgres и конфигурация — [`specs/002-mvp/plan.md`](../specs/002-mvp/plan.md) (§2–§3, §6, §7).
 - TMA-канал, экраны и портируемость — [`specs/003-tma/spec.md`](../specs/003-tma/spec.md) и [`specs/003-tma/plan.md`](../specs/003-tma/plan.md).
 - Деплой на один сервер, HTTPS и откат — [`deploy/README.md`](deploy/README.md).
+- Стенд на Linux-телефоне без контейнеров (нативные Node.js и Postgres, скрипты `deploy/phone/stand.sh`) — [`deploy/phone/README.md`](deploy/phone/README.md).
 
 ## Сценарии TMA (US-1…US-7)
 

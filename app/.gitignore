@@ -10,3 +10,8 @@ web/coverage/
 # Локальные секреты деплоя (T-021): только на сервере, права 0600.
 # Шаблон с именами переменных и пустыми значениями — deploy/.env.example.
 deploy/.env
+
+# Стенд на Linux-телефоне (T-003 спеки 005): локальный env (0600), состояние
+# локального Postgres, pid-файлы и логи. Шаблон — deploy/phone/.env.example.
+deploy/phone/.env
+deploy/phone/state/

@@ -82,11 +82,9 @@ LLM вместо Gemini. Нужен адаптер `src/adapters/opencode/llm.ts
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/adapters/opencode/`, `app/src/adapters/llm-prompts.ts` (или эквивалент), `app/src/adapters/gemini/llm.ts` и `app/src/adapters/gemini/prompts.ts` (только перенос/импорт промптов), `app/src/adapters/llm.ts` (только выбор и общие типы), `app/src/config.ts`, `app/src/index.ts`, `app/.env.example`, `app/README.md` и `app/test/`; домен, UI, миграции, `deploy/` и защищённые пути не тронуты
 - В отчёте зафиксированы перенос T-038, выбор провайдера по умолчанию, обработка отсутствия ключа, судьба Gemini-адаптера и ограничение по квоте Gemini
 
-## Бэклог
-
 ### T-003: Скрипты развёртывания и обновления на Linux-телефоне без контейнеров
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-001, T-002
 - размер: M
 
@@ -114,6 +112,8 @@ LLM вместо Gemini. Нужен адаптер `src/adapters/opencode/llm.ts
 - Офлайн-тесты с временным каталогом и фейковыми бинарниками/ем приложением покрывают: ошибку отсутствующей зависимости, последовательность установка → запуск → готовность, идемпотентные перезапуск и обновление, сохранение env/данных, ошибку сборки без поломки текущего запуска, права 0600, отсутствие вызова Docker, отсутствие секретов в выводе и процессов-сирот после остановки/ошибки; тесты не требуют телефона, Postgres, сети и Docker
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/deploy/phone/`, `app/.gitignore`, `app/package.json` (скрипты при необходимости), `app/test/` и `app/README.md`; `app/src/`, миграции, prod-файлы `deploy/Dockerfile`/`docker-compose.yml`/`Caddyfile` и защищённые пути не тронуты
 - В отчёте зафиксированы состав скриптов, путь env-файла, выбранный способ нативного Postgres и ограничение: живые Postgres и телефон проверяются вручную владельцем (человеком), без отдельной задачи-приёмки
+
+## Бэклог
 
 ### T-004: Quick tunnel cloudflared: обновление `TMA_PUBLIC_URL` и меню-кнопки бота
 - тип: app
