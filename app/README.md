@@ -213,6 +213,97 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<туннель>/api/session  
 Полный список переменных — в разделе
 [«Переменные окружения»](#переменные-окружения) и в `.env.example`.
 
+### Стенд на Linux-телефоне (без контейнеров)
+
+Подробный runbook — [`deploy/phone/README.md`](deploy/phone/README.md); здесь
+короткая версия, достаточная для развёртывания и обновления.
+
+- **Требования:** Linux с bash, **Node.js 22 LTS или новее** и `npm`,
+  **Postgres 16+ нативно** (`initdb`, `pg_ctl`, `psql` в `PATH`),
+  **`cloudflared`** для публикации TMA. Без Docker, Docker Compose, контейнеров
+  и локального Whisper; root для работы скриптов не нужен. Прод-артефакты
+  `deploy/Dockerfile`, `deploy/docker-compose.yml`, `deploy/Caddyfile` стендом не
+  используются и не меняются. VPS + WireGuard/Caddy — позже, на проде.
+- **Установка зависимостей** — штатным менеджером пакетов телефона (Node.js 22+,
+  `postgresql` 16+, `cloudflared`); на Debian/Ubuntu утилиты Postgres лежат в
+  `/usr/lib/postgresql/<версия>/bin`, добавьте каталог в `PATH` или сделайте
+  симлинки. Затем `./stand.sh install` (проверка версий, `npm ci`,
+  `npm run build`, локальный Postgres и БД/роль).
+- **Env стенда:** `app/deploy/phone/.env` из шаблона `deploy/phone/.env.example`,
+  права `0600`, в git не коммитится:
+
+  ```sh
+  cd app/deploy/phone
+  cp .env.example .env
+  chmod 600 .env
+  $EDITOR .env   # только локально
+  ```
+
+  Заполните `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `GROQ_API_KEY`,
+  `OPENCODE_GO_API_KEY`, `OPENCODE_GO_MODEL`, `OPENCODE_GO_SESSION`,
+  `DATABASE_URL` (локальный кластер стенда, хост только `127.0.0.1`/`localhost`),
+  при необходимости `APP_PORT`/`PORT`, `HOST`, `AUDIO_DIR`, `EXPORT_DIR`,
+  `LOG_LEVEL`, `NODE_ENV`.
+- **Провайдеры:** ASR по умолчанию — **Groq** (`ASR_PROVIDER` пуст или `groq`),
+  без резерва Gemini; LLM по умолчанию — **opencode-go** (`LLM_PROVIDER` пуст
+  или `opencode-go`, `OPENCODE_GO_MODEL` пусто = `deepseek-v4.1-flash`,
+  `OPENCODE_GO_SESSION` — необязательный `x-opencode-session`).
+  `GEMINI_API_KEY` для стенда не нужен: Gemini-адаптер остаётся в коде, но не
+  используется и не вызывается; `ASR_PROVIDER=gemini`/`LLM_PROVIDER=gemini` —
+  только явный совместимый выбор. `OPENCODE_GO_API_KEY` — ключ подписки агентов:
+  только локальный env с правами `0600`, не в репозитории, `deploy/.env.example`,
+  логах и клиентском бандле.
+- **Операции** (из `app/deploy/phone`): `./stand.sh install` — зависимости и
+  сборка; `start` — Postgres и приложение в фоне с ожиданием `/health` и `/ready`;
+  `stop` — остановка приложения, туннеля и своего Postgres; `restart`; `update` —
+  `npm ci`, сборка, перезапуск с миграциями и откатом при ошибке; `status` —
+  процессы и здоровье; `logs [N]` — хвост лога без секретов; `health` — проверка
+  `/health` и `/ready`; `tunnel` — quick tunnel cloudflared; `tunnel-stop` —
+  только туннель.
+- **Логи и здоровье:** `app/deploy/phone/state/logs/app.log`,
+  `state/logs/cloudflared.log`, `state/logs/postgres.log` (плюс
+  `postgres-init.log`); `./stand.sh status`/`health` и вручную
+  `curl -fsS http://127.0.0.1:3000/health` (200, `status: "ok"`),
+  `curl -fsS http://127.0.0.1:3000/ready` (200 только при готовой БД и
+  миграциях). Команды диагностики не печатают секреты, `initData` и текст
+  рукописей.
+- **Quick tunnel cloudflared:** `./stand.sh tunnel` поднимает временный
+  `https://…trycloudflare.com` на локальный порт, атомарно обновляет
+  `TMA_PUBLIC_URL` в `deploy/phone/.env`, перезапускает приложение и вызывает
+  Bot API `setChatMenuButton` с `web_app`-кнопкой. URL меняется при каждом
+  запуске, поэтому после `tunnel` откройте TMA **заново из бота**; старые
+  вкладки с прежним origin получат `403 forbidden_origin`. Остановка —
+  `./stand.sh tunnel-stop` или `./stand.sh stop`.
+- **VPN для Groq:** телефон в России требует VPN для Groq (без VPN Groq отвечает
+  `403`); VPN настраивается на телефоне вне кода и не входит в `stand.sh` и
+  приложение. Стенд не использует контейнеры, прокси не настраивает.
+
+Ручной чек-лист TMA на стенде (подробнее — в
+[`deploy/phone/README.md`](deploy/phone/README.md)):
+
+- [ ] `./stand.sh install`, заполненный `.env` с правами `0600`, `./stand.sh
+      start` и `health` → `/health` и `/ready` 200, VPN для Groq включён.
+- [ ] `./stand.sh tunnel` обновил `TMA_PUBLIC_URL` и меню-кнопку; TMA открыта
+      заново из бота.
+- [ ] Вход из бота: TMA открывается с `initData`; прямая ссылка без `initData`
+      даёт «Откройте из бота» (`401`).
+- [ ] Книги и главы: создание, переименование, перестановка, выбор активной,
+      объём и сохранение выбора.
+- [ ] Голосовая диктовка: запись до 10 минут → Groq ASR → opencode-go →
+      текст в активной главе.
+- [ ] Текстовая диктовка: форматирование и дописывание в активную главу,
+      повтор не дублирует текст.
+- [ ] Голосовая правка (`planEdit`): инструкция голосом → предпросмотр
+      `summary`/«до/после».
+- [ ] Текстовая правка (`planEdit`): инструкция текстом → предпросмотр.
+- [ ] Предпросмотр: «Применить» (apply), «Отменить» (reject) и «Отменить
+      последнюю правку» (undo) на экране главы.
+- [ ] Экспорт Markdown и DOCX в чат бота: файл приходит в чат, в TMA квитанция
+      «Файл отправлен в чат бота».
+- [ ] В логах `./stand.sh logs` у диктовки и правки провайдеры `groq` и
+      `opencode-go`, вызовов Gemini (`provider: "gemini"`) нет; секретов,
+      `initData` и текста рукописей в логах нет.
+
 ### Postgres и `DATABASE_URL`
 
 1. Запустите локальный Postgres 16 и создайте пустую базу для бота (например,
@@ -952,8 +1043,9 @@ npm run latency -- --fixture test/fixtures/latency-runs.json
 
 ## Пилотный чек-лист US-1…US-7
 
-Пилот выполняется на развёрнутой по HTTPS TMA с живыми Telegram, Gemini и
-Postgres. Проверяйте на **Android и iOS, по две последние мажорные версии
+Пилот выполняется на развёрнутой по HTTPS TMA с живыми Telegram, Groq,
+opencode-go и Postgres (Gemini по умолчанию не вызывается). Проверяйте на
+**Android и iOS, по две последние мажорные версии
 каждой ОС** (например, две актуальные версии Android и две актуальные версии
 iOS; точные номера ОС и версии Telegram зафиксируйте в отчёте). Создайте
 тестовую книгу (не рукопись) и второй Telegram-аккаунт для проверки изоляции.

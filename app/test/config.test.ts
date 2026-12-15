@@ -447,3 +447,41 @@ describe("app/.env.example", () => {
     expect(linesWithValues).toEqual([]);
   });
 });
+
+describe("deploy/phone/.env.example", () => {
+  const content = readFileSync(
+    new URL("../deploy/phone/.env.example", import.meta.url),
+    "utf8",
+  );
+  const lines = content.split(/\r?\n/);
+  const assignments = lines.filter((line) => /^[A-Z][A-Z0-9_]*=/.test(line));
+  const keys = assignments.map((line) => line.slice(0, line.indexOf("=")));
+
+  it("содержит ключи стенда с пустыми значениями и не требует GEMINI_API_KEY", () => {
+    for (const key of [
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_BOT_USERNAME",
+      "GROQ_API_KEY",
+      "OPENCODE_GO_API_KEY",
+      "OPENCODE_GO_MODEL",
+      "OPENCODE_GO_SESSION",
+      "ASR_PROVIDER",
+      "LLM_PROVIDER",
+      "DATABASE_URL",
+      "APP_PORT",
+      "TMA_PUBLIC_URL",
+      "AUDIO_DIR",
+      "EXPORT_DIR",
+    ]) {
+      expect(content, key).toMatch(new RegExp(`^${key}=$`, "m"));
+    }
+    for (const key of keys) {
+      expect(CONFIG_ENV_KEYS, key).toContain(key);
+    }
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(assignments.filter((line) => /^[A-Z][A-Z0-9_]*=.+/.test(line))).toEqual(
+      [],
+    );
+    expect(content).not.toMatch(/^GEMINI_API_KEY=/mu);
+  });
+});

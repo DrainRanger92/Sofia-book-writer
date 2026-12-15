@@ -77,6 +77,31 @@ HTTPS-туннель, сборку UI, переменные, лимиты и с�
   требует токенов и живого Postgres: внешние вызовы — фейки за портами, SQL —
   `pg-mem`, UI — jsdom + Testing Library, сборка сканируется на секреты и
   Telegram SDK. Opt-in live-тесты включаются только `TEST_DATABASE_URL`.
+- **Провайдеры по умолчанию.** ASR — Groq (`ASR_PROVIDER` пуст или `groq`), без
+  резерва Gemini; LLM — opencode-go (`LLM_PROVIDER` пуст или `opencode-go`),
+  модель `OPENCODE_GO_MODEL` (пусто = `deepseek-v4.1-flash`), необязательная
+  `OPENCODE_GO_SESSION` (заголовок `x-opencode-session`). Gemini-адаптер остаётся
+  в коде, но по умолчанию не создаётся и не вызывается; `GEMINI_API_KEY` для
+  работы по умолчанию не нужен; `ASR_PROVIDER=gemini`/`LLM_PROVIDER=gemini` —
+  только явный совместимый выбор. `OPENCODE_GO_API_KEY` — ключ подписки
+  агентов: только локальный env (`app/.env` или `deploy/phone/.env`) с правами
+  `0600`, не в репозитории, `deploy/.env.example`, логах и клиентском бандле.
+- **Стенд на Linux-телефоне.** Входная точка — `deploy/phone/stand.sh`
+  (`install`/`start`/`stop`/`restart`/`update`/`status`/`logs`/`health`/
+  `tunnel`/`tunnel-stop`), runbook и ручной чек-лист — `deploy/phone/README.md`.
+  Нативные Node.js 22+, Postgres 16+ (`initdb`/`pg_ctl`/`psql`) и `cloudflared`
+  под пользователем телефона: без Docker, контейнеров и локального Whisper;
+  прод-артефакты `deploy/Dockerfile`, `deploy/docker-compose.yml`,
+  `deploy/Caddyfile` стендом не используются. Env стенда —
+  `deploy/phone/.env` (`0600`, в `.gitignore`), шаблон — `deploy/phone/.env.example`
+  только с пустыми значениями; секреты, `initData` и текст рукописей не
+  печатаются в выводе и логах. `cloudflared` quick tunnel обновляет
+  `TMA_PUBLIC_URL` и меню-кнопку (`setChatMenuButton`), URL меняется при каждом
+  запуске — TMA открывается заново из бота, старые вкладки получают
+  `403 forbidden_origin`. VPN для Groq (в России без VPN `403`) настраивается на
+  телефоне вне кода и скриптов; VPS + WireGuard/Caddy — позже, на проде. Живой
+  прогон на телефоне выполняет вручную владелец (человек), отдельной
+  задачи-приёмки с evidence нет.
 - **Документация — инструкция.** `README.md` позволяет пройти сценарии без
   чтения кода; `test/docs.test.ts` проверяет ключи env, скрипты `package.json`,
   пути, маршруты и разделы-контракты, а не точные формулировки. Секреты —
@@ -960,6 +985,18 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `window.__SOFIA_NATIVE__` (T-022).
 - `deploy/README.md` — DNS, BotFather, HTTPS, Compose, проверка `/health` и
   `/ready`, логи, бэкап, обновление и откат TMA → бот.
+- `deploy/phone/README.md` — стенд на Linux-телефоне без контейнеров: требования
+  (Node.js 22+, Postgres 16+ нативно, `cloudflared`), локальный env `0600` и
+  переменные (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `GROQ_API_KEY`,
+  `OPENCODE_GO_API_KEY`, `OPENCODE_GO_MODEL`, `OPENCODE_GO_SESSION`,
+  `ASR_PROVIDER`, `LLM_PROVIDER`, `DATABASE_URL`), провайдеры по умолчанию
+  (Groq и opencode-go, Gemini не вызывается), операции `deploy/phone/stand.sh`,
+  логи/pid/`/health`/`/ready`, quick tunnel cloudflared с `TMA_PUBLIC_URL` и
+  меню-кнопкой, VPN для Groq на телефоне вне кода, troubleshooting и ручной
+  чек-лист TMA. Шаблон env — `deploy/phone/.env.example`; `app/.env.example`
+  остаётся полным шаблоном всех переменных `src/config.ts`. `test/docs.test.ts`
+  проверяет ключи, пути, операции и файлы стенда, `test/config.test.ts` —
+  полноту шаблонов.
 - `specs/002-mvp/plan.md` — архитектура, стек (§2–§3), схема и изоляция (§4),
   конфигурация и секреты (§6), лимиты провайдеров и цель p95 (§7), гейты (§8).
   `specs/002-mvp/spec.md` — требования и критерии US-1…US-6.
@@ -1021,7 +1058,8 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `api/upload.ts` — XHR с прогрессом и `abort`. Неизвестный маршрут ведёт на
   `/books`, невалидный или отсутствующий id — на родительский экран. В
   клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
-  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData` — это проверяет
+  `GROQ_API_KEY`, `OPENCODE_GO_API_KEY`, `OPENCODE_GO_SESSION`, `DATABASE_URL`
+  и значения `initData` — это проверяет
   `test/web-build.test.ts` на `vite build`; `web/dist/` в `app/.gitignore` и не
   коммитится.
 - Аудит изоляции (T-015): `test/owner-isolation.test.ts` создаёт двух авторов с

@@ -39,6 +39,9 @@ const README = readText("README.md");
 const AGENTS = readText("AGENTS.md");
 const ENV_EXAMPLE = readText(".env.example");
 const DEPLOY_README = readText("deploy/README.md");
+const PHONE_README = readText("deploy/phone/README.md");
+const PHONE_ENV_EXAMPLE = readText("deploy/phone/.env.example");
+const PHONE_STAND = readText("deploy/phone/stand.sh");
 const MEMORY = readText("memory/MEMORY.md");
 const ADR_DOCS = [
   {
@@ -64,6 +67,8 @@ const DOCS: ReadonlyArray<{ name: string; text: string }> = [
   { name: "AGENTS.md", text: AGENTS },
   { name: ".env.example", text: ENV_EXAMPLE },
   { name: "deploy/README.md", text: DEPLOY_README },
+  { name: "deploy/phone/README.md", text: PHONE_README },
+  { name: "deploy/phone/.env.example", text: PHONE_ENV_EXAMPLE },
   ...ADR_DOCS,
 ];
 
@@ -560,6 +565,182 @@ describe("README: troubleshooting по кодам и туннелю", () => {
       "llm_failed",
     ]) {
       expect(README, marker).toContain(marker);
+    }
+  });
+});
+
+describe("стенд на Linux-телефоне: runbook, env, скрипт и чек-лист", () => {
+  const lower = (text: string): string => text.toLowerCase();
+
+  it("README ссылается на runbook, а runbook содержит требования, env, операции и файлы", () => {
+    expect(README).toContain("deploy/phone/README.md");
+    expect(README).toContain("deploy/phone/stand.sh");
+    for (const marker of [
+      "Linux",
+      "Node.js 22",
+      "Postgres 16",
+      "initdb",
+      "pg_ctl",
+      "psql",
+      "cloudflared",
+      "Whisper",
+      "VPN",
+      "VPS",
+      "WireGuard",
+      "Dockerfile",
+      "docker-compose.yml",
+      "Caddyfile",
+      "cp .env.example .env",
+      "chmod 600",
+      "/health",
+      "/ready",
+      "state/logs/app.log",
+      "state/logs/cloudflared.log",
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_BOT_USERNAME",
+      "GROQ_API_KEY",
+      "OPENCODE_GO_API_KEY",
+      "OPENCODE_GO_MODEL",
+      "OPENCODE_GO_SESSION",
+      "DATABASE_URL",
+    ]) {
+      expect(PHONE_README, marker).toContain(marker);
+    }
+    for (const file of [
+      "deploy/phone/README.md",
+      "deploy/phone/.env.example",
+      "deploy/phone/stand.sh",
+      "deploy/README.md",
+      "deploy/.env.example",
+      "deploy/Dockerfile",
+      "deploy/docker-compose.yml",
+      "deploy/Caddyfile",
+    ]) {
+      expect(existsSync(resolve(APP_ROOT, file)), file).toBe(true);
+    }
+    // Операции скрипта: документация не должна терять ни одну команду usage.
+    const usageStart = PHONE_STAND.indexOf("usage() {");
+    const usageEnd = PHONE_STAND.indexOf("\nUSAGE", usageStart);
+    const usageBlock = PHONE_STAND.slice(usageStart, usageEnd);
+    const operations = [
+      ...usageBlock.matchAll(/^ {2}([a-z][a-z0-9-]*)(?: \[[^\]]+\])?\s+(?!<)/gmu),
+    ].map((match) => match[1] ?? "");
+    expect(operations).toContain("install");
+    expect(operations).toContain("tunnel-stop");
+    for (const op of operations) {
+      expect(PHONE_README, op).toContain(`./stand.sh ${op}`);
+      expect(README, op).toContain(op);
+    }
+  });
+
+  it("описывает провайдеров по умолчанию и хранение ключа opencode-go", () => {
+    for (const doc of [README, PHONE_README, AGENTS]) {
+      for (const key of [
+        "ASR_PROVIDER",
+        "LLM_PROVIDER",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENCODE_GO_API_KEY",
+        "OPENCODE_GO_MODEL",
+        "OPENCODE_GO_SESSION",
+      ]) {
+        expect(doc, key).toContain(key);
+      }
+    }
+    for (const doc of [README, PHONE_README]) {
+      expect(lower(doc)).toContain("groq");
+      expect(lower(doc)).toContain("opencode-go");
+      expect(lower(doc)).toContain("gemini");
+      expect(doc).toContain("0600");
+      expect(doc).toMatch(/бандл/u);
+      expect(doc).toMatch(/лог/u);
+    }
+    expect(PHONE_README).toContain("deploy/.env.example");
+    expect(PHONE_README).toContain("deploy/phone/.env.example");
+    expect(PHONE_ENV_EXAMPLE).not.toMatch(/^GEMINI_API_KEY=/mu);
+  });
+
+  it("описывает quick tunnel cloudflared, смену URL и меню-кнопку", () => {
+    for (const marker of [
+      "cloudflared",
+      "trycloudflare.com",
+      "TMA_PUBLIC_URL",
+      "setChatMenuButton",
+      "tunnel",
+      "tunnel-stop",
+      "forbidden_origin",
+      "403",
+      "TMA",
+    ]) {
+      expect(PHONE_README, marker).toContain(marker);
+      expect(README, marker).toContain(marker);
+    }
+  });
+
+  it("содержит ручной чек-лист с чекбоксами на сценарий TMA стенда", () => {
+    expect(PHONE_README.match(/^- \[ \]/gmu)?.length ?? 0).toBeGreaterThanOrEqual(20);
+    expect(README.match(/^- \[ \]/gmu)?.length ?? 0).toBeGreaterThanOrEqual(40);
+    for (const doc of [README, PHONE_README]) {
+      for (const marker of [
+        "planEdit",
+        "apply",
+        "reject",
+        "undo",
+        "Markdown",
+        "DOCX",
+        "groq",
+        "opencode-go",
+        "Gemini",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+    }
+    // Проверка логов по провайдерам и отсутствию вызовов Gemini — отдельный пункт.
+    expect(PHONE_README).toContain('"provider":"groq"');
+    expect(PHONE_README).toContain('"provider":"opencode-go"');
+    expect(PHONE_README).toContain('"provider":"gemini"');
+  });
+
+  it("troubleshooting покрывает отказы стенда и не печатает секреты", () => {
+    for (const marker of [
+      "VPN",
+      "403",
+      "cloudflared",
+      "forbidden_origin",
+      "OPENCODE_GO_API_KEY",
+      "Postgres",
+      "chmod 600",
+      "initData",
+      "секрет",
+      "рукопис",
+    ]) {
+      expect(PHONE_README, marker).toContain(marker);
+    }
+    expect(PHONE_README).toMatch(/порт/iu);
+    expect(PHONE_README).toMatch(/занят/iu);
+  });
+
+  it("AGENTS фиксирует ключи провайдеров, правила стенда и ограничение приёмки", () => {
+    for (const marker of [
+      "deploy/phone/stand.sh",
+      "deploy/phone/README.md",
+      "deploy/phone/.env",
+      "deploy/phone/.env.example",
+      "deploy/.env.example",
+      "0600",
+      "cloudflared",
+      "forbidden_origin",
+      "VPN",
+      "Whisper",
+      "Docker",
+      "GEMINI_API_KEY",
+      "OPENCODE_GO_API_KEY",
+      "ASR_PROVIDER",
+      "LLM_PROVIDER",
+      "человек",
+      "задачи-приёмки",
+    ]) {
+      expect(AGENTS, marker).toContain(marker);
     }
   });
 });
