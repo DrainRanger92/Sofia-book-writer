@@ -18,8 +18,6 @@
 
 ## Текущий инкремент
 
-## Бэклог
-
 ### T-001: Оркестратор: разбор и показ критериев приёмки обычным списком без чекбоксов
 - тип: sdlc
 - статус: pending
@@ -42,6 +40,8 @@ evidence. Это первая задача спеки: остальные зав
 - В `orchestrator/tests/` есть тесты разбора plain-list и legacy-чекбоксов, вывода `show` без `[ ]` и текста ANALYZE/PLAN-промптов; `python -m pytest -q` и `ruff check .` в `orchestrator/` зелёные, smoke `python -m aidevteam --version` не сломан
 - Изменения ограничены `orchestrator/src/aidevteam/tasks.py`, `commands.py`, `cycle.py` и `orchestrator/tests/`; `app/`, `dsh/`, `docker/`, `aidevteam.toml`, `aidevteam` и `specs/001`–`005` не тронуты
 - В отчёте зафиксировано: plain-list критерии поддержаны парсером, legacy-чекбоксы сохранены для `001`–`004`, миграция старых `tasks.md` не выполнялась
+
+## Бэклог
 
 ### T-002: AGENTS.md и роли DSH: приёмка владельцем и критерии без чекбоксов
 - тип: sdlc
