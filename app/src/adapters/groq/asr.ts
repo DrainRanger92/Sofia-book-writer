@@ -1,5 +1,7 @@
 /**
- * Groq Whisper: fallback-расшифровка, когда Gemini недоступен (plan §5.2).
+ * Groq Whisper: основной ASR-провайдер по умолчанию (`ASR_PROVIDER` пусто или
+ * `groq`); Gemini вызывается только явным `ASR_PROVIDER=gemini`
+ * (specs/005-phone-stand/plan.md §2.2).
  *
  * Запрос — OpenAI-совместимый `POST /openai/v1/audio/transcriptions` с
  * multipart-файлом (OGG/Opus из Telegram), моделью `whisper-large-v3-turbo` и
@@ -22,12 +24,12 @@ import {
 export const GROQ_ASR_ENDPOINT =
   "https://api.groq.com/openai/v1/audio/transcriptions";
 
-/** Модель fallback по умолчанию: multilingual, файл до 25 МБ. */
+/** Модель ASR Groq по умолчанию: multilingual, файл до 25 МБ. */
 export const GROQ_ASR_MODEL = "whisper-large-v3-turbo";
 
 export interface GroqAsrDeps {
   fetch: FetchLike;
-  /** `GROQ_API_KEY`; без ключа fallback отключён и адаптер не вызывается. */
+  /** `GROQ_API_KEY`; без ключа запрос не отправляется и адаптер не вызывается. */
   apiKey: string;
   /** `ASR_TIMEOUT_MS`: тот же бюджет на попытку, что и у Gemini. */
   timeoutMs: number;
@@ -66,7 +68,10 @@ export function extractGroqTranscript(payload: unknown): string | null {
   return transcriptText(payload.text);
 }
 
-/** Одна попытка расшифровки в Groq; повторов у fallback нет — он и так резерв. */
+/**
+ * Одна попытка расшифровки в Groq; повтор 429/5xx и бюджет p95 решает
+ * `adapters/asr.ts`, чтобы у Groq был не больше одного повтора на операцию.
+ */
 export async function requestGroqAsr(
   input: TranscribeInput,
   deps: GroqAsrDeps,

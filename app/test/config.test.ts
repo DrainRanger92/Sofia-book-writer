@@ -15,6 +15,7 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.nodeEnv).toBe("development");
     expect(config.logLevel).toBe("info");
     expect(config.databaseSsl).toBe("disable");
+    expect(config.asrProvider).toBe("groq");
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
     expect(config.geminiLlmModel).toBe("gemini-4-hydrogen");
     expect(config.asrTimeoutMs).toBe(40_000);
@@ -40,6 +41,7 @@ describe("loadConfig: значения по умолчанию", () => {
   it("пустые значения считаются незаданными (как в .env.example)", () => {
     const config = loadConfig({
       TELEGRAM_BOT_TOKEN: "",
+      ASR_PROVIDER: "",
       GEMINI_API_KEY: "   ",
       DATABASE_URL: "",
       GROQ_API_KEY: "",
@@ -58,11 +60,49 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.databaseUrl).toBeUndefined();
     expect(config.groqApiKey).toBeUndefined();
     expect(config.testDatabaseUrl).toBeUndefined();
+    expect(config.asrProvider).toBe("groq");
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
     expect(config.tmaPublicUrl).toBeUndefined();
     expect(config.tmaStaticDir).toBe("./web/dist");
     expect(config.host).toBe("127.0.0.1");
     expect(config.telegramBotUsername).toBeUndefined();
+  });
+});
+
+describe("loadConfig: выбор ASR-провайдера", () => {
+  it("пустой или groq — Groq по умолчанию, явное gemini сохраняется", () => {
+    expect(loadConfig({}).asrProvider).toBe("groq");
+    expect(loadConfig({ ASR_PROVIDER: "" }).asrProvider).toBe("groq");
+    expect(loadConfig({ ASR_PROVIDER: "groq" }).asrProvider).toBe("groq");
+    expect(loadConfig({ ASR_PROVIDER: "gemini" }).asrProvider).toBe("gemini");
+  });
+
+  it("наличие ключей не переключает провайдера", () => {
+    expect(
+      loadConfig({ GROQ_API_KEY: "unit-test-groq", GEMINI_API_KEY: "unit-test-gemini" })
+        .asrProvider,
+    ).toBe("groq");
+    expect(
+      loadConfig({
+        ASR_PROVIDER: "gemini",
+        GROQ_API_KEY: "unit-test-groq",
+      }).asrProvider,
+    ).toBe("gemini");
+  });
+
+  it("отклоняет неизвестного провайдера без значения из env", () => {
+    let caught: unknown;
+    try {
+      loadConfig({ ASR_PROVIDER: "local-whisper" });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ConfigError);
+    const message = (caught as Error).message;
+    expect(message).toContain("ASR_PROVIDER");
+    expect(message).toContain("groq, gemini");
+    expect(message).not.toContain("local-whisper");
   });
 });
 
@@ -279,6 +319,7 @@ describe("describeConfig", () => {
   it("не печатает значения секретов, только признак наличия", () => {
     const config = loadConfig({
       TELEGRAM_BOT_TOKEN: "unit-test-telegram-value",
+      ASR_PROVIDER: "gemini",
       GEMINI_API_KEY: "unit-test-gemini-value",
       DATABASE_URL: "postgres://sofia@127.0.0.1:5432/unit-test-sentinel",
       GROQ_API_KEY: "unit-test-groq-value",
@@ -287,6 +328,7 @@ describe("describeConfig", () => {
     });
 
     const serialized = JSON.stringify(describeConfig(config));
+    expect(serialized).toContain('"asrProvider":"gemini"');
     expect(serialized).toContain('"telegramBotToken":"set"');
     expect(serialized).toContain('"geminiApiKey":"set"');
     expect(serialized).toContain('"databaseUrl":"set"');

@@ -3,6 +3,7 @@ import { z } from "zod";
 export type LogLevel = "error" | "warn" | "info" | "debug";
 export type NodeEnv = "development" | "test" | "production";
 export type DatabaseSsl = "disable" | "require";
+export type AsrProvider = "groq" | "gemini";
 
 /**
  * Типизированный конфиг приложения. Секреты (`telegramBotToken`,
@@ -19,6 +20,7 @@ export interface Config {
   port: number;
   telegramBotToken: string | undefined;
   telegramBotUsername: string | undefined;
+  asrProvider: AsrProvider;
   geminiApiKey: string | undefined;
   databaseUrl: string | undefined;
   groqApiKey: string | undefined;
@@ -155,6 +157,14 @@ const baseEnvSchema = z.object({
   ),
   TELEGRAM_BOT_TOKEN: optionalString,
   TELEGRAM_BOT_USERNAME: botUsernameField,
+  ASR_PROVIDER: z.preprocess(
+    emptyToUndefined,
+    z
+      .enum(["groq", "gemini"], {
+        message: "допустимые значения: groq, gemini",
+      })
+      .default("groq"),
+  ),
   GEMINI_API_KEY: optionalString,
   DATABASE_URL: optionalPostgresUrl,
   GROQ_API_KEY: optionalString,
@@ -237,6 +247,7 @@ const ENV_KEYS = [
   "HOST",
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_BOT_USERNAME",
+  "ASR_PROVIDER",
   "GEMINI_API_KEY",
   "DATABASE_URL",
   "GROQ_API_KEY",
@@ -332,6 +343,7 @@ export function loadConfig(env: EnvInput = process.env): Config {
     port: data.APP_PORT ?? data.PORT ?? 3000,
     telegramBotToken: data.TELEGRAM_BOT_TOKEN,
     telegramBotUsername: data.TELEGRAM_BOT_USERNAME,
+    asrProvider: data.ASR_PROVIDER,
     geminiApiKey: data.GEMINI_API_KEY,
     databaseUrl: data.DATABASE_URL,
     groqApiKey: data.GROQ_API_KEY,
@@ -377,6 +389,7 @@ export function describeConfig(config: Config): Record<string, unknown> {
     nodeEnv: config.nodeEnv,
     logLevel: config.logLevel,
     databaseSsl: config.databaseSsl,
+    asrProvider: config.asrProvider,
     telegramBotToken: config.telegramBotToken === undefined ? "unset" : "set",
     geminiApiKey: config.geminiApiKey === undefined ? "unset" : "set",
     databaseUrl: config.databaseUrl === undefined ? "unset" : "set",

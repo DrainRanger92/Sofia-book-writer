@@ -78,6 +78,7 @@ function transcribeInput(overrides: Partial<TranscribeInput> = {}): TranscribeIn
 
 interface AdapterOptions {
   responders: readonly Responder[];
+  asrProvider?: "groq" | "gemini";
   geminiApiKey?: string | undefined;
   groqApiKey?: string | undefined;
   timeoutMs?: number;
@@ -98,6 +99,9 @@ function buildAdapter(options: AdapterOptions): {
   const logger = options.logger ?? createCapturingLogger();
   const asr = createAsrAdapter({
     config: {
+      // Старые сценарии ниже проверяют явный Gemini-режим совместимости;
+      // Groq по умолчанию проверяется отдельным блоком и через loadConfig.
+      asrProvider: options.asrProvider ?? "gemini",
       geminiApiKey: options.geminiApiKey,
       geminiAsrModel: GEMINI_ASR_DEFAULT_MODEL,
       asrTimeoutMs: options.timeoutMs ?? 5_000,
@@ -211,6 +215,308 @@ function geminiUnknownShape(): Response {
     usage: { total_tokens: 0 },
   });
 }
+
+describe("AsrPort: Groq по умолчанию (без резерва Gemini)", () => {
+  it("отправляет только Groq с multipart-аудио, моделью, языком ru и Bearer", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [() => groqSuccess()],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    const result = await asr.transcribe(transcribeInput());
+
+    expect(result).toEqual({ text: TRANSCRIPT_MARKER, model: GROQ_ASR_MODEL });
+    expect(fake.requests).toHaveLength(1);
+    const request = fake.requests[0]!;
+    expect(request.url).toBe(GROQ_ASR_ENDPOINT);
+    expect(request.url).not.toContain(GROQ_KEY);
+    expect(authHeaders(request.init).get("authorization")).toBe(`Bearer ${GROQ_KEY}`);
+
+    const form = request.init.body;
+    expect(form).toBeInstanceOf(FormData);
+    const data = form as FormData;
+    expect(data.get("model")).toBe(GROQ_ASR_MODEL);
+    expect(data.get("language")).toBe("ru");
+    expect(data.get("response_format")).toBe("json");
+    const file = data.get("file");
+    expect(file).toBeInstanceOf(Blob);
+    expect((file as Blob).type).toBe("audio/ogg");
+    expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(AUDIO_BYTES);
+
+    const ok = logWithStatus(logger, "ok");
+    expect(ok?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      status: "ok",
+      durationSec: 60,
+      sizeBytes: AUDIO_BYTES.byteLength,
+    });
+    expect(typeof ok?.fields.elapsedMs).toBe("number");
+    expect(JSON.stringify(logger.entries)).not.toContain(GEMINI_KEY);
+  });
+
+  it("без GROQ_API_KEY не делает сетевых вызовов и не зовёт Gemini", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: undefined,
+      now: () => 1_234,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(0);
+    const skipped = logWithStatus(logger, "skipped");
+    expect(skipped?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      reason: "no-api-key",
+      durationSec: 60,
+      sizeBytes: AUDIO_BYTES.byteLength,
+      elapsedMs: 0,
+    });
+    expect(JSON.stringify(logger.entries)).not.toContain(GROQ_KEY);
+    expect(JSON.stringify(logger.entries)).not.toContain(GEMINI_KEY);
+  });
+
+  it.each([400, 401, 403])(
+    "не повторяет %i и не обращается к Gemini",
+    async (status) => {
+      const { asr, fake, logger } = buildAdapter({
+        asrProvider: "groq",
+        responders: [() => jsonResponse(status, { error: "bad-request" })],
+        geminiApiKey: GEMINI_KEY,
+        groqApiKey: GROQ_KEY,
+      });
+
+      const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(TranscriptionError);
+      expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+      expect(fake.requests).toHaveLength(1);
+      expect(fake.requests[0]!.url).toBe(GROQ_ASR_ENDPOINT);
+      expect(logWithStatus(logger, "retry")).toBeUndefined();
+      expect(logWithStatus(logger, "retry-skipped")).toBeUndefined();
+      const fatal = logWithStatus(logger, "fatal");
+      expect(fatal?.fields).toMatchObject({
+        provider: "groq",
+        model: GROQ_ASR_MODEL,
+        httpStatus: status,
+      });
+      expect(typeof fatal?.fields.elapsedMs).toBe("number");
+    },
+  );
+
+  it.each([429, 500, 503])(
+    "на %i делает один повтор с jitter и может завершиться успехом",
+    async (status) => {
+      const sleeps: number[] = [];
+      const { asr, fake, logger } = buildAdapter({
+        asrProvider: "groq",
+        responders: [
+          () => jsonResponse(status, { error: "temporary" }),
+          () => groqSuccess(),
+        ],
+        geminiApiKey: GEMINI_KEY,
+        groqApiKey: GROQ_KEY,
+        random: () => 0.5,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      });
+
+      const result = await asr.transcribe(transcribeInput());
+
+      expect(result).toEqual({ text: TRANSCRIPT_MARKER, model: GROQ_ASR_MODEL });
+      expect(fake.requests).toHaveLength(2);
+      expect(fake.requests.every((request) => request.url === GROQ_ASR_ENDPOINT)).toBe(true);
+      expect(sleeps).toHaveLength(1);
+      expect(sleeps[0]).toBeGreaterThanOrEqual(250);
+      expect(sleeps[0]).toBeLessThan(500);
+      const retry = logWithStatus(logger, "retry");
+      expect(retry?.fields).toMatchObject({
+        provider: "groq",
+        model: GROQ_ASR_MODEL,
+        httpStatus: status,
+      });
+      expect(typeof retry?.fields.elapsedMs).toBe("number");
+    },
+  );
+
+  it("после второго 429/5xx больше не повторяет и не зовёт Gemini", async () => {
+    const { asr, fake } = buildAdapter({
+      asrProvider: "groq",
+      responders: [() => jsonResponse(503, {}), () => jsonResponse(500, {})],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(2);
+    expect(fake.requests.every((request) => request.url === GROQ_ASR_ENDPOINT)).toBe(true);
+  });
+
+  it("пропускает повтор, если бюджета p95 не хватает", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [() => jsonResponse(503, {})],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+      timeoutMs: 40_000,
+      p95BudgetMs: 60_000,
+      // 30 с уже потрачено: 30 + 40 (+ jitter) > 60 → повтор запрещён.
+      now: sequenceNow([0, 30_000]),
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GROQ_ASR_ENDPOINT);
+    expect(logWithStatus(logger, "retry")).toBeUndefined();
+    const skipped = logWithStatus(logger, "retry-skipped");
+    expect(skipped?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      httpStatus: 503,
+      budgetMs: 60_000,
+    });
+    expect(typeof skipped?.fields.elapsedMs).toBe("number");
+  });
+
+  it("не повторяет таймаут и не зовёт Gemini", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [() => new Promise<Response>(() => undefined)],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+      timeoutMs: 10,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GROQ_ASR_ENDPOINT);
+    const timeout = logWithStatus(logger, "timeout");
+    expect(timeout?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      reason: "timeout",
+    });
+    expect(typeof timeout?.fields.elapsedMs).toBe("number");
+  });
+
+  it("не повторяет сетевую ошибку и не зовёт Gemini", async () => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [
+        () => {
+          throw new TypeError("network down");
+        },
+      ],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(1);
+    const fatal = logWithStatus(logger, "fatal");
+    expect(fatal?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      reason: "TypeError",
+    });
+  });
+
+  it.each([
+    ["невалидный JSON", () => new Response("not-json", { status: 200 })],
+    ["пустой объект", () => jsonResponse(200, {})],
+    ["пустой текст", () => jsonResponse(200, { text: "   " })],
+    ["не объект", () => jsonResponse(200, [])],
+  ])("не повторяет и даёт TranscriptionError: %s", async (_name, responder) => {
+    const { asr, fake, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [responder],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GROQ_ASR_ENDPOINT);
+    expect(logWithStatus(logger, "retry")).toBeUndefined();
+    const fatal = logWithStatus(logger, "fatal");
+    expect(fatal?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+      httpStatus: 200,
+    });
+    expect(fatal?.fields.reason).toBeTruthy();
+  });
+
+  it("логи Groq содержат метаданные и не содержат аудио, текста, ключа и Authorization", async () => {
+    const { asr, logger } = buildAdapter({
+      asrProvider: "groq",
+      responders: [() => jsonResponse(503, {}), () => groqSuccess()],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    await asr.transcribe(transcribeInput());
+
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(GROQ_KEY);
+    expect(serialized).not.toContain(GEMINI_KEY);
+    expect(serialized).not.toContain(TRANSCRIPT_MARKER);
+    expect(serialized).not.toContain(AUDIO_MARKER);
+    expect(serialized).not.toContain(Buffer.from(AUDIO_BYTES).toString("base64"));
+    expect(serialized).not.toContain("Authorization");
+    expect(serialized).not.toContain("Bearer");
+
+    expect(logger.entries.length).toBeGreaterThan(0);
+    for (const entry of logger.entries) {
+      expect(entry.fields.provider).toBe("groq");
+      expect(entry.fields.model).toBe(GROQ_ASR_MODEL);
+      expect(entry.fields.status).toBeTruthy();
+      expect(entry.fields.durationSec).toBe(60);
+      expect(entry.fields.sizeBytes).toBe(AUDIO_BYTES.byteLength);
+      expect(typeof entry.fields.elapsedMs).toBe("number");
+    }
+  });
+});
+
+describe("AsrPort: явный ASR_PROVIDER=gemini (совместимость)", () => {
+  it("при наличии GROQ_API_KEY запрос всё равно уходит в Gemini", async () => {
+    const { asr, fake } = buildAdapter({
+      asrProvider: "gemini",
+      responders: [() => geminiSuccess()],
+      geminiApiKey: GEMINI_KEY,
+      groqApiKey: GROQ_KEY,
+    });
+
+    await asr.transcribe(transcribeInput());
+
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GEMINI_ASR_ENDPOINT);
+  });
+});
 
 describe("AsrPort: успех Gemini", () => {
   it("возвращает текст и модель, отправляя inline-аудио с ru-RU", async () => {
@@ -832,8 +1138,76 @@ describe("AsrPort: приватность логов", () => {
 });
 
 describe("AsrPort: конфигурация из env", () => {
-  it("берёт модель, таймаут и ключи из loadConfig, значения по умолчанию — по плану", async () => {
-    const config = loadConfig({ GEMINI_API_KEY: GEMINI_KEY, GROQ_API_KEY: GROQ_KEY });
+  it("по умолчанию (ASR_PROVIDER пуст) loadConfig создаёт Groq-only адаптер и не зовёт Gemini", async () => {
+    const config = loadConfig({
+      GEMINI_API_KEY: GEMINI_KEY,
+      GROQ_API_KEY: GROQ_KEY,
+    });
+    expect(config.asrProvider).toBe("groq");
+
+    const fake = createFakeFetch([() => groqSuccess()]);
+    const logger = createCapturingLogger();
+    const asr = createAsrAdapter({ config, fetch: fake.fetch, logger });
+    const result = await asr.transcribe(transcribeInput());
+
+    expect(result).toEqual({ text: TRANSCRIPT_MARKER, model: GROQ_ASR_MODEL });
+    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests[0]!.url).toBe(GROQ_ASR_ENDPOINT);
+    expect(authHeaders(fake.requests[0]!.init).get("authorization")).toBe(
+      `Bearer ${GROQ_KEY}`,
+    );
+    expect(fake.requests.some((request) => request.url.includes("googleapis.com"))).toBe(
+      false,
+    );
+    expect(logWithStatus(logger, "ok")?.fields).toMatchObject({
+      provider: "groq",
+      model: GROQ_ASR_MODEL,
+    });
+  });
+
+  it("пустой ASR_PROVIDER и ASR_PROVIDER=groq работают без GEMINI_API_KEY", async () => {
+    for (const env of [
+      { ASR_PROVIDER: "", GROQ_API_KEY: GROQ_KEY },
+      { ASR_PROVIDER: "groq", GROQ_API_KEY: GROQ_KEY },
+    ]) {
+      const config = loadConfig(env);
+      expect(config.asrProvider).toBe("groq");
+      const fake = createFakeFetch([() => groqSuccess()]);
+      const asr = createAsrAdapter({
+        config,
+        fetch: fake.fetch,
+        logger: createCapturingLogger(),
+      });
+
+      await asr.transcribe(transcribeInput());
+
+      expect(fake.requests.map((request) => request.url)).toEqual([GROQ_ASR_ENDPOINT]);
+    }
+  });
+
+  it("без GROQ_API_KEY сетевых вызовов нет и Gemini не вызывается", async () => {
+    const config = loadConfig({ GEMINI_API_KEY: GEMINI_KEY });
+    const fake = createFakeFetch([]);
+    const asr = createAsrAdapter({
+      config,
+      fetch: fake.fetch,
+      logger: createCapturingLogger(),
+    });
+
+    const error = await asr.transcribe(transcribeInput()).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TranscriptionError);
+    expect((error as TranscriptionError).reason).toBe("providers-unavailable");
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  it("явный ASR_PROVIDER=gemini берёт модель, таймаут и ключи из loadConfig", async () => {
+    const config = loadConfig({
+      ASR_PROVIDER: "gemini",
+      GEMINI_API_KEY: GEMINI_KEY,
+      GROQ_API_KEY: GROQ_KEY,
+    });
+    expect(config.asrProvider).toBe("gemini");
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
     expect(config.asrTimeoutMs).toBe(40_000);
     expect(config.groqApiKey).toBe(GROQ_KEY);
@@ -848,6 +1222,7 @@ describe("AsrPort: конфигурация из env", () => {
 
   it("переопределяет модель и таймаут через GEMINI_ASR_MODEL и ASR_TIMEOUT_MS", async () => {
     const config = loadConfig({
+      ASR_PROVIDER: "gemini",
       GEMINI_API_KEY: GEMINI_KEY,
       GEMINI_ASR_MODEL: "asr-custom-model",
       ASR_TIMEOUT_MS: "30000",

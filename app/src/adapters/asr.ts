@@ -1,25 +1,26 @@
 /**
- * ASR-адаптер: Gemini Transcribe 1 с одной резервной формой и fallback на Groq
- * Whisper (specs/002-mvp/plan.md §5.2).
+ * ASR-адаптер: по умолчанию Groq Whisper как единственный провайдер, явный
+ * `ASR_PROVIDER=gemini` сохраняет прежний Gemini-путь для совместимости
+ * (specs/005-phone-stand/plan.md §2.2).
  *
  * Правила деградации:
- * - `HTTP 200` от `/v1beta/interactions`, в котором не разобрана ни одна
- *   известная форма ответа, даёт одну резервную попытку
- *   `models/{model}:generateContent` с тем же аудио (T-020); это не второй
- *   провайдер и не второй повтор;
- * - 429/5xx — один повтор с jitter на всю операцию Gemini (а не по одному на
- *   каждую форму), и только если после паузы и полного таймаута попытки ещё
- *   остаётся бюджет p95 (60 с на цикл);
- * - 4xx авторизации/валидации, сетевая ошибка и таймаут не повторяются:
- *   таймаут сразу уходит в fallback, иначе бюджет p95 превышается;
- * - fallback вызывается только при заданном `GROQ_API_KEY`; без ключа автор
- *   получает понятное сообщение, а аудио остаётся под TTL;
- * - если оба провайдера недоступны — `TranscriptionError`, глава не меняется.
+ * - при пустом `ASR_PROVIDER` или `ASR_PROVIDER=groq` запрос уходит только в
+ *   Groq; Gemini не создаётся и не вызывается ни при успехе, ни при ошибке, ни
+ *   при отсутствии `GROQ_API_KEY`, резервной попытки Gemini нет;
+ * - 429/5xx — не больше одного повтора с jitter и только если после паузы и
+ *   полного таймаута попытки ещё остаётся бюджет p95 (60 с на цикл);
+ * - 4xx авторизации/валидации, сетевая ошибка, таймаут, пустой/невалидный
+ *   ответ и отсутствие `GROQ_API_KEY` не повторяются и дают
+ *   `TranscriptionError("providers-unavailable")`;
+ * - явный `ASR_PROVIDER=gemini` сохраняет прежнее поведение: обе формы
+ *   Gemini (`interactions` и резервная `generateContent`), один повтор 429/5xx
+ *   на всю операцию и fallback Groq при заданном `GROQ_API_KEY`.
  *
  * `fetch` инъектируется: контракт запроса, таймауты и деградация проверяются
  * фейком без сети и токенов. Логи содержат только провайдера, модель, форму
- * ответа, статус, длительность и размер — без аудио, текста и ключей.
+ * ответа, статус, длительность, размер и время — без аудио, текста и ключей.
  */
+import type { AsrProvider } from "../config.js";
 import { TranscriptionError } from "../domain/errors.js";
 import type { Logger } from "../logging.js";
 import { ASR_LANGUAGE, type AsrPort, type TranscribeInput, type Transcript } from "../ports/asr.js";
@@ -44,11 +45,15 @@ export const ASR_RETRY_BASE_DELAY_MS = 250;
  */
 export const GEMINI_MAX_RETRIES_PER_OPERATION = 1;
 
+/** Сколько раз на операцию Groq разрешён повтор 429/5xx: не больше одного. */
+export const GROQ_MAX_RETRIES_PER_OPERATION = 1;
+
 /** Форма запроса Gemini: основной контракт и резервный (T-020). */
 type GeminiForm = "interactions" | "generateContent";
 
-/** Часть `Config`, которая нужна ASR-адаптеру: модели, таймаут и ключи из env. */
+/** Часть `Config`, которая нужна ASR-адаптеру: провайдер, модели, таймаут и ключи. */
 export interface AsrConfig {
+  asrProvider: AsrProvider;
   geminiApiKey: string | undefined;
   geminiAsrModel: string;
   asrTimeoutMs: number;
@@ -106,6 +111,9 @@ function attemptFields(
       fields.httpStatus = attempt.status;
     }
   }
+  if (attempt.kind === "timeout") {
+    fields.reason = "timeout";
+  }
   return fields;
 }
 
@@ -137,13 +145,15 @@ export function createAsrAdapter(deps: AsrAdapterDeps): AsrPort {
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? (() => Date.now());
 
+  const provider = config.asrProvider;
   const geminiModel = config.geminiAsrModel;
   const geminiApiKey = config.geminiApiKey;
   const groqApiKey = config.groqApiKey;
 
-  // Обе формы Gemini используют один ключ, модель и таймаут.
+  // По умолчанию Gemini не создаётся: зависимости и запросы — только для
+  // явного ASR_PROVIDER=gemini.
   const geminiDeps: GeminiAsrDeps | null =
-    geminiApiKey === undefined
+    provider !== "gemini" || geminiApiKey === undefined
       ? null
       : {
           fetch: fetchImpl,
@@ -163,161 +173,243 @@ export function createAsrAdapter(deps: AsrAdapterDeps): AsrPort {
             requestGeminiGenerateContent(input, geminiDeps),
         };
 
-  return {
-    async transcribe(input: TranscribeInput): Promise<Transcript> {
-      const startedAt = now();
-      // Язык фиксирован планом: Gemini получает `language_codes: ['ru-RU']`.
-      const normalizedInput: TranscribeInput = {
-        ...input,
-        language: input.language ?? ASR_LANGUAGE,
-      };
-      let geminiForm: GeminiForm = "interactions";
-      let geminiAttempt: AsrAttempt | null = null;
+  /** Явный `ASR_PROVIDER=gemini`: прежний Gemini-путь для совместимости. */
+  const transcribeGemini = async (
+    input: TranscribeInput,
+    normalizedInput: TranscribeInput,
+    startedAt: number,
+  ): Promise<Transcript> => {
+    let geminiForm: GeminiForm = "interactions";
+    let geminiAttempt: AsrAttempt | null = null;
 
-      /**
-       * Одна попытка формы плюс не более одного повтора 429/5xx на всю
-       * операцию Gemini: счётчик общий, поэтому резервная форма не получает
-       * собственный повтор.
-       */
-      let retriesUsed = 0;
-      const attemptGemini = async (
-        form: GeminiForm,
-        request: (attemptInput: TranscribeInput) => Promise<AsrAttempt>,
-      ): Promise<AsrAttempt> => {
-        let attempt = await request(normalizedInput);
-        if (attempt.kind !== "retryable") {
-          return attempt;
-        }
-        if (retriesUsed >= GEMINI_MAX_RETRIES_PER_OPERATION) {
-          return attempt;
-        }
+    /**
+     * Одна попытка формы плюс не более одного повтора 429/5xx на всю
+     * операцию Gemini: счётчик общий, поэтому резервная форма не получает
+     * собственный повтор.
+     */
+    let retriesUsed = 0;
+    const attemptGemini = async (
+      form: GeminiForm,
+      request: (attemptInput: TranscribeInput) => Promise<AsrAttempt>,
+    ): Promise<AsrAttempt> => {
+      let attempt = await request(normalizedInput);
+      if (attempt.kind !== "retryable") {
+        return attempt;
+      }
+      if (retriesUsed >= GEMINI_MAX_RETRIES_PER_OPERATION) {
+        return attempt;
+      }
 
-        const delayMs =
-          retryBaseDelayMs + Math.floor(random() * retryBaseDelayMs);
-        const elapsedMs = now() - startedAt;
-        if (elapsedMs + delayMs + config.asrTimeoutMs > p95BudgetMs) {
-          logger.warn("ASR: повтор Gemini пропущен, бюджета p95 не хватает", {
-            ...attemptFields("gemini", geminiModel, attempt, input),
-            form,
-            status: "retry-skipped",
-            elapsedMs,
-            budgetMs: p95BudgetMs,
-          });
-          return attempt;
-        }
-
-        retriesUsed += 1;
-        logger.warn("ASR: временная ошибка Gemini, один повтор", {
+      const delayMs =
+        retryBaseDelayMs + Math.floor(random() * retryBaseDelayMs);
+      const elapsedMs = now() - startedAt;
+      if (elapsedMs + delayMs + config.asrTimeoutMs > p95BudgetMs) {
+        logger.warn("ASR: повтор Gemini пропущен, бюджета p95 не хватает", {
           ...attemptFields("gemini", geminiModel, attempt, input),
           form,
+          status: "retry-skipped",
+          elapsedMs,
+          budgetMs: p95BudgetMs,
+        });
+        return attempt;
+      }
+
+      retriesUsed += 1;
+      logger.warn("ASR: временная ошибка Gemini, один повтор", {
+        ...attemptFields("gemini", geminiModel, attempt, input),
+        form,
+        status: "retry",
+        delayMs,
+        elapsedMs,
+      });
+      await sleep(delayMs);
+      return request(normalizedInput);
+    };
+
+    if (geminiRequests === null) {
+      logger.warn("ASR: ключ Gemini не задан, запрос не отправлен", {
+        provider: "gemini",
+        model: geminiModel,
+        status: "skipped",
+        reason: "no-api-key",
+        durationSec: input.durationSec,
+        sizeBytes: input.data.byteLength,
+      });
+    } else {
+      geminiAttempt = await attemptGemini(
+        "interactions",
+        geminiRequests.interactions,
+      );
+
+      // HTTP 200 без текста: одна резервная форма в остатке бюджета p95.
+      if (isUnparsedGeminiResponse(geminiAttempt)) {
+        const elapsedMs = now() - startedAt;
+        if (elapsedMs + config.asrTimeoutMs <= p95BudgetMs) {
+          geminiForm = "generateContent";
+          logger.warn(
+            "ASR: ответ interactions не разобран, резервная форма generateContent",
+            {
+              ...attemptFields("gemini", geminiModel, geminiAttempt, input),
+              form: "interactions",
+              status: "form-fallback",
+              nextForm: "generateContent",
+              elapsedMs,
+            },
+          );
+          geminiAttempt = await attemptGemini(
+            "generateContent",
+            geminiRequests.generateContent,
+          );
+        } else {
+          logger.warn(
+            "ASR: резервная форма Gemini пропущена, бюджета p95 не хватает",
+            {
+              ...attemptFields("gemini", geminiModel, geminiAttempt, input),
+              form: "interactions",
+              status: "form-fallback-skipped",
+              elapsedMs,
+              budgetMs: p95BudgetMs,
+            },
+          );
+        }
+      }
+
+      if (geminiAttempt.kind === "ok") {
+        logger.info("ASR: расшифровка получена", {
+          ...successFields(
+            "gemini",
+            geminiAttempt.model,
+            input,
+            now() - startedAt,
+          ),
+          form: geminiForm,
+        });
+        return { text: geminiAttempt.text, model: geminiAttempt.model };
+      }
+
+      logger.warn("ASR: Gemini не дал расшифровку, перехожу к fallback", {
+        ...attemptFields("gemini", geminiModel, geminiAttempt, input),
+        form: geminiForm,
+        elapsedMs: now() - startedAt,
+      });
+    }
+
+    // Fallback отключён без ключа: сообщение автору, аудио остаётся под TTL.
+    if (groqApiKey === undefined) {
+      logger.error("ASR: fallback Groq отключён, нет GROQ_API_KEY", {
+        provider: "gemini",
+        model: geminiModel,
+        status: "fallback-disabled",
+        reason: "no-api-key",
+        durationSec: input.durationSec,
+        sizeBytes: input.data.byteLength,
+        elapsedMs: now() - startedAt,
+      });
+      throw new TranscriptionError("gemini-unavailable");
+    }
+
+    const groqAttempt = await requestGroqAsr(normalizedInput, {
+      fetch: fetchImpl,
+      apiKey: groqApiKey,
+      timeoutMs: config.asrTimeoutMs,
+    });
+    if (groqAttempt.kind === "ok") {
+      logger.info(
+        "ASR: расшифровка получена от fallback Groq",
+        successFields("groq", groqAttempt.model, input, now() - startedAt),
+      );
+      return { text: groqAttempt.text, model: groqAttempt.model };
+    }
+
+    logger.error("ASR: оба провайдера недоступны", {
+      ...attemptFields("groq", GROQ_ASR_MODEL, groqAttempt, input),
+      elapsedMs: now() - startedAt,
+    });
+    throw new TranscriptionError("providers-unavailable");
+  };
+
+  /** Groq-only путь по умолчанию: без резерва Gemini. */
+  const transcribeGroq = async (
+    input: TranscribeInput,
+    normalizedInput: TranscribeInput,
+    startedAt: number,
+  ): Promise<Transcript> => {
+    if (groqApiKey === undefined) {
+      logger.error("ASR: ключ Groq не задан, запрос не отправлен", {
+        provider: "groq",
+        model: GROQ_ASR_MODEL,
+        status: "skipped",
+        reason: "no-api-key",
+        durationSec: input.durationSec,
+        sizeBytes: input.data.byteLength,
+        elapsedMs: now() - startedAt,
+      });
+      throw new TranscriptionError("providers-unavailable");
+    }
+
+    const requestGroq = (): Promise<AsrAttempt> =>
+      requestGroqAsr(normalizedInput, {
+        fetch: fetchImpl,
+        apiKey: groqApiKey,
+        timeoutMs: config.asrTimeoutMs,
+      });
+
+    let retriesUsed = 0;
+    let attempt = await requestGroq();
+
+    if (
+      attempt.kind === "retryable" &&
+      retriesUsed < GROQ_MAX_RETRIES_PER_OPERATION
+    ) {
+      const delayMs = retryBaseDelayMs + Math.floor(random() * retryBaseDelayMs);
+      const elapsedMs = now() - startedAt;
+      if (elapsedMs + delayMs + config.asrTimeoutMs > p95BudgetMs) {
+        logger.warn("ASR: повтор Groq пропущен, бюджета p95 не хватает", {
+          ...attemptFields("groq", GROQ_ASR_MODEL, attempt, input),
+          status: "retry-skipped",
+          elapsedMs,
+          budgetMs: p95BudgetMs,
+        });
+      } else {
+        retriesUsed += 1;
+        logger.warn("ASR: временная ошибка Groq, один повтор", {
+          ...attemptFields("groq", GROQ_ASR_MODEL, attempt, input),
           status: "retry",
           delayMs,
           elapsedMs,
         });
         await sleep(delayMs);
-        return request(normalizedInput);
+        attempt = await requestGroq();
+      }
+    }
+
+    if (attempt.kind === "ok") {
+      logger.info(
+        "ASR: расшифровка получена",
+        successFields("groq", attempt.model, input, now() - startedAt),
+      );
+      return { text: attempt.text, model: attempt.model };
+    }
+
+    logger.error("ASR: Groq не дал расшифровку", {
+      ...attemptFields("groq", GROQ_ASR_MODEL, attempt, input),
+      elapsedMs: now() - startedAt,
+    });
+    throw new TranscriptionError("providers-unavailable");
+  };
+
+  return {
+    async transcribe(input: TranscribeInput): Promise<Transcript> {
+      const startedAt = now();
+      // Язык по умолчанию фиксирован: Groq получает `ru`, Gemini — `ru-RU`.
+      const normalizedInput: TranscribeInput = {
+        ...input,
+        language: input.language ?? ASR_LANGUAGE,
       };
-
-      if (geminiRequests === null) {
-        logger.warn("ASR: ключ Gemini не задан, запрос не отправлен", {
-          provider: "gemini",
-          model: geminiModel,
-          status: "skipped",
-          reason: "no-api-key",
-          durationSec: input.durationSec,
-          sizeBytes: input.data.byteLength,
-        });
-      } else {
-        geminiAttempt = await attemptGemini(
-          "interactions",
-          geminiRequests.interactions,
-        );
-
-        // HTTP 200 без текста: одна резервная форма в остатке бюджета p95.
-        if (isUnparsedGeminiResponse(geminiAttempt)) {
-          const elapsedMs = now() - startedAt;
-          if (elapsedMs + config.asrTimeoutMs <= p95BudgetMs) {
-            geminiForm = "generateContent";
-            logger.warn(
-              "ASR: ответ interactions не разобран, резервная форма generateContent",
-              {
-                ...attemptFields("gemini", geminiModel, geminiAttempt, input),
-                form: "interactions",
-                status: "form-fallback",
-                nextForm: "generateContent",
-                elapsedMs,
-              },
-            );
-            geminiAttempt = await attemptGemini(
-              "generateContent",
-              geminiRequests.generateContent,
-            );
-          } else {
-            logger.warn(
-              "ASR: резервная форма Gemini пропущена, бюджета p95 не хватает",
-              {
-                ...attemptFields("gemini", geminiModel, geminiAttempt, input),
-                form: "interactions",
-                status: "form-fallback-skipped",
-                elapsedMs,
-                budgetMs: p95BudgetMs,
-              },
-            );
-          }
-        }
-
-        if (geminiAttempt.kind === "ok") {
-          logger.info("ASR: расшифровка получена", {
-            ...successFields(
-              "gemini",
-              geminiAttempt.model,
-              input,
-              now() - startedAt,
-            ),
-            form: geminiForm,
-          });
-          return { text: geminiAttempt.text, model: geminiAttempt.model };
-        }
-
-        logger.warn("ASR: Gemini не дал расшифровку, перехожу к fallback", {
-          ...attemptFields("gemini", geminiModel, geminiAttempt, input),
-          form: geminiForm,
-          elapsedMs: now() - startedAt,
-        });
+      if (provider === "gemini") {
+        return transcribeGemini(input, normalizedInput, startedAt);
       }
-
-      // Fallback отключён без ключа: сообщение автору, аудио остаётся под TTL.
-      if (groqApiKey === undefined) {
-        logger.error("ASR: fallback Groq отключён, нет GROQ_API_KEY", {
-          provider: "gemini",
-          model: geminiModel,
-          status: "fallback-disabled",
-          reason: "no-api-key",
-          durationSec: input.durationSec,
-          sizeBytes: input.data.byteLength,
-          elapsedMs: now() - startedAt,
-        });
-        throw new TranscriptionError("gemini-unavailable");
-      }
-
-      const groqAttempt = await requestGroqAsr(normalizedInput, {
-        fetch: fetchImpl,
-        apiKey: groqApiKey,
-        timeoutMs: config.asrTimeoutMs,
-      });
-      if (groqAttempt.kind === "ok") {
-        logger.info(
-          "ASR: расшифровка получена от fallback Groq",
-          successFields("groq", groqAttempt.model, input, now() - startedAt),
-        );
-        return { text: groqAttempt.text, model: groqAttempt.model };
-      }
-
-      logger.error("ASR: оба провайдера недоступны", {
-        ...attemptFields("groq", GROQ_ASR_MODEL, groqAttempt, input),
-        elapsedMs: now() - startedAt,
-      });
-      throw new TranscriptionError("providers-unavailable");
+      return transcribeGroq(input, normalizedInput, startedAt);
     },
   };
 }
