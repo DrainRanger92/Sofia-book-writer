@@ -19,13 +19,17 @@ RUN_DIR="$STATE_DIR/run"
 PGDATA="${SOFIA_STAND_PGDATA:-$STATE_DIR/postgres}"
 PGSOCKET="${SOFIA_STAND_PGSOCKET:-$STATE_DIR/postgres-socket}"
 APP_LOG="$LOGS_DIR/app.log"
+TUNNEL_LOG="$LOGS_DIR/cloudflared.log"
 PG_LOG="$LOGS_DIR/postgres.log"
 PG_INIT_LOG="$LOGS_DIR/postgres-init.log"
 APP_PID_FILE="$RUN_DIR/app.pid"
+TUNNEL_PID_FILE="$RUN_DIR/tunnel.pid"
 START_TIMEOUT="${SOFIA_STAND_START_TIMEOUT_SEC:-30}"
 PG_WAIT_TIMEOUT="${SOFIA_STAND_PG_WAIT_SEC:-30}"
 STOP_TIMEOUT="${SOFIA_STAND_STOP_TIMEOUT_SEC:-10}"
 HEALTH_TIMEOUT_MS="${SOFIA_STAND_HEALTH_TIMEOUT_MS:-3000}"
+TUNNEL_TIMEOUT="${SOFIA_STAND_TUNNEL_TIMEOUT_SEC:-30}"
+TELEGRAM_MENU_TEXT="Открыть TMA"
 
 log() { printf '[sofia-stand] %s\n' "$*"; }
 err() { printf 'Ошибка: %s\n' "$*" >&2; }
@@ -36,12 +40,14 @@ usage() {
 Использование: ./stand.sh <команда> [аргументы]
   install     проверить зависимости, установить пакеты, собрать, подготовить Postgres
   start       поднять Postgres и приложение, дождаться /health и /ready = 200
-  stop        остановить приложение и локальный Postgres стенда
-  restart     остановить и запустить заново
+  stop        остановить приложение, туннель и локальный Postgres стенда
+  restart     остановить (включая туннель) и запустить заново
   update      пересобрать и перезапустить с откатом при ошибке сборки/готовности
   status      показать состояние и здоровье; код 0 только при готовом приложении
   logs [N]    показать хвост лога приложения без секретов (по умолчанию 50 строк)
   health      проверить /health и /ready; код 0 только при 200/200
+  tunnel      поднять quick tunnel cloudflared, обновить TMA_PUBLIC_URL и меню-кнопку бота
+  tunnel-stop остановить туннель cloudflared, не трогая приложение и Postgres
 USAGE
 }
 
@@ -556,6 +562,281 @@ start_app_try() {
   return 1
 }
 
+# --- Quick tunnel cloudflared (T-004): TMA_PUBLIC_URL и меню-кнопка бота ---
+
+extract_tunnel_url() {
+  local file="$1" content word
+  if [[ ! -f "$file" ]]; then
+    return 1
+  fi
+  content="$(tr -c '[:alnum:]:._/-' '\n' < "$file" 2>/dev/null || true)"
+  while IFS= read -r word; do
+    if [[ "$word" =~ ^https://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+trycloudflare\.com$ ]]; then
+      printf '%s' "$word"
+      return 0
+    fi
+  done <<< "$content"
+  return 1
+}
+
+current_tunnel_pid() {
+  local pid cmd
+  if [[ ! -f "$TUNNEL_PID_FILE" ]]; then
+    return 1
+  fi
+  pid="$(tr -d '[:space:]' < "$TUNNEL_PID_FILE" 2>/dev/null || true)"
+  if ! pid_alive "$pid"; then
+    return 1
+  fi
+  if [[ -r "/proc/$pid/cmdline" ]]; then
+    cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    if [[ "$cmd" != *"cloudflared"* ]]; then
+      return 1
+    fi
+  fi
+  printf '%s' "$pid"
+  return 0
+}
+
+stop_tunnel() {
+  local pid
+  if ! pid="$(current_tunnel_pid)"; then
+    rm -f "$TUNNEL_PID_FILE"
+    return 0
+  fi
+  log "остановка туннеля cloudflared (pid $pid)"
+  kill -TERM "$pid" 2>/dev/null || true
+  local i=0
+  local steps=$((STOP_TIMEOUT * 10))
+  while pid_alive "$pid" && (( i < steps )); do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if pid_alive "$pid"; then
+    log "SIGTERM не завершил cloudflared за ${STOP_TIMEOUT} с, отправляю SIGKILL"
+    kill -KILL "$pid" 2>/dev/null || true
+    i=0
+    while pid_alive "$pid" && (( i < 40 )); do
+      sleep 0.05
+      i=$((i + 1))
+    done
+  fi
+  rm -f "$TUNNEL_PID_FILE"
+  return 0
+}
+
+start_tunnel_and_get_url() {
+  TUNNEL_URL=""
+  if ! : > "$TUNNEL_LOG"; then
+    err "не удалось открыть лог cloudflared: $TUNNEL_LOG"
+    return 1
+  fi
+  rm -f "$TUNNEL_PID_FILE"
+  log "запуск quick tunnel cloudflared на http://127.0.0.1:$PORT"
+  (
+    cd "$APP_DIR" || exit 1
+    exec nohup env \
+      -u TELEGRAM_BOT_TOKEN \
+      -u GROQ_API_KEY \
+      -u GEMINI_API_KEY \
+      -u OPENCODE_GO_API_KEY \
+      -u OPENCODE_GO_SESSION \
+      -u DATABASE_URL \
+      -u TEST_DATABASE_URL \
+      cloudflared tunnel --url "http://127.0.0.1:$PORT" >>"$TUNNEL_LOG" 2>&1
+  ) &
+  local pid=$!
+  printf '%s\n' "$pid" > "$TUNNEL_PID_FILE"
+  local attempts=$((TUNNEL_TIMEOUT * 10))
+  if (( attempts < 1 )); then
+    attempts=1
+  fi
+  local i=0 url
+  while (( i < attempts )); do
+    if ! pid_alive "$pid"; then
+      rm -f "$TUNNEL_PID_FILE"
+      show_log_tail "$TUNNEL_LOG" "cloudflared"
+      err "процесс cloudflared завершился до получения публичного URL (см. $TUNNEL_LOG)"
+      return 1
+    fi
+    if url="$(extract_tunnel_url "$TUNNEL_LOG")"; then
+      TUNNEL_URL="$url"
+      log "туннель cloudflared опубликован: $TUNNEL_URL"
+      return 0
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  stop_tunnel
+  show_log_tail "$TUNNEL_LOG" "cloudflared"
+  err "cloudflared не выдал публичный URL https://…trycloudflare.com за ${TUNNEL_TIMEOUT} с; туннель остановлен"
+  return 1
+}
+
+write_tma_public_url() {
+  local url="$1" tmp="${ENV_FILE}.tmp.$$" line found=0
+  if ! : > "$tmp"; then
+    return 1
+  fi
+  if ! chmod 600 "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*TMA_PUBLIC_URL[[:space:]]*= ]]; then
+      if ! printf 'TMA_PUBLIC_URL=%s\n' "$url" >> "$tmp"; then
+        rm -f "$tmp"
+        return 1
+      fi
+      found=1
+    else
+      if ! printf '%s\n' "$line" >> "$tmp"; then
+        rm -f "$tmp"
+        return 1
+      fi
+    fi
+  done < "$ENV_FILE"
+  if (( found == 0 )); then
+    if ! printf 'TMA_PUBLIC_URL=%s\n' "$url" >> "$tmp"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  fi
+  if ! chmod 600 "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$ENV_FILE"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  chmod 600 "$ENV_FILE" || return 1
+  return 0
+}
+
+update_menu_button() {
+  local url="$1" output
+  if output="$(node --input-type=module -e '
+    const url = process.argv[1];
+    const text = process.env.SOFIA_MENU_TEXT || "Открыть TMA";
+    const token = process.env.TELEGRAM_BOT_TOKEN || "";
+    if (!token) {
+      console.error("не задан TELEGRAM_BOT_TOKEN: меню-кнопка не обновлена");
+      process.exit(2);
+    }
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/setChatMenuButton`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          menu_button: { type: "web_app", text, web_app: { url } },
+        }),
+        signal: AbortSignal.timeout(Number(process.env.SOFIA_STAND_TELEGRAM_TIMEOUT_MS || "10000")),
+      });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch {}
+      if (!res.ok || !data || data.ok !== true) {
+        const code = data && typeof data.error_code === "number" ? data.error_code : res.status;
+        const description =
+          data && typeof data.description === "string" ? data.description : "ответ без ok: true";
+        console.error(`Telegram Bot API setChatMenuButton: ошибка ${code}: ${description}`);
+        process.exit(1);
+      }
+      console.log("Telegram Bot API setChatMenuButton: ok: true");
+    } catch {
+      console.error("не удалось вызвать Telegram Bot API setChatMenuButton: сеть или таймаут");
+      process.exit(1);
+    }
+  ' "$url" 2>&1)"; then
+    printf '%s\n' "$output" | redact_stream
+    return 0
+  else
+    printf '%s\n' "${output:-}" | redact_stream >&2
+    err "не удалось обновить меню-кнопку бота через Telegram Bot API setChatMenuButton"
+    return 1
+  fi
+}
+
+cleanup_tunnel_failure() {
+  stop_tunnel
+  if (( PG_STARTED_BY_US )); then
+    stop_postgres
+  fi
+}
+
+cmd_tunnel() {
+  check_runtime_deps
+  require_cmd cloudflared
+  load_env
+  resolve_settings
+  parse_database_url
+  if [[ -z "${TELEGRAM_BOT_TOKEN:-}" ]]; then
+    die "не задан TELEGRAM_BOT_TOKEN в $ENV_FILE: без токена бота нельзя обновить меню-кнопку"
+  fi
+  ensure_dirs
+  ensure_data_dirs
+  ensure_postgres
+  export SOFIA_MENU_TEXT="$TELEGRAM_MENU_TEXT"
+  local was_running=0
+  if current_app_pid >/dev/null; then
+    was_running=1
+  fi
+  stop_tunnel
+  if ! start_tunnel_and_get_url; then
+    cleanup_tunnel_failure
+    return 1
+  fi
+  local backup="${ENV_FILE}.bak.$$"
+  rm -f "$backup"
+  if ! cp "$ENV_FILE" "$backup" || ! chmod 600 "$backup"; then
+    rm -f "$backup"
+    cleanup_tunnel_failure
+    die "не удалось сохранить резервную копию env перед сменой TMA_PUBLIC_URL"
+  fi
+  if ! write_tma_public_url "$TUNNEL_URL"; then
+    rm -f "$backup" "${ENV_FILE}.tmp.$$"
+    cleanup_tunnel_failure
+    die "не удалось атомарно записать TMA_PUBLIC_URL в $ENV_FILE: env не изменён"
+  fi
+  export TMA_PUBLIC_URL="$TUNNEL_URL"
+  stop_app
+  if ! start_app_try; then
+    err "приложение не стало готово с новым TMA_PUBLIC_URL; возвращаю предыдущий env"
+    stop_app
+    if ! mv -f "$backup" "$ENV_FILE"; then
+      err "не удалось вернуть предыдущий env из $backup"
+    fi
+    chmod 600 "$ENV_FILE" 2>/dev/null || true
+    rm -f "$backup" "${ENV_FILE}.tmp.$$"
+    cleanup_tunnel_failure
+    if (( was_running )); then
+      load_env
+      resolve_settings
+      parse_database_url
+      export SOFIA_MENU_TEXT="$TELEGRAM_MENU_TEXT"
+      if start_app_try; then
+        log "приложение снова запущено с предыдущим TMA_PUBLIC_URL"
+      else
+        err "не удалось вернуть приложение с предыдущим TMA_PUBLIC_URL"
+      fi
+    fi
+    return 1
+  fi
+  rm -f "$backup"
+  if ! update_menu_button "$TUNNEL_URL"; then
+    return 1
+  fi
+  log "туннель готов: $TUNNEL_URL; TMA_PUBLIC_URL обновлён, приложение перезапущено, меню-кнопка обновлена"
+  return 0
+}
+
+cmd_tunnel_stop() {
+  stop_tunnel
+  log "туннель остановлен"
+}
+
 restore_build() {
   local backup_dir="$1"
   if [[ -d "$backup_dir/dist" ]]; then
@@ -614,6 +895,7 @@ cmd_stop() {
   if pg_cluster_exists; then
     require_cmd pg_ctl
   fi
+  stop_tunnel
   stop_app
   stop_postgres
   log "стенд остановлен"
@@ -763,6 +1045,8 @@ main() {
     status) cmd_status ;;
     logs) cmd_logs "$@" ;;
     health) cmd_health ;;
+    tunnel) cmd_tunnel ;;
+    tunnel-stop) cmd_tunnel_stop ;;
     -h | --help | help) usage ;;
     *)
       usage >&2

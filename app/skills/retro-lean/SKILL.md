@@ -285,3 +285,12 @@ description: Как провести LEARN/ретро цикла экономн�
   `011`, 5 скилов (`intake`, `cycle-cost-audit`, `retro-lean`,
   `review-followup`, `test-gates`), точечные строки `MEMORY.md`; бюджет LEARN —
   3–5M, цель 3,6–8M держится.
+
+  Цикл 005 T-004 (quick tunnel cloudflared) — **5,78M до LEARN** (dev 5,15M /
+  36 шагов / 75 инструментов / 4 файла / 35 `edit` / 5 гейтов, ревью 0,63M /
+  11 шагов / 20 инструментов, `APPROVE` с 0 замечаний) плюс 0,52M на сбой
+  транспорта (0,18M) и ANALYZE (0,34M). Пакет: 2 факта (`100`–`101`: замер и
+  промах класса), ADR-050, новый скил `phone-stand` (паттерн стенд-скриптов
+  повторился в T-003/T-004), хвост `011`, 4 скила (`intake`,
+  `cycle-cost-audit`, `retro-lean`, `review-followup`), точечные строки
+  `MEMORY.md`; бюджет LEARN — 3–5M.

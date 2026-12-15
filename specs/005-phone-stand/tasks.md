@@ -113,11 +113,9 @@ LLM вместо Gemini. Нужен адаптер `src/adapters/opencode/llm.ts
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/deploy/phone/`, `app/.gitignore`, `app/package.json` (скрипты при необходимости), `app/test/` и `app/README.md`; `app/src/`, миграции, prod-файлы `deploy/Dockerfile`/`docker-compose.yml`/`Caddyfile` и защищённые пути не тронуты
 - В отчёте зафиксированы состав скриптов, путь env-файла, выбранный способ нативного Postgres и ограничение: живые Postgres и телефон проверяются вручную владельцем (человеком), без отдельной задачи-приёмки
 
-## Бэклог
-
 ### T-004: Quick tunnel cloudflared: обновление `TMA_PUBLIC_URL` и меню-кнопки бота
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-003
 - размер: M
 
@@ -143,6 +141,8 @@ Bot API, нет токена); живых cloudflared/Telegram/сети в те�
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/deploy/phone/`, `app/test/`, `app/README.md` и при необходимости `app/package.json`; `app/src/`, миграции, prod-файлы `deploy/` и защищённые пути не тронуты
 - README стенда описывает запуск/остановку туннеля, смену URL при каждом запуске, обновление меню-кнопки и симптом `403 forbidden_origin` у старых вкладок; VPN для Groq указан как настройка телефона вне кода
 - В отчёте зафиксированы выбранный поток обновления адреса, контракт ошибок Bot API и ограничение: живой туннель и реальный бот проверяются вручную владельцем (человеком), без отдельной задачи-приёмки
+
+## Бэклог
 
 ### T-005: Документация стенда на Linux-телефоне, переменные и ручной чек-лист
 - тип: app
