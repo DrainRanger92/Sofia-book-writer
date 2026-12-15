@@ -60,6 +60,7 @@ export interface LatencySummary {
 
 const KNOWN_STATUSES: ReadonlySet<string> = new Set([
   "ok",
+  "unformatted",
   "asr-error",
   "llm-error",
   "no-active-chapter",

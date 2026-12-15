@@ -72,7 +72,11 @@ export class TranscriptionError extends Error {
  * автору и для логов (T-009, T-010): `empty-response`, `invalid-json` и
  * `invalid-schema` — модель ответила не по контракту; `inapplicable-plan` —
  * план синтаксически верный, но не применяется к тексту главы; `timeout` и
- * `provider-unavailable` — сбой провайдера; `no-api-key` — запрос не отправлялся.
+ * `provider-unavailable` — сбой провайдера; `quota-exhausted` — исчерпана
+ * дневная квота LLM (`429` с маркером `generate_content_free_tier_requests`
+ * или повторный `429` после единственного разрешённого повтора): диктовка
+ * сохраняет сырой текст без форматирования, план правки не создаётся;
+ * `no-api-key` — запрос не отправлялся.
  */
 export type PlanningFailureReason =
   | "empty-response"
@@ -81,6 +85,7 @@ export type PlanningFailureReason =
   | "inapplicable-plan"
   | "timeout"
   | "provider-unavailable"
+  | "quota-exhausted"
   | "no-api-key";
 
 /**

@@ -13,6 +13,8 @@
  *   голосовым в чат бота, текст вводится в мини-приложении;
  * - голосовое проходит `IntakeService` → `DictationService` → ASR → LLM →
  *   активную главу; без активной главы текст остаётся в `pending_dictations`.
+ *   При исчерпанной квоте форматирования Gemini текст сохраняется без
+ *   форматирования, и бот сообщает об этом, не раскрывая деталей провайдера.
  *
  * Инварианты безопасности: владелец берётся только из update, старые callback и
  * текст не меняют данные, в логи не попадают текст сообщения и callback.
@@ -40,6 +42,8 @@ import {
   startText,
   textNotDictatedText,
   transcriptionFailedText,
+  unformattedPendingText,
+  unformattedSavedText,
   unknownCommandText,
   voiceTooLongText,
 } from "../adapters/telegram/texts.js";
@@ -162,13 +166,19 @@ export function createRouter(deps: RouterDeps): Router {
       case "saved":
         await send(
           chatId,
-          dictationSavedText(result.chapterTitle, result.addedWords),
+          result.formatted
+            ? dictationSavedText(result.chapterTitle, result.addedWords)
+            : unformattedSavedText(result.chapterTitle, result.addedWords),
         );
         return;
       case "pending-saved":
         await send(
           chatId,
-          `${pendingSavedText(result.savedWords, result.ttlMinutes)}\n\n${PENDING_OPEN_TMA}`,
+          `${
+            result.formatted
+              ? pendingSavedText(result.savedWords, result.ttlMinutes)
+              : unformattedPendingText(result.savedWords, result.ttlMinutes)
+          }\n\n${PENDING_OPEN_TMA}`,
         );
         return;
       case "busy":

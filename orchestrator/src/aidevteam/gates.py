@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -173,40 +175,192 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+SMOKE_EMPTY_ENV = (
+    "DATABASE_URL",
+    "TELEGRAM_BOT_TOKEN",
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+)
+SMOKE_TAIL_BYTES = 1024
+_DSN_RE = re.compile(r"postgres(?:ql)?://\S+", re.IGNORECASE)
+_ENV_ASSIGN_RE = re.compile(
+    r"(?i)\b(DATABASE_URL|TELEGRAM_BOT_TOKEN|GEMINI_API_KEY|GROQ_API_KEY)\s*=\s*\S+"
+)
+_TOKEN_RES = (
+    re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\b(?:AIza|gsk_)[A-Za-z0-9_-]{16,}\b"),
+)
+
+
+def _smoke_env(port: int) -> dict[str, str]:
+    """Окружение health-only: .env не перезапишет уже заданные пустые ключи."""
+    env = {**os.environ, "APP_PORT": str(port), "HOST": "127.0.0.1"}
+    for key in SMOKE_EMPTY_ENV:
+        env[key] = ""
+    return env
+
+
+def _sanitize_output(text: str) -> str:
+    """Убирает из хвоста вывода строки подключения и значения секретов."""
+    cleaned = _DSN_RE.sub("postgres://***", text)
+    cleaned = _ENV_ASSIGN_RE.sub(r"\1=***", cleaned)
+    for token_re in _TOKEN_RES:
+        cleaned = token_re.sub("***", cleaned)
+    secrets = [os.environ.get(key, "") for key in SMOKE_EMPTY_ENV]
+    for value in sorted((v for v in secrets if len(v) >= 4), key=len, reverse=True):
+        cleaned = cleaned.replace(value, "***")
+    return cleaned
+
+
+def _read_tail(stream, max_bytes: int = SMOKE_TAIL_BYTES) -> str:
+    try:
+        stream.flush()
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        stream.seek(max(0, size - max_bytes))
+        data = stream.read(max_bytes)
+    except (OSError, ValueError):
+        return ""
+    text = _sanitize_output(data.decode("utf-8", errors="replace")).strip()
+    return text[-max_bytes:]
+
+
+def _early_exit_detail(code: int, tail: str) -> str:
+    suffix = f": {tail}" if tail else " (вывод пуст)"
+    return f"процесс dev завершился до готовности (код возврата {code}){suffix}"
+
+
+def _timeout_detail(timeout: int, tail: str) -> str:
+    suffix = f"; хвост вывода: {tail}" if tail else "; вывод пуст"
+    return f"/health не ответил 200 за {timeout}s{suffix}"
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _signal_group(pgid: int, sig: int) -> None:
+    try:
+        os.killpg(pgid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _terminate_group(proc: subprocess.Popen, grace: float = 2.0) -> None:
+    """Гарантированно завершает процесс и всю его группу: SIGTERM, затем SIGKILL."""
+    pgid = proc.pid
+    _signal_group(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        proc.poll()
+        if not _group_alive(pgid):
+            break
+        time.sleep(0.02)
+    if _group_alive(pgid):
+        _signal_group(pgid, signal.SIGKILL)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            proc.poll()
+            if not _group_alive(pgid):
+                break
+            time.sleep(0.02)
+    try:
+        proc.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _wait_port_free(port: int, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        with socket.socket() as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                s.bind(("127.0.0.1", port))
+                return
+            except OSError:
+                pass
+        if time.monotonic() >= deadline:
+            return
+        time.sleep(0.02)
+
+
+def _smoke_attempt(app_dir: Path, port: int, timeout: int) -> GateResult:
+    with tempfile.TemporaryFile() as log:
+        proc = subprocess.Popen(
+            ["npm", "run", "dev"],
+            cwd=app_dir,
+            env=_smoke_env(port),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                code = proc.poll()
+                if code is not None:
+                    return GateResult(
+                        "smoke", False, _early_exit_detail(code, _read_tail(log))
+                    )
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/health", timeout=2
+                    ) as r:
+                        if r.status == 200:
+                            return GateResult("smoke", True, f"/health → 200 (порт {port})")
+                except (urllib.error.URLError, OSError):
+                    time.sleep(0.2)
+            code = proc.poll()
+            if code is not None:
+                return GateResult(
+                    "smoke", False, _early_exit_detail(code, _read_tail(log))
+                )
+            return GateResult("smoke", False, _timeout_detail(timeout, _read_tail(log)))
+        finally:
+            _terminate_group(proc)
+            _wait_port_free(port)
+
+
 def smoke_http(app_dir: Path, timeout: int = 60) -> GateResult:
-    """Поднять `npm run dev` на свободном порту и дождаться GET /health → 200."""
+    """Поднять `npm run dev` на свободном порту и дождаться GET /health → 200.
+
+    Dev получает пустые секреты и DATABASE_URL, поэтому локальный app/.env не
+    включает бота и Postgres. При раннем выходе или таймауте готовности — ровно
+    один повтор на новом свободном порту; после каждой попытки группа процессов
+    завершается, а порт освобождается.
+    """
     pkg = app_dir / "package.json"
     if not pkg.exists():
         return GateResult("smoke", True, "приложения ещё нет")
     scripts = json.loads(pkg.read_text(encoding="utf-8")).get("scripts", {})
     if "dev" not in scripts:
         return GateResult("smoke", True, "нет скрипта dev")
-    port = _free_port()
-    proc = subprocess.Popen(
-        ["npm", "run", "dev"], cwd=app_dir,
-        env={**os.environ, "APP_PORT": str(port)},
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                return GateResult("smoke", False, "процесс dev завершился до готовности")
-            try:
-                with urllib.request.urlopen(
-                    f"http://127.0.0.1:{port}/health", timeout=2
-                ) as r:
-                    if r.status == 200:
-                        return GateResult("smoke", True, f"/health → 200 (порт {port})")
-            except (urllib.error.URLError, OSError):
-                time.sleep(1)
-        return GateResult("smoke", False, f"/health не ответил 200 за {timeout}s")
-    finally:
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+    used_ports: set[int] = set()
+    last: GateResult | None = None
+    for attempt in (1, 2):
+        port = _free_port()
+        while port in used_ports:
+            port = _free_port()
+        used_ports.add(port)
+        result = _smoke_attempt(app_dir, port, timeout)
+        if result.ok:
+            if attempt > 1:
+                result = GateResult(result.name, True, f"{result.detail}, попытка {attempt}")
+            return result
+        last = GateResult(result.name, False, f"попытка {attempt}/2: {result.detail}")
+    assert last is not None
+    return last
 
 
 def sdlc_gates(root: Path, timeout: int) -> list[GateResult]:

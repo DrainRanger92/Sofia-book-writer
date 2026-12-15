@@ -192,6 +192,28 @@ export const PENDING_OPEN_TMA =
 export const FORMATTING_FAILED =
   "Не удалось обработать текст: сервис форматирования недоступен. Глава не изменилась — попробуйте ещё раз позже.";
 
+/**
+ * Исчерпана дневная квота Gemini на форматирование, но текст не потерян: он
+ * добавлен в конец активной главы без форматирования.
+ */
+export function unformattedSavedText(
+  chapterTitle: string,
+  addedWords: number,
+): string {
+  return `Квота Gemini на форматирование исчерпана — текст добавлен в главу «${chapterTitle}» без форматирования: ${wordsLabel(addedWords)}.`;
+}
+
+/**
+ * Квота на форматирование исчерпана, активной главы нет: сырой текст сохранён
+ * в `pending_dictations` и ждёт выбора главы в мини-приложении.
+ */
+export function unformattedPendingText(
+  savedWords: number,
+  ttlMinutes: number,
+): string {
+  return `Квота Gemini на форматирование исчерпана — текст сохранён без форматирования (${wordsLabel(savedWords)}) и ждёт выбора главы ${ttlMinutes} мин.`;
+}
+
 /** Второе сообщение во время обработки первой диктовки: текст не смешивается. */
 export const DICTATION_BUSY =
   "Дождитесь окончания предыдущей диктовки: она ещё обрабатывается.";

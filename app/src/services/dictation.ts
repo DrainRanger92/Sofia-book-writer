@@ -23,7 +23,10 @@
  * - активная глава и отложенный текст определяются только по `authorId` из
  *   update: чужая книга текст не принимает;
  * - ошибка ASR/LLM не меняет главу и фрагменты, но фиксируется статусом в
- *   `dictation_runs`;
+ *   `dictation_runs`; исключение — исчерпание дневной квоты LLM
+ *   (`PlanningError("quota-exhausted")`): сырая расшифровка ASR или исходный
+ *   текст сохраняются без форматирования в активную главу или в
+ *   `pending_dictations` со статусом `unformatted`;
  * - в логи идут только метрики и статусы: ни текста рукописи, ни расшифровки,
  *   ни аудио.
  */
@@ -36,7 +39,11 @@ import {
   type FragmentSource,
   type PendingDictation,
 } from "../domain/dictation.js";
-import { ChapterBusyError, NotFoundError } from "../domain/errors.js";
+import {
+  ChapterBusyError,
+  NotFoundError,
+  PlanningError,
+} from "../domain/errors.js";
 import type { Author, Chapter, IncomingVoice } from "../domain/types.js";
 import type { Logger } from "../logging.js";
 import type { AsrPort } from "../ports/asr.js";
@@ -68,23 +75,38 @@ export type AudioIntakeRejection = Exclude<
 >;
 
 /**
+ * Признак деградации форматирования: `formatted: false` с причиной
+ * `quota-exhausted` означает, что текст сохранён сырым из-за исчерпания
+ * дневной квоты Gemini. Обычный результат — `formatted: true`.
+ */
+export type DictationFormatting =
+  | { formatted: true }
+  | { formatted: false; reason: "quota-exhausted" };
+
+/**
  * Результат диктовки для UI. Ошибки распознавания/форматирования — явные
  * варианты, а не исключения: глава в них уже не меняется, автору нужен
- * понятный русский текст.
+ * понятный русский текст. Исключение — исчерпанная квота форматирования:
+ * текст сохраняется как обычно, но с признаком деградации `formatted: false`.
  *
  * У `saved` есть сама обновлённая глава: HTTP API отдаёт её текст и объём
  * одним ответом, без второго запроса (T-010).
  */
 export type DictationResult =
-  | { kind: "saved"; chapter: Chapter; chapterTitle: string; addedWords: number }
-  | {
+  | ({
+      kind: "saved";
+      chapter: Chapter;
+      chapterTitle: string;
+      addedWords: number;
+    } & DictationFormatting)
+  | ({
       kind: "pending-saved";
       savedWords: number;
       /** Когда отложенный текст перестанет применяться. */
       expiresAt: Date;
       /** TTL в минутах: UI показывает, сколько текст ждёт выбора. */
       ttlMinutes: number;
-    }
+    } & DictationFormatting)
   | { kind: "busy" }
   | { kind: "asr-failed"; ttlHours: number }
   /** Аудио уже недоступно по TTL или помечено удалённым: ASR не вызывался. */
@@ -166,6 +188,17 @@ export interface DictationService {
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "UnknownError";
 }
+
+/** Исчерпана ли дневная квота LLM: только этот сбой даёт сырой текст. */
+function isQuotaExhausted(error: unknown): boolean {
+  return error instanceof PlanningError && error.reason === "quota-exhausted";
+}
+
+const FORMATTED_OK: DictationFormatting = { formatted: true };
+const QUOTA_DEGRADED: DictationFormatting = {
+  formatted: false,
+  reason: "quota-exhausted",
+};
 
 /** Метрика шага в целых миллисекундах; отрицательные значения — сбой часов. */
 function elapsed(clock: () => number, startedAt: number): number {
@@ -257,19 +290,21 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
   }
 
   /**
-   * Сохраняет отформатированный текст в `pending_dictations`, когда добавлять
-   * его некуда. TTL считается от текущих настенных часов, а не от `now()` БД:
-   * это позволяет проверять истечение фейковыми часами.
+   * Сохраняет текст в `pending_dictations`, когда добавлять его некуда. TTL
+   * считается от текущих настенных часов, а не от `now()` БД: это позволяет
+   * проверять истечение фейковыми часами.
    *
    * `reason` различает «нет активной главы» и «глава меняется слишком часто»
    * (исчерпан CAS-повтор дописывания): в обоих случаях текст не теряется и
-   * сохраняется одинаково, а в метрике `dictation_runs.status` остаётся
-   * `no-active-chapter` — текст не попал в главу и ждёт выбора.
+   * сохраняется одинаково. Обычный текст пишется со статусом
+   * `no-active-chapter`, а сырой текст при исчерпанной квоте форматирования —
+   * `unformatted`, чтобы деградация была видна в метриках.
    */
   async function savePending(input: {
     authorId: string;
     addition: string;
     source: FragmentSource;
+    formatting: DictationFormatting;
     audioFileId: string | null;
     downloadMs: number | null;
     asrMs: number | null;
@@ -326,20 +361,23 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     const savedWords = fragmentWordCount(saved.text);
     const totalMs = elapsed(clock, input.startedAt);
     const reason = input.reason ?? "no-active-chapter";
+    const status: DictationStatus = input.formatting.formatted
+      ? "no-active-chapter"
+      : "unformatted";
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
       downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
-      status: "no-active-chapter",
+      status,
     });
     logger.info(
       reason === "chapter-busy"
         ? "диктовка отложена: глава меняется слишком часто"
         : "диктовка отложена: активная глава не выбрана",
       {
-        status: "no-active-chapter",
+        status,
         reason,
         source: input.source,
         savedWords,
@@ -355,18 +393,21 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       savedWords,
       expiresAt: saved.expiresAt,
       ttlMinutes,
+      ...input.formatting,
     };
   }
 
   /**
-   * Дописывает отформатированный текст в конец главы, пишет фрагмент и метрики.
-   * Вызывается только после успешных шагов: ошибки ASR/LLM сюда не попадают,
-   * поэтому глава при них не меняется.
+   * Дописывает текст в конец главы, пишет фрагмент и метрики. Вызывается только
+   * после успешных шагов: ошибки ASR/LLM сюда не попадают, поэтому глава при
+   * них не меняется. При исчерпанной квоте форматирования текст остаётся
+   * сырым, а прогон получает статус `unformatted`.
    */
   async function appendToChapter(input: {
     authorId: string;
     chapter: Chapter;
-    formatted: string;
+    text: string;
+    formatting: DictationFormatting;
     source: FragmentSource;
     asrModel: string | null;
     audioFileId: string | null;
@@ -375,7 +416,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     llmMs: number | null;
     startedAt: number;
   }): Promise<DictationResult> {
-    const addition = input.formatted.trim();
+    const addition = input.text.trim();
     let chapter: Chapter;
     try {
       chapter = await chapters.appendToChapter(
@@ -393,6 +434,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
           authorId: input.authorId,
           addition,
           source: input.source,
+          formatting: input.formatting,
           audioFileId: input.audioFileId,
           downloadMs: input.downloadMs,
           asrMs: input.asrMs,
@@ -419,16 +461,17 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
 
     const addedWords = fragmentWordCount(addition);
     const totalMs = elapsed(clock, input.startedAt);
+    const status: DictationStatus = input.formatting.formatted ? "ok" : "unformatted";
     await recordRun(input.authorId, {
       audioFileId: input.audioFileId,
       downloadMs: input.downloadMs,
       asrMs: input.asrMs,
       llmMs: input.llmMs,
       totalMs,
-      status: "ok",
+      status,
     });
     logger.info("диктовка добавлена в главу", {
-      status: "ok",
+      status,
       source: input.source,
       addedWords,
       downloadMs: input.downloadMs,
@@ -436,16 +479,23 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       llmMs: input.llmMs,
       totalMs,
     });
-    return { kind: "saved", chapter, chapterTitle: chapter.title, addedWords };
+    return {
+      kind: "saved",
+      chapter,
+      chapterTitle: chapter.title,
+      addedWords,
+      ...input.formatting,
+    };
   }
 
   /**
    * Общий финал голоса и текста: пустой результат отсекается, активная глава
    * определяется по `authorId`, а при её отсутствии текст уходит в pending.
    */
-  async function finishFormatted(input: {
+  async function finishText(input: {
     authorId: string;
-    formatted: string;
+    text: string;
+    formatting: DictationFormatting;
     source: FragmentSource;
     asrModel: string | null;
     audioFileId: string | null;
@@ -454,7 +504,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     llmMs: number | null;
     startedAt: number;
   }): Promise<DictationResult> {
-    const addition = input.formatted.trim();
+    const addition = input.text.trim();
     if (addition === "") {
       return recordEmptyResult({
         authorId: input.authorId,
@@ -473,6 +523,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         authorId: input.authorId,
         addition,
         source: input.source,
+        formatting: input.formatting,
         audioFileId: input.audioFileId,
         downloadMs: input.downloadMs,
         asrMs: input.asrMs,
@@ -484,7 +535,8 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     return appendToChapter({
       authorId: input.authorId,
       chapter,
-      formatted: addition,
+      text: addition,
+      formatting: input.formatting,
       source: input.source,
       asrModel: input.asrModel,
       audioFileId: input.audioFileId,
@@ -567,35 +619,53 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     const asrMs = elapsed(clock, asrStartedAt);
 
     const llmStartedAt = clock();
-    let formatted: string;
+    let formatted: string = transcript.text;
+    let formatting: DictationFormatting = FORMATTED_OK;
+    let llmMs = 0;
     try {
       formatted = await llm.formatTranscript(transcript.text);
+      llmMs = elapsed(clock, llmStartedAt);
     } catch (error) {
-      const llmMs = elapsed(clock, llmStartedAt);
-      const totalMs = elapsed(clock, startedAt);
-      await recordRun(authorId, {
-        audioFileId: audioFile.id,
-        downloadMs,
-        asrMs,
-        llmMs,
-        totalMs,
-        status: "llm-error",
-      });
-      logger.warn("диктовка: форматирование не удалось", {
-        status: "llm-error",
-        reason: errorName(error),
-        downloadMs,
-        asrMs,
-        llmMs,
-        totalMs,
-      });
-      return { kind: "llm-failed" };
+      llmMs = elapsed(clock, llmStartedAt);
+      if (isQuotaExhausted(error)) {
+        // Квота на форматирование исчерпана: не повторяем запрос и сохраняем
+        // именно расшифровку ASR, а не пустую строку или тело ошибки.
+        formatting = QUOTA_DEGRADED;
+        logger.warn("диктовка: квота форматирования исчерпана, сохраняю расшифровку без форматирования", {
+          status: "unformatted",
+          reason: "quota-exhausted",
+          source: "voice",
+          downloadMs,
+          asrMs,
+          llmMs,
+          totalMs: elapsed(clock, startedAt),
+        });
+      } else {
+        const totalMs = elapsed(clock, startedAt);
+        await recordRun(authorId, {
+          audioFileId: audioFile.id,
+          downloadMs,
+          asrMs,
+          llmMs,
+          totalMs,
+          status: "llm-error",
+        });
+        logger.warn("диктовка: форматирование не удалось", {
+          status: "llm-error",
+          reason: errorName(error),
+          downloadMs,
+          asrMs,
+          llmMs,
+          totalMs,
+        });
+        return { kind: "llm-failed" };
+      }
     }
-    const llmMs = elapsed(clock, llmStartedAt);
 
-    return finishFormatted({
+    return finishText({
       authorId,
-      formatted,
+      text: formatted,
+      formatting,
       source: "voice",
       asrModel: transcript.model,
       audioFileId: audioFile.id,
@@ -664,34 +734,49 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       }
 
       const llmStartedAt = clock();
-      let formatted: string;
+      let formatted: string = text;
+      let formatting: DictationFormatting = FORMATTED_OK;
+      let llmMs = 0;
       try {
         formatted = await llm.formatTranscript(text);
+        llmMs = elapsed(clock, llmStartedAt);
       } catch (error) {
-        const llmMs = elapsed(clock, llmStartedAt);
-        const totalMs = elapsed(clock, startedAt);
-        await recordRun(author.id, {
-          audioFileId: null,
-          downloadMs: null,
-          asrMs: null,
-          llmMs,
-          totalMs,
-          status: "llm-error",
-        });
-        logger.warn("диктовка: форматирование не удалось", {
-          status: "llm-error",
-          reason: errorName(error),
-          source: "text",
-          llmMs,
-          totalMs,
-        });
-        return { kind: "llm-failed" };
+        llmMs = elapsed(clock, llmStartedAt);
+        if (isQuotaExhausted(error)) {
+          // Квота исчерпана: сохраняем исходный текст без форматирования.
+          formatting = QUOTA_DEGRADED;
+          logger.warn("диктовка: квота форматирования исчерпана, сохраняю текст без форматирования", {
+            status: "unformatted",
+            reason: "quota-exhausted",
+            source: "text",
+            llmMs,
+            totalMs: elapsed(clock, startedAt),
+          });
+        } else {
+          const totalMs = elapsed(clock, startedAt);
+          await recordRun(author.id, {
+            audioFileId: null,
+            downloadMs: null,
+            asrMs: null,
+            llmMs,
+            totalMs,
+            status: "llm-error",
+          });
+          logger.warn("диктовка: форматирование не удалось", {
+            status: "llm-error",
+            reason: errorName(error),
+            source: "text",
+            llmMs,
+            totalMs,
+          });
+          return { kind: "llm-failed" };
+        }
       }
-      const llmMs = elapsed(clock, llmStartedAt);
 
-      return finishFormatted({
+      return finishText({
         authorId: author.id,
-        formatted,
+        text: formatted,
+        formatting,
         source: "text",
         asrModel: null,
         audioFileId: null,

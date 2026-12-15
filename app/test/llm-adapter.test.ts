@@ -556,3 +556,80 @@ describe("LlmPort: приватность логов", () => {
     }
   });
 });
+
+describe("LlmPort: исчерпанная дневная квота Gemini (T-034)", () => {
+  const QUOTA_MARKER = "generate_content_free_tier_requests";
+  const quotaBody = {
+    error: {
+      code: 429,
+      status: "RESOURCE_EXHAUSTED",
+      details: [{ violations: [{ quotaMetric: QUOTA_MARKER }] }],
+    },
+  };
+  const resourceExhaustedBody = {
+    error: { code: 429, status: "RESOURCE_EXHAUSTED" },
+  };
+
+  it("429 с маркером квоты даёт quota-exhausted без повтора", async () => {
+    const { llm, fake, logger, sleeps } = buildAdapter({
+      responders: [
+        () => jsonResponse(429, quotaBody),
+        () => geminiText(FORMATTED),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    const error = await llm.formatTranscript(RAW_TRANSCRIPT).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlanningError);
+    expect((error as PlanningError).reason).toBe("quota-exhausted");
+    expect(fake.requests).toHaveLength(1);
+    expect(sleeps).toHaveLength(0);
+    const failure = logWithStatus(logger, "quota-exhausted");
+    expect(failure?.fields).toMatchObject({
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      operation: "format",
+      httpStatus: 429,
+    });
+    // Тело ошибки провайдера не попадает в логи.
+    expect(JSON.stringify(logger.entries)).not.toContain(QUOTA_MARKER);
+  });
+
+  it("RESOURCE_EXHAUSTED без маркера — временный 429, один повтор и успех", async () => {
+    const { llm, fake, sleeps } = buildAdapter({
+      responders: [
+        () => jsonResponse(429, resourceExhaustedBody),
+        () => geminiText(FORMATTED),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    const result = await llm.formatTranscript(RAW_TRANSCRIPT);
+
+    expect(result).toBe(FORMATTED);
+    expect(fake.requests).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it("повторный 429 после единственного повтора — quota-exhausted, план не создан", async () => {
+    const { llm, fake, sleeps, logger } = buildAdapter({
+      responders: [
+        () => jsonResponse(429, resourceExhaustedBody),
+        () => jsonResponse(429, resourceExhaustedBody),
+      ],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    const error = await llm.planEdit({
+      instruction: INSTRUCTION,
+      chapterText: CHAPTER_TEXT,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlanningError);
+    expect((error as PlanningError).reason).toBe("quota-exhausted");
+    expect(fake.requests).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+    expect(logWithStatus(logger, "quota-exhausted")?.fields.httpStatus).toBe(429);
+  });
+});

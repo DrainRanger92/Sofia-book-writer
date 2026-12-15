@@ -49,6 +49,7 @@ const FRAGMENT_COLUMNS =
 /** Статусы, которые приложение пишет в `dictation_runs` (проверка чтения). */
 const DICTATION_STATUSES: ReadonlySet<string> = new Set([
   "ok",
+  "unformatted",
   "asr-error",
   "llm-error",
   "no-active-chapter",

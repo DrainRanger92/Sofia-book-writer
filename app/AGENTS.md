@@ -1103,7 +1103,14 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   (`ok`, `unformatted`, `asr-error`, `llm-error`, `no-active-chapter`,
   `empty-result`). `unformatted` — текст сохранён без форматирования, потому что
   исчерпана дневная квота LLM (T-034): в главу или `pending_dictations` попала
-  сырая расшифровка ASR либо исходный текст.
+  сырая расшифровка ASR либо исходный текст. `LlmAdapter` различает квоту по
+  `429` с маркером `generate_content_free_tier_requests` в теле или по
+  повторному `429` после единственного разрешённого повтора и отдаёт
+  `PlanningError` с причиной `quota-exhausted`; `RESOURCE_EXHAUSTED` сам по себе
+  не считается признаком квоты. Сервис диктовки при `quota-exhausted` сохраняет
+  сырой текст в активную главу (CAS-дописывание T-032) или в
+  `pending_dictations`, а результат помечает `formatted: false` и причиной
+  `quota-exhausted`.
   `download_ms` — время скачивания из Telegram, отдельно от ASR/LLM (миграция
   `002_dictation_download_ms.sql`); у текста и ошибки до скачивания он `null`.
   Ошибка ASR/LLM даёт русское сообщение, не меняет главу и фрагменты; аудио

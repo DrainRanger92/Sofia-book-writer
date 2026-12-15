@@ -21,6 +21,9 @@ export type FragmentSource = "voice" | "text";
  * Статус прогона диктовки в `dictation_runs`. Значения фиксированы и не содержат
  * данных автора: по ним строятся метрики p50/p95 и диагностика ошибок.
  * - `ok` — текст добавлен в главу;
+ * - `unformatted` — исчерпана дневная квота LLM: в главу или
+ *   `pending_dictations` попала сырая расшифровка ASR либо исходный текст без
+ *   форматирования;
  * - `asr-error` / `llm-error` — сбой распознавания или форматирования, глава и
  *   фрагменты не изменяются;
  * - `no-active-chapter` — добавлять некуда (выбор главы — T-019);
@@ -28,6 +31,7 @@ export type FragmentSource = "voice" | "text";
  */
 export type DictationStatus =
   | "ok"
+  | "unformatted"
   | "asr-error"
   | "llm-error"
   | "no-active-chapter"

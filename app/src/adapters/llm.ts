@@ -5,6 +5,11 @@
  * Правила деградации:
  * - 429/5xx — один повтор с jitter, но только если после паузы и полного
  *   таймаута попытки ещё остаётся бюджет p95 (60 с на цикл);
+ * - исчерпанная дневная квота Gemini — `429` с маркером
+ *   `generate_content_free_tier_requests` или повторный `429` после
+ *   единственного разрешённого повтора — даёт `PlanningError` с причиной
+ *   `quota-exhausted`; новых попыток до сброса квоты нет, а `RESOURCE_EXHAUSTED`
+ *   сам по себе не считается признаком квоты (это статус любого `429`);
  * - 4xx авторизации/валидации, сетевая ошибка и таймаут не повторяются:
  *   повтор только съедает бюджет;
  * - невалидный JSON, неверная схема, пустой ответ или неприменимый план —
@@ -78,7 +83,7 @@ function attemptFields(
     inputChars,
     elapsedMs,
   };
-  if (attempt.kind === "retryable") {
+  if (attempt.kind === "retryable" || attempt.kind === "quota-exhausted") {
     fields.httpStatus = attempt.status;
   }
   if (attempt.kind === "fatal") {
@@ -96,6 +101,9 @@ function planningReason(
 ): PlanningFailureReason {
   if (attempt.kind === "timeout") {
     return "timeout";
+  }
+  if (attempt.kind === "quota-exhausted") {
+    return "quota-exhausted";
   }
   if (attempt.kind === "fatal") {
     if (attempt.reason === "empty-response") {
@@ -160,6 +168,7 @@ export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
     };
     const startedAt = now();
     let attempt = await request(geminiDeps);
+    let retried = false;
 
     // Временная ошибка: один повтор с jitter, только если остаётся бюджет.
     if (attempt.kind === "retryable") {
@@ -172,6 +181,7 @@ export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
           delayMs,
         });
         await sleep(delayMs);
+        retried = true;
         attempt = await request(geminiDeps);
       } else {
         logger.warn("LLM: повтор Gemini пропущен, бюджета p95 не хватает", {
@@ -180,6 +190,13 @@ export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
           budgetMs: p95BudgetMs,
         });
       }
+    }
+
+    // Устойчивый 429 после единственного разрешённого повтора: в теле первого
+    // ответа маркера квоты не было (иначе повтора не было бы), но повторный
+    // 429 означает, что лимит не отпустил, — новых попыток до сброса нет.
+    if (retried && attempt.kind === "retryable" && attempt.status === 429) {
+      attempt = { kind: "quota-exhausted", status: attempt.status };
     }
 
     if (attempt.kind === "ok") {
