@@ -4,12 +4,13 @@ export type LogLevel = "error" | "warn" | "info" | "debug";
 export type NodeEnv = "development" | "test" | "production";
 export type DatabaseSsl = "disable" | "require";
 export type AsrProvider = "groq" | "gemini";
+export type LlmProvider = "opencode-go" | "gemini";
 
 /**
  * Типизированный конфиг приложения. Секреты (`telegramBotToken`,
- * `geminiApiKey`, `databaseUrl`, `groqApiKey`, `testDatabaseUrl`) хранятся
- * только в памяти процесса: ни `loadConfig`, ни сообщения об ошибках не
- * печатают их значения.
+ * `geminiApiKey`, `databaseUrl`, `groqApiKey`, `opencodeGoApiKey`,
+ * `opencodeGoSession`, `testDatabaseUrl`) хранятся только в памяти процесса:
+ * ни `loadConfig`, ни сообщения об ошибках не печатают их значения.
  *
  * TMA-поля (спека 003, plan §9) описывают публичный origin мини-приложения,
  * каталог собранного UI и лимиты HTTP-слоя. `tmaPublicUrl` уже нормализован до
@@ -21,11 +22,15 @@ export interface Config {
   telegramBotToken: string | undefined;
   telegramBotUsername: string | undefined;
   asrProvider: AsrProvider;
+  llmProvider: LlmProvider;
   geminiApiKey: string | undefined;
   databaseUrl: string | undefined;
   groqApiKey: string | undefined;
+  opencodeGoApiKey: string | undefined;
+  opencodeGoSession: string | undefined;
   geminiAsrModel: string;
   geminiLlmModel: string;
+  opencodeGoModel: string;
   asrTimeoutMs: number;
   llmTimeoutMs: number;
   audioDir: string;
@@ -165,9 +170,19 @@ const baseEnvSchema = z.object({
       })
       .default("groq"),
   ),
+  LLM_PROVIDER: z.preprocess(
+    emptyToUndefined,
+    z
+      .enum(["opencode-go", "gemini"], {
+        message: "допустимые значения: opencode-go, gemini",
+      })
+      .default("opencode-go"),
+  ),
   GEMINI_API_KEY: optionalString,
   DATABASE_URL: optionalPostgresUrl,
   GROQ_API_KEY: optionalString,
+  OPENCODE_GO_API_KEY: optionalString,
+  OPENCODE_GO_SESSION: optionalString,
   GEMINI_ASR_MODEL: z.preprocess(
     emptyToUndefined,
     z.string().min(1, "не может быть пустым").default("gemini-transcribe-1"),
@@ -175,6 +190,10 @@ const baseEnvSchema = z.object({
   GEMINI_LLM_MODEL: z.preprocess(
     emptyToUndefined,
     z.string().min(1, "не может быть пустым").default("gemini-4-hydrogen"),
+  ),
+  OPENCODE_GO_MODEL: z.preprocess(
+    emptyToUndefined,
+    z.string().min(1, "не может быть пустым").default("deepseek-v4.1-flash"),
   ),
   ASR_TIMEOUT_MS: positiveInt(40_000, 600_000),
   LLM_TIMEOUT_MS: positiveInt(12_000, 600_000),
@@ -248,9 +267,13 @@ const ENV_KEYS = [
   "TELEGRAM_BOT_TOKEN",
   "TELEGRAM_BOT_USERNAME",
   "ASR_PROVIDER",
+  "LLM_PROVIDER",
   "GEMINI_API_KEY",
   "DATABASE_URL",
   "GROQ_API_KEY",
+  "OPENCODE_GO_API_KEY",
+  "OPENCODE_GO_MODEL",
+  "OPENCODE_GO_SESSION",
   "GEMINI_ASR_MODEL",
   "GEMINI_LLM_MODEL",
   "ASR_TIMEOUT_MS",
@@ -344,11 +367,15 @@ export function loadConfig(env: EnvInput = process.env): Config {
     telegramBotToken: data.TELEGRAM_BOT_TOKEN,
     telegramBotUsername: data.TELEGRAM_BOT_USERNAME,
     asrProvider: data.ASR_PROVIDER,
+    llmProvider: data.LLM_PROVIDER,
     geminiApiKey: data.GEMINI_API_KEY,
     databaseUrl: data.DATABASE_URL,
     groqApiKey: data.GROQ_API_KEY,
+    opencodeGoApiKey: data.OPENCODE_GO_API_KEY,
+    opencodeGoSession: data.OPENCODE_GO_SESSION,
     geminiAsrModel: data.GEMINI_ASR_MODEL,
     geminiLlmModel: data.GEMINI_LLM_MODEL,
+    opencodeGoModel: data.OPENCODE_GO_MODEL,
     asrTimeoutMs: data.ASR_TIMEOUT_MS,
     llmTimeoutMs: data.LLM_TIMEOUT_MS,
     audioDir: data.AUDIO_DIR,
@@ -390,12 +417,16 @@ export function describeConfig(config: Config): Record<string, unknown> {
     logLevel: config.logLevel,
     databaseSsl: config.databaseSsl,
     asrProvider: config.asrProvider,
+    llmProvider: config.llmProvider,
     telegramBotToken: config.telegramBotToken === undefined ? "unset" : "set",
     geminiApiKey: config.geminiApiKey === undefined ? "unset" : "set",
     databaseUrl: config.databaseUrl === undefined ? "unset" : "set",
     groqApiKey: config.groqApiKey === undefined ? "unset" : "set",
+    opencodeGoApiKey: config.opencodeGoApiKey === undefined ? "unset" : "set",
+    opencodeGoSession: config.opencodeGoSession === undefined ? "unset" : "set",
     geminiAsrModel: config.geminiAsrModel,
     geminiLlmModel: config.geminiLlmModel,
+    opencodeGoModel: config.opencodeGoModel,
     asrTimeoutMs: config.asrTimeoutMs,
     llmTimeoutMs: config.llmTimeoutMs,
     audioDir: config.audioDir,

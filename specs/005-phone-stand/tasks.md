@@ -47,11 +47,9 @@
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/adapters/asr.ts`, `app/src/adapters/groq/asr.ts` (при необходимости), `app/src/adapters/gemini/asr.ts` (только совместимость), `app/src/config.ts`, `app/src/index.ts`, `app/.env.example`, `app/README.md` и `app/test/`; домен, UI, миграции, `deploy/` и защищённые пути не тронуты
 - В отчёте зафиксированы причина (D-001), выбранное поведение без резерва Gemini, обработка отсутствия ключа и ограничение: Gemini-адаптер физически остаётся в коде для явного `ASR_PROVIDER=gemini`
 
-## Бэклог
-
 ### T-002: LLM opencode-go как основной провайдер: адаптер обеих операций
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-001
 - размер: M
 
@@ -83,6 +81,8 @@ LLM вместо Gemini. Нужен адаптер `src/adapters/opencode/llm.ts
 - Тесты с фейковым `fetch` покрывают форматирование, план для всех операций, markdown-обёртку JSON, 401/403, 429/5xx с повтором и без бюджета, таймаут, пустой/невалидный JSON, неприменимый план, отсутствие ключа, явный `LLM_PROVIDER=gemini`, отсутствие Gemini-вызовов по умолчанию и отсутствие сети/токенов
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/adapters/opencode/`, `app/src/adapters/llm-prompts.ts` (или эквивалент), `app/src/adapters/gemini/llm.ts` и `app/src/adapters/gemini/prompts.ts` (только перенос/импорт промптов), `app/src/adapters/llm.ts` (только выбор и общие типы), `app/src/config.ts`, `app/src/index.ts`, `app/.env.example`, `app/README.md` и `app/test/`; домен, UI, миграции, `deploy/` и защищённые пути не тронуты
 - В отчёте зафиксированы перенос T-038, выбор провайдера по умолчанию, обработка отсутствия ключа, судьба Gemini-адаптера и ограничение по квоте Gemini
+
+## Бэклог
 
 ### T-003: Скрипты развёртывания и обновления на Linux-телефоне без контейнеров
 - тип: app

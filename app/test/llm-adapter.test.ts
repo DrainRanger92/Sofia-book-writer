@@ -131,6 +131,9 @@ function buildAdapter(options: AdapterOptions): BuiltAdapter {
   const sleeps: number[] = [];
   const llm = createLlmAdapter({
     config: {
+      // Старые сценарии проверяют явный LLM_PROVIDER=gemini; opencode-go по
+      // умолчанию проверяется отдельным файлом test/opencode-llm.test.ts.
+      llmProvider: "gemini",
       geminiApiKey: options.geminiApiKey,
       geminiLlmModel: options.model ?? GEMINI_LLM_DEFAULT_MODEL,
       llmTimeoutMs: options.timeoutMs ?? 12_000,
@@ -476,9 +479,9 @@ describe("LlmPort: повтор и таймаут", () => {
   });
 });
 
-describe("LlmPort: конфигурация из env", () => {
-  it("по умолчанию использует gemini-4-hydrogen и таймаут 12 с", async () => {
-    const config = loadConfig({ GEMINI_API_KEY: GEMINI_KEY });
+describe("LlmPort: конфигурация из env (явный LLM_PROVIDER=gemini)", () => {
+  it("использует gemini-4-hydrogen и таймаут 12 с", async () => {
+    const config = loadConfig({ LLM_PROVIDER: "gemini", GEMINI_API_KEY: GEMINI_KEY });
     expect(config.geminiLlmModel).toBe("gemini-4-hydrogen");
     expect(config.llmTimeoutMs).toBe(12_000);
 
@@ -498,6 +501,7 @@ describe("LlmPort: конфигурация из env", () => {
 
   it("переопределяет модель и таймаут через GEMINI_LLM_MODEL и LLM_TIMEOUT_MS", async () => {
     const config = loadConfig({
+      LLM_PROVIDER: "gemini",
       GEMINI_API_KEY: GEMINI_KEY,
       GEMINI_LLM_MODEL: "llm-custom-model",
       LLM_TIMEOUT_MS: "9000",

@@ -119,9 +119,13 @@ Telegram открывает мини-приложение только по пу
    cp .env.example .env
    ```
 
-   Нужны `TELEGRAM_BOT_TOKEN`, `DATABASE_URL` и ключи провайдеров: `GROQ_API_KEY`
-   для ASR (по умолчанию `ASR_PROVIDER` пуст = `groq`, Gemini не вызывается) и
-   `GEMINI_API_KEY` для LLM и явного `ASR_PROVIDER=gemini`. Значения вписываются
+   Нужны `TELEGRAM_BOT_TOKEN`, `DATABASE_URL` и ключи провайдеров по умолчанию:
+   `GROQ_API_KEY` для ASR (пустой `ASR_PROVIDER` = `groq`, Gemini не
+   вызывается) и `OPENCODE_GO_API_KEY` для LLM (пустой `LLM_PROVIDER` =
+   `opencode-go`, Gemini не вызывается). `GEMINI_API_KEY` нужен только для
+   явного `LLM_PROVIDER=gemini` или `ASR_PROVIDER=gemini`. `OPENCODE_GO_API_KEY`
+   — ключ подписки агентов: хранится только в локальном env стенда с правами
+   `0600`, не в репозитории, логах и клиентском бандле. Значения вписываются
    только в `app/.env`, в репозиторий и документацию они не попадают.
 
 3. **Запустите сервер.**
@@ -245,9 +249,11 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<туннель>/api/session  
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | для бота | токен из BotFather; без него — health-only |
 | `ASR_PROVIDER` | нет | выбор ASR: пусто или `groq` — только Groq (Gemini не вызывается); явное `gemini` — прежний Gemini-адаптер для совместимости |
-| `GEMINI_API_KEY` | для LLM и явного `ASR_PROVIDER=gemini` | ключ Gemini для форматирования/правок; для ASR по умолчанию (`groq`) не требуется; передаётся только заголовком |
+| `LLM_PROVIDER` | нет | выбор LLM: пусто или `opencode-go` — opencode-go (Gemini не вызывается); явное `gemini` — прежний Gemini-адаптер с повторами и квотой T-034/T-035 |
+| `GEMINI_API_KEY` | только для явного `LLM_PROVIDER=gemini` или `ASR_PROVIDER=gemini` | ключ Gemini для явного совместимого режима; для работы по умолчанию (`groq` + `opencode-go`) не требуется; передаётся только заголовком |
 | `DATABASE_URL` | для данных | строка подключения Postgres; без неё — health-only |
 | `GROQ_API_KEY` | для голоса | ключ ASR Groq (`whisper-large-v3-turbo`) — основной провайдер по умолчанию; без ключа голосовая диктовка получает `502 asr_failed`, Gemini не вызывается |
+| `OPENCODE_GO_API_KEY` | для LLM по умолчанию | ключ подписки opencode-go (`Authorization: Bearer …`) — основной LLM-провайдер; хранится только в локальном env стенда с правами `0600`, не в репозитории, логах и бандле; без ключа запрос не отправляется, диктовка получает `502 llm_failed`, правка — `502 planning_failed` |
 | `APP_PORT` | нет | порт HTTP-сервера; приоритетнее `PORT` |
 | `PORT` | нет | используется, если `APP_PORT` не задан; иначе `3000` |
 | `HOST` | нет | `127.0.0.1`; интерфейс прослушивания HTTP-сервера (в контейнере — `0.0.0.0`) |
@@ -259,6 +265,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<туннель>/api/session  
 | `TMA_AUDIO_MAX_BYTES` | нет | `20000000` (20 МБ) — лимит загружаемого аудио, считается потоком |
 | `GEMINI_ASR_MODEL` | нет | `gemini-transcribe-1` |
 | `GEMINI_LLM_MODEL` | нет | `gemini-4-hydrogen` |
+| `OPENCODE_GO_MODEL` | нет | `deepseek-v4.1-flash` — модель opencode-go |
+| `OPENCODE_GO_SESSION` | нет | необязательный идентификатор сессии: при непустом значении уходит заголовком `x-opencode-session`, при пустом заголовок не отправляется |
 | `ASR_TIMEOUT_MS` | нет | `40000` — таймаут одной попытки ASR |
 | `LLM_TIMEOUT_MS` | нет | `12000` — таймаут одного вызова LLM |
 | `AUDIO_DIR` | нет | `./data/audio` — исходное аудио |
@@ -649,7 +657,8 @@ npm run build:web             # только UI, если backend не меня�
   компоненты не используют `innerHTML` и `dangerouslySetInnerHTML`, тексты
   интерфейса на русском.
 - В клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
-  `GROQ_API_KEY`, `DATABASE_URL` и значения `initData`: имена и характерные
+  `GROQ_API_KEY`, `OPENCODE_GO_API_KEY`, `OPENCODE_GO_SESSION`, `DATABASE_URL`,
+  имена `OPENCODE_GO_*` и значения `initData`: имена и характерные
   формы значений проверяются по исходникам и по собранному бандлу в `npm test`
   (`SOFIA_TEST_BUILD=1`: `vite build` во временный каталог), а `npm run test:build`
   запускает только этот гейт. Собранный `web/dist/` указан в `app/.gitignore` и
@@ -819,6 +828,24 @@ UI уже отделён от Telegram, поэтому будущая натив
   всю операцию Gemini (резервная форма второго повтора не получает) в остатке
   бюджета p95, а таймаут уходит в прежний fallback Groq при `GROQ_API_KEY`.
   Присутствие `GROQ_API_KEY` само по себе провайдера не переключает.
+  **LLM по умолчанию — opencode-go.** При пустом `LLM_PROVIDER` или
+  `LLM_PROVIDER=opencode-go` обе операции (`formatTranscript` и `planEdit`)
+  идут на OpenAI-совместимый
+  `POST https://opencode.ai/inference/go/openai/v1/chat/completions` с
+  `Authorization: Bearer <OPENCODE_GO_API_KEY>`, моделью из
+  `OPENCODE_GO_MODEL` (по умолчанию `deepseek-v4.1-flash`), сообщениями
+  system/user и `response_format` JSON для плана; необязательный
+  `x-opencode-session` ставится только при непустом `OPENCODE_GO_SESSION`.
+  Gemini не создаётся и не вызывается; `GEMINI_API_KEY` для работы по умолчанию
+  не требуется. Промпты и строгая проверка плана (`parseModelEditPlan`/
+  `buildEditPlan`) общие с Gemini. Без `OPENCODE_GO_API_KEY` сетевых запросов
+  нет: `PlanningError` даёт `502 llm_failed` в диктовке и `502 planning_failed`
+  в правке, глава не меняется. 429/5xx получают не больше одного повтора с
+  jitter и только в остатке `LLM_P95_BUDGET_MS`; 4xx/403, таймаут, пустой или
+  невалидный JSON и неприменимый план не повторяются. Явный
+  `LLM_PROVIDER=gemini` сохраняет прежний Gemini-адаптер (включая повторы и
+  квоту T-034/T-035); присутствие `OPENCODE_GO_API_KEY` само по себе провайдера
+  не переключает, а `NODE_ENV=production` `opencode-go` не запрещает.
 - Правка: экран «Правка» TMA принимает инструкцию голосом или текстом, ждёт
   решение, показывает `summary` и фрагмент «до/после»; текст меняется только
   после «Применить», «Отменить» оставляет главу прежней. `POST /api/edits/undo`
@@ -941,11 +968,14 @@ ASR, LLM и WebView.
 - [ ] `npm ci` и `npm test` зелёные на том же коммите, что развёрнут; локальная
       проверка UI — `npm run build` (backend + `web/dist`) и `npm run dev`.
 - [ ] В `deploy/.env` (или локальном `app/.env`) заполнены
-      `TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`, `GEMINI_API_KEY`, `DATABASE_URL`,
-      `TMA_PUBLIC_URL`; для ASR по умолчанию `ASR_PROVIDER` пуст (`groq`),
-      `GEMINI_API_KEY` нужен для LLM и явного `ASR_PROVIDER=gemini`;
-      `DATABASE_SSL=require`, если Postgres облачный; секреты не вынесены в
-      чат, отчёт и issue.
+      `TELEGRAM_BOT_TOKEN`, `GROQ_API_KEY`, `OPENCODE_GO_API_KEY`,
+      `DATABASE_URL`, `TMA_PUBLIC_URL`; для ASR по умолчанию `ASR_PROVIDER`
+      пуст (`groq`), для LLM `LLM_PROVIDER` пуст (`opencode-go`), при
+      необходимости — `OPENCODE_GO_MODEL` и `OPENCODE_GO_SESSION`;
+      `GEMINI_API_KEY` нужен только для явного `LLM_PROVIDER=gemini` или
+      `ASR_PROVIDER=gemini`; `DATABASE_SSL=require`, если Postgres облачный;
+      `OPENCODE_GO_API_KEY` хранится только в локальном env стенда (`0600`) и
+      не вынесен в чат, отчёт и issue.
 - [ ] В BotFather у бота есть публичный адрес TMA; `/start` показывает кнопку
       «Открыть TMA», а меню-кнопка ведёт туда же.
 - [ ] Заведены тестовая книга без рукописи и второй Telegram-аккаунт.
@@ -1101,8 +1131,10 @@ npm run latency -- --limit 10   # ровно пилотные десять ди�
         `ASR_PROVIDER=gemini`, смена решения — через ADR-009 и новое решение в
         `app/memory/decisions/`;
       - вырос `download_ms` — проверьте канал и размер голосовых (≤ 20 МБ);
-      - вырос `llm_ms` — проверьте `LLM_TIMEOUT_MS` и объём текста; повтор
-        разрешён только в остатке бюджета p95;
+      - вырос `llm_ms` — проверьте `OPENCODE_GO_API_KEY`, `LLM_PROVIDER`
+        (по умолчанию opencode-go, Gemini не вызывается), `OPENCODE_GO_MODEL`,
+        `LLM_TIMEOUT_MS` и объём текста; повтор разрешён только в остатке
+        бюджета p95;
       - зафиксируйте решение ADR и повторите замер теми же 10 диктовками.
 - [ ] Результат замера (дата, p50/p95, провайдер) записан в отчёт пилота без
       текста рукописи и персональных данных.
@@ -1249,13 +1281,15 @@ edit_already_decided` — правка уже применена или откл
 `planning_failed` в правке), либо Bot API не доставил файл экспорта
 (`export_failed`). Глава и правка не меняются, ключ идемпотентности
 освобождается — нажмите «Повторить». Исключение — исчерпанная дневная квота
-Gemini на форматирование: диктовка отвечает `200` с `formatted: false` и
-предупреждением, текст сохраняется без форматирования (см. `429` ниже), а не
-`502`. Проверьте `GROQ_API_KEY` для ASR (Groq по умолчанию, Gemini не
-вызывается), `GEMINI_API_KEY` для LLM и явного `ASR_PROVIDER=gemini`, квоты
-провайдера и доступ к Bot API; причина пишется в лог без текста рукописи и
-ключей. Если ошибка повторяется, сохраните время, маршрут и статус из лога —
-этого достаточно для диагностики.
+Gemini на форматирование в явном `LLM_PROVIDER=gemini`: диктовка отвечает
+`200` с `formatted: false` и предупреждением, текст сохраняется без
+форматирования (см. `429` ниже), а не `502`. Проверьте `GROQ_API_KEY` для ASR
+(Groq по умолчанию, Gemini не вызывается), `OPENCODE_GO_API_KEY` для LLM
+(opencode-go по умолчанию, Gemini не вызывается), `GEMINI_API_KEY` только для
+явного `LLM_PROVIDER=gemini` или `ASR_PROVIDER=gemini`, квоты провайдера и
+доступ к Bot API; причина пишется в лог без текста рукописи и ключей. Если
+ошибка повторяется, сохраните время, маршрут и статус из лога — этого
+достаточно для диагностики.
 
 **`/` отвечает `503` «Сборка мини-приложения не найдена».** Нет `index.html` в
 `TMA_STATIC_DIR` (`./web/dist`): соберите UI или укажите каталог сборки.
@@ -1284,6 +1318,18 @@ BotFather/Telegram — при long polling webhook не используется
 (настраивается вне кода). При явном `ASR_PROVIDER=gemini` проверяйте
 `GEMINI_API_KEY`. Ключи храните только в окружении.
 
+**opencode-go отвечает `401`/`403`, `429`/`5xx` или «не удалось получить ответ модели».**
+Проверьте `OPENCODE_GO_API_KEY`, `OPENCODE_GO_MODEL` (по умолчанию
+`deepseek-v4.1-flash`) и при необходимости `OPENCODE_GO_SESSION`: ключ и сессия
+передаются только заголовками и не печатаются в логах. Без
+`OPENCODE_GO_API_KEY` сетевых запросов нет: диктовка получает `502 llm_failed`,
+правка — `502 planning_failed`, глава не меняется. 4xx/403, таймаут, пустой или
+невалидный JSON и неприменимый план не повторяются; 429/5xx получают не больше
+одного повтора с jitter и только в остатке `LLM_P95_BUDGET_MS`. Ключ подписки
+агентов хранится только в локальном env стенда с правами `0600`, не в
+репозитории, логах и бандле. Возврат к прежнему Gemini-адаптеру — только явным
+`LLM_PROVIDER=gemini` и `GEMINI_API_KEY`; по умолчанию Gemini не вызывается.
+
 **Gemini ответил `200`, а расшифровка не пришла (явный `ASR_PROVIDER=gemini`).**
 Адаптер Gemini разбирает известные формы ответа `/v1beta/interactions`
 (`output`, `output_text`, `steps[].content[].text`,
@@ -1299,10 +1345,14 @@ Gemini не вызывается вовсе: сбой Groq сразу даёт `
 без аудио и текста.
 
 **`429` или «провайдер недоступен».** У free tier есть дневные и минутные лимиты
-(см. `specs/002-mvp/plan.md` §7). Временный `429` (поминутный rate limit) без
-признака дневной квоты и `5xx` получают один повтор, только если остаётся
-бюджет p95; если он удался, диктовка идёт обычным путём. Признак исчерпанной
-дневной квоты Gemini — `429` с маркером
+(см. `specs/002-mvp/plan.md` §7). Для основного `opencode-go` временный `429` и
+`5xx` получают один повтор, только если остаётся бюджет p95; после неудачи
+диктовка получает `502 llm_failed`, правка — `502 planning_failed`. В явном
+`LLM_PROVIDER=gemini` (и прежнем `ASR_PROVIDER=gemini`) действует квота Gemini:
+временный `429` (поминутный rate limit) без признака дневной квоты и `5xx`
+получают один повтор, только если остаётся бюджет p95; если он удался,
+диктовка идёт обычным путём. Признак исчерпанной дневной квоты Gemini — `429` с
+маркером
 `generate_content_free_tier_requests` в теле или повторный `429` после
 единственного разрешённого повтора; `RESOURCE_EXHAUSTED` сам по себе квотой не
 считается, потому что это статус любого `429`. Такой `quota-exhausted` не ждёт

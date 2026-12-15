@@ -61,5 +61,15 @@
 - `ADR-009` остаётся историческим для Gemini-пути и явного `gemini`; описание
   основного ASR-провайдера заменено этим решением.
 
-**Связанные:** ADR-009, ADR-045, ADR-047; факты `094`–`095`; скил
-`cycle-cost-audit`.
+- T-002 (LLM opencode-go) реализовал тот же рисунок для LLM: пустой
+  `LLM_PROVIDER`/`opencode-go` создаёт только `adapters/opencode/llm.ts` (обе
+  операции `LlmPort` — `formatTranscript` и `planEdit`), промпты и
+  `EDIT_PLAN_RESPONSE_SCHEMA` вынесены в провайдер-нейтральный
+  `adapters/llm-prompts.ts`, явный `LLM_PROVIDER=gemini` сохраняет прежний путь
+  с квотой; 13 файлов `app/` / +1 654/−162, dev 5,96M + ревью 1,50M = **7,46M
+  до LEARN** (`APPROVE` + 5 неблокирующих; факты `096`–`097`, скил
+  `provider-switch`). Долги — дубль ~180 строк ретрая/парсинга с `adapters/llm.ts`
+  и мёртвый реэкспорт `gemini/prompts.ts`.
+
+**Связанные:** ADR-009, ADR-045, ADR-047; факты `094`–`097`; скилы
+`cycle-cost-audit`, `provider-switch`.

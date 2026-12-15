@@ -174,6 +174,12 @@ describe("исходники UI: границы адаптера и безопа
     }
   });
 
+  it("не содержит имён OPENCODE_GO_* и их значений", () => {
+    for (const entry of sourceEntries) {
+      expect(entry.text, entry.path).not.toMatch(/OPENCODE_GO_[A-Z_]+/);
+    }
+  });
+
   it("не содержит имён и характерных значений секретных переменных", () => {
     for (const entry of productionSources) {
       expectNoSecrets(entry.text, entry.path);
@@ -191,6 +197,7 @@ describe("исходники UI: границы адаптера и безопа
       TELEGRAM_BOT_TOKEN: `${"1".repeat(10)}:${"A".repeat(35)}`,
       GEMINI_API_KEY: `AIza${"A".repeat(35)}`,
       GROQ_API_KEY: `gsk_${"A".repeat(24)}`,
+      OPENCODE_GO_API_KEY: `oc_sk_${"A".repeat(24)}`,
       DATABASE_URL: `postgres://user:${"A".repeat(12)}@db.example.test/app`,
     };
     for (const name of SECRET_ENV_NAMES) {
@@ -285,6 +292,7 @@ describe.skipIf(!RUN_BUNDLE_GATE)("собранный клиентский ба�
 
     for (const { path, text } of bundle) {
       expectNoSecrets(text, path);
+      expect(text, path).not.toMatch(/OPENCODE_GO_[A-Z_]+/);
       expect(text, path).not.toMatch(/telegram-web-app|telegram\.org|@telegram-apps/);
       // Живое значение initData приходит из WebApp в рантайме: в бандле нет
       // ни характерных полей строки, ни непустой константы initData.

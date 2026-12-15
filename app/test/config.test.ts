@@ -16,8 +16,10 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.logLevel).toBe("info");
     expect(config.databaseSsl).toBe("disable");
     expect(config.asrProvider).toBe("groq");
+    expect(config.llmProvider).toBe("opencode-go");
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
     expect(config.geminiLlmModel).toBe("gemini-4-hydrogen");
+    expect(config.opencodeGoModel).toBe("deepseek-v4.1-flash");
     expect(config.asrTimeoutMs).toBe(40_000);
     expect(config.llmTimeoutMs).toBe(12_000);
     expect(config.audioDir).toBe("./data/audio");
@@ -35,6 +37,8 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.geminiApiKey).toBeUndefined();
     expect(config.databaseUrl).toBeUndefined();
     expect(config.groqApiKey).toBeUndefined();
+    expect(config.opencodeGoApiKey).toBeUndefined();
+    expect(config.opencodeGoSession).toBeUndefined();
     expect(config.testDatabaseUrl).toBeUndefined();
   });
 
@@ -42,9 +46,13 @@ describe("loadConfig: значения по умолчанию", () => {
     const config = loadConfig({
       TELEGRAM_BOT_TOKEN: "",
       ASR_PROVIDER: "",
+      LLM_PROVIDER: "",
       GEMINI_API_KEY: "   ",
       DATABASE_URL: "",
       GROQ_API_KEY: "",
+      OPENCODE_GO_API_KEY: "   ",
+      OPENCODE_GO_MODEL: "",
+      OPENCODE_GO_SESSION: "",
       TEST_DATABASE_URL: "",
       APP_PORT: "",
       GEMINI_ASR_MODEL: "",
@@ -59,9 +67,13 @@ describe("loadConfig: значения по умолчанию", () => {
     expect(config.geminiApiKey).toBeUndefined();
     expect(config.databaseUrl).toBeUndefined();
     expect(config.groqApiKey).toBeUndefined();
+    expect(config.opencodeGoApiKey).toBeUndefined();
+    expect(config.opencodeGoSession).toBeUndefined();
     expect(config.testDatabaseUrl).toBeUndefined();
     expect(config.asrProvider).toBe("groq");
+    expect(config.llmProvider).toBe("opencode-go");
     expect(config.geminiAsrModel).toBe("gemini-transcribe-1");
+    expect(config.opencodeGoModel).toBe("deepseek-v4.1-flash");
     expect(config.tmaPublicUrl).toBeUndefined();
     expect(config.tmaStaticDir).toBe("./web/dist");
     expect(config.host).toBe("127.0.0.1");
@@ -106,6 +118,59 @@ describe("loadConfig: выбор ASR-провайдера", () => {
   });
 });
 
+describe("loadConfig: выбор LLM-провайдера", () => {
+  it("пустой или opencode-go — opencode-go по умолчанию, явное gemini сохраняется", () => {
+    expect(loadConfig({}).llmProvider).toBe("opencode-go");
+    expect(loadConfig({ LLM_PROVIDER: "" }).llmProvider).toBe("opencode-go");
+    expect(loadConfig({ LLM_PROVIDER: "opencode-go" }).llmProvider).toBe(
+      "opencode-go",
+    );
+    expect(loadConfig({ LLM_PROVIDER: "gemini" }).llmProvider).toBe("gemini");
+  });
+
+  it("наличие ключей не переключает провайдера, а production не запрещает opencode-go", () => {
+    expect(
+      loadConfig({
+        OPENCODE_GO_API_KEY: "unit-test-opencode",
+        GEMINI_API_KEY: "unit-test-gemini",
+      }).llmProvider,
+    ).toBe("opencode-go");
+    expect(
+      loadConfig({
+        LLM_PROVIDER: "gemini",
+        OPENCODE_GO_API_KEY: "unit-test-opencode",
+      }).llmProvider,
+    ).toBe("gemini");
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        LLM_PROVIDER: "opencode-go",
+      }).llmProvider,
+    ).toBe("opencode-go");
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        OPENCODE_GO_API_KEY: "unit-test-opencode",
+      }).llmProvider,
+    ).toBe("opencode-go");
+  });
+
+  it("отклоняет неизвестного провайдера без значения из env", () => {
+    let caught: unknown;
+    try {
+      loadConfig({ LLM_PROVIDER: "local-llm" });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(ConfigError);
+    const message = (caught as Error).message;
+    expect(message).toContain("LLM_PROVIDER");
+    expect(message).toContain("opencode-go, gemini");
+    expect(message).not.toContain("local-llm");
+  });
+});
+
 describe("loadConfig: порт", () => {
   it("APP_PORT приоритетнее PORT", () => {
     expect(loadConfig({ APP_PORT: "4100", PORT: "4200" }).port).toBe(4100);
@@ -125,6 +190,9 @@ describe("loadConfig: необязательные переменные", () => 
     const config = loadConfig({
       GEMINI_ASR_MODEL: "asr-test-model",
       GEMINI_LLM_MODEL: "llm-test-model",
+      OPENCODE_GO_MODEL: "opencode-test-model",
+      OPENCODE_GO_API_KEY: "unit-test-opencode",
+      OPENCODE_GO_SESSION: "unit-test-session",
       ASR_TIMEOUT_MS: "30000",
       LLM_TIMEOUT_MS: "9000",
       AUDIO_DIR: "/tmp/audio",
@@ -138,6 +206,9 @@ describe("loadConfig: необязательные переменные", () => 
 
     expect(config.geminiAsrModel).toBe("asr-test-model");
     expect(config.geminiLlmModel).toBe("llm-test-model");
+    expect(config.opencodeGoModel).toBe("opencode-test-model");
+    expect(config.opencodeGoApiKey).toBe("unit-test-opencode");
+    expect(config.opencodeGoSession).toBe("unit-test-session");
     expect(config.asrTimeoutMs).toBe(30_000);
     expect(config.llmTimeoutMs).toBe(9_000);
     expect(config.audioDir).toBe("/tmp/audio");
@@ -320,19 +391,26 @@ describe("describeConfig", () => {
     const config = loadConfig({
       TELEGRAM_BOT_TOKEN: "unit-test-telegram-value",
       ASR_PROVIDER: "gemini",
+      LLM_PROVIDER: "gemini",
       GEMINI_API_KEY: "unit-test-gemini-value",
       DATABASE_URL: "postgres://sofia@127.0.0.1:5432/unit-test-sentinel",
       GROQ_API_KEY: "unit-test-groq-value",
+      OPENCODE_GO_API_KEY: "unit-test-opencode-value",
+      OPENCODE_GO_SESSION: "unit-test-session-value",
       TMA_PUBLIC_URL: "https://sofia.example.com",
       TELEGRAM_BOT_USERNAME: "sofia_bot",
     });
 
     const serialized = JSON.stringify(describeConfig(config));
     expect(serialized).toContain('"asrProvider":"gemini"');
+    expect(serialized).toContain('"llmProvider":"gemini"');
     expect(serialized).toContain('"telegramBotToken":"set"');
     expect(serialized).toContain('"geminiApiKey":"set"');
     expect(serialized).toContain('"databaseUrl":"set"');
     expect(serialized).toContain('"groqApiKey":"set"');
+    expect(serialized).toContain('"opencodeGoApiKey":"set"');
+    expect(serialized).toContain('"opencodeGoSession":"set"');
+    expect(serialized).toContain('"opencodeGoModel":"deepseek-v4.1-flash"');
     expect(serialized).toContain('"tmaPublicUrl":"https://sofia.example.com"');
     expect(serialized).toContain('"tmaStaticDir":"./web/dist"');
     expect(serialized).toContain('"telegramBotUsername":"sofia_bot"');
@@ -340,6 +418,8 @@ describe("describeConfig", () => {
     expect(serialized).not.toContain("unit-test-gemini-value");
     expect(serialized).not.toContain("unit-test-sentinel");
     expect(serialized).not.toContain("unit-test-groq-value");
+    expect(serialized).not.toContain("unit-test-opencode-value");
+    expect(serialized).not.toContain("unit-test-session-value");
   });
 });
 

@@ -25,7 +25,7 @@ import {
   formatTranscriptUserPrompt,
   PLAN_EDIT_SYSTEM_PROMPT,
   planEditUserPrompt,
-} from "./prompts.js";
+} from "../llm-prompts.js";
 
 /** REST-эндпоинт Gemini; ключ в него не добавляется. */
 export const GEMINI_LLM_ENDPOINT_BASE =

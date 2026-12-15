@@ -1,6 +1,14 @@
 /**
- * LLM-адаптер: Gemini 4 Hydrogen с одним повтором и валидацией ответа
- * (specs/002-mvp/plan.md §5.3).
+ * Выбор LLM-провайдера и общие типы (specs/005-phone-stand/plan.md §2.3).
+ *
+ * По умолчанию (`LLM_PROVIDER` пусто или `opencode-go`) создаётся адаптер
+ * opencode-go (`opencode/llm.ts`), Gemini не создаётся и не вызывается. Явный
+ * `LLM_PROVIDER=gemini` сохраняет прежний Gemini-путь со всеми повторами и
+ * поведением квоты T-034/T-035. Присутствие ключей само по себе провайдера не
+ * переключает.
+ *
+ * Ниже — прежний Gemini-адаптер: один повтор 429/5xx с jitter и валидацией
+ * ответа (specs/002-mvp/plan.md §5.3).
  *
  * Правила деградации:
  * - 429/5xx — один повтор с jitter, но только если после паузы и полного
@@ -20,6 +28,7 @@
  * фейком без сети и токенов. Логи содержат только модель, операцию, статус,
  * размеры и время — без текста главы, инструкции, расшифровки и ключа.
  */
+import type { LlmProvider } from "../config.js";
 import {
   EditPlanApplicationError,
   buildEditPlan,
@@ -37,6 +46,10 @@ import {
   type LlmAttempt,
 } from "./gemini/llm.js";
 import type { FetchLike } from "./http.js";
+import {
+  OPENCODE_GO_DEFAULT_MODEL,
+  createOpenCodeLlmAdapter,
+} from "./opencode/llm.js";
 
 /** Бюджет p95 цикла «update → ответ» (plan §7), общий для ASR и LLM. */
 export const LLM_P95_BUDGET_MS = 60_000;
@@ -44,10 +57,15 @@ export const LLM_P95_BUDGET_MS = 60_000;
 /** Базовая пауза перед повтором; фактическая задержка — base…2·base (jitter). */
 export const LLM_RETRY_BASE_DELAY_MS = 250;
 
-/** Часть `Config`, которая нужна LLM-адаптеру: модель, таймаут и ключ из env. */
+/** Часть `Config`, которая нужна LLM-адаптеру: провайдер, модели, таймаут и ключи. */
 export interface LlmConfig {
+  /** `LLM_PROVIDER`; пусто или `opencode-go` — основной путь. */
+  llmProvider?: LlmProvider | undefined;
   geminiApiKey: string | undefined;
   geminiLlmModel: string;
+  opencodeGoApiKey?: string | undefined;
+  opencodeGoModel?: string | undefined;
+  opencodeGoSession?: string | undefined;
   llmTimeoutMs: number;
 }
 
@@ -126,7 +144,8 @@ function parseFailureReason(
   return kind;
 }
 
-export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
+/** Явный `LLM_PROVIDER=gemini`: прежний Gemini-путь для совместимости. */
+export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
   const { config, logger } = deps;
   const fetchImpl = deps.fetch;
   const model =
@@ -291,4 +310,33 @@ export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
       }
     },
   };
+}
+
+/**
+ * Единая точка выбора LLM-провайдера: по умолчанию opencode-go, Gemini — только
+ * для явного `LLM_PROVIDER=gemini`.
+ */
+export function createLlmAdapter(deps: LlmAdapterDeps): LlmPort {
+  const provider = deps.config.llmProvider ?? "opencode-go";
+  if (provider === "gemini") {
+    return createGeminiLlmAdapter(deps);
+  }
+  return createOpenCodeLlmAdapter({
+    config: {
+      opencodeGoApiKey: deps.config.opencodeGoApiKey,
+      opencodeGoModel:
+        deps.config.opencodeGoModel ?? OPENCODE_GO_DEFAULT_MODEL,
+      opencodeGoSession: deps.config.opencodeGoSession,
+      llmTimeoutMs: deps.config.llmTimeoutMs,
+    },
+    fetch: deps.fetch,
+    logger: deps.logger,
+    ...(deps.p95BudgetMs === undefined ? {} : { p95BudgetMs: deps.p95BudgetMs }),
+    ...(deps.retryBaseDelayMs === undefined
+      ? {}
+      : { retryBaseDelayMs: deps.retryBaseDelayMs }),
+    ...(deps.random === undefined ? {} : { random: deps.random }),
+    ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+    ...(deps.now === undefined ? {} : { now: deps.now }),
+  });
 }
