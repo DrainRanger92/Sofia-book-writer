@@ -12,15 +12,17 @@
  * `.part`-файл удаляется до ответа при успехе, `413`, `408`, обрыве и ошибке
  * записи. Аудио и путь к файлу клиенту не возвращаются.
  *
- * Успех — `{ status, addedWords, chapter, pending }`: обновлённая глава с
- * текстом и объёмом приходит одним ответом, без второго запроса. Ошибки
- * ASR/LLM — `502` без изменения главы и с освобождённым `Idempotency-Key`,
- * поэтому отправку можно повторить. Исключение — исчерпанная дневная квота
- * форматирования: сервис сохраняет сырой текст в главу или pending и отдаёт
- * `saved`/`pending-saved`, которые этот слой переводит в `200` по текущему
- * контракту (признак деградации и предупреждение в контракте — T-035).
+ * Успех — `{ status, addedWords, chapter, pending, formatted, notice }`:
+ * обновлённая глава с текстом и объёмом приходит одним ответом, без второго
+ * запроса. Ошибки ASR/LLM — `502` без изменения главы и с освобождённым
+ * `Idempotency-Key`, поэтому отправку можно повторить. Исключение — исчерпанная
+ * дневная квота форматирования: сервис сохраняет сырой текст в главу или
+ * pending и отдаёт `saved`/`pending-saved`, которые этот слой переводит в `200`
+ * с `formatted: false` и русским `notice` (T-035). `Idempotency-Key` сохраняет
+ * и такой ответ: повтор возвращает его же и не добавляет текст второй раз.
  */
 import {
+  DICTATION_QUOTA_NOTICE,
   DICTATION_TEXT_REQUIRED_MESSAGE,
   dictationTextRequestSchema,
   pendingApplyRequestSchema,
@@ -183,9 +185,11 @@ async function applyPending(
 
 /**
  * Результат диктовки → HTTP-ответ. `saved` отдаёт обновлённую главу целиком
- * (текст и объём), `pending-saved` — TTL ожидающего текста. Ошибки
- * распознавания/форматирования — `502` без изменения главы: `Idempotency-Key`
- * освобождается слоем идемпотентности, повтор отправки разрешён.
+ * (текст и объём), `pending-saved` — TTL ожидающего текста. Деградация из-за
+ * квоты (`formatted: false`) — всё равно `200`: текст уже сохранён, а ответ
+ * несёт русское предупреждение `notice`. Остальные ошибки распознавания и
+ * форматирования — `502` без изменения главы: `Idempotency-Key` освобождается
+ * слоем идемпотентности, повтор отправки разрешён.
  */
 function dictationResponse(result: DictationResult): ApiResponse {
   switch (result.kind) {
@@ -195,6 +199,8 @@ function dictationResponse(result: DictationResult): ApiResponse {
         addedWords: result.addedWords,
         chapter: toApiChapterText(result.chapter),
         pending: null,
+        formatted: result.formatted,
+        notice: result.formatted ? null : DICTATION_QUOTA_NOTICE,
       };
       return { status: 200, body };
     }
@@ -207,6 +213,8 @@ function dictationResponse(result: DictationResult): ApiResponse {
           expiresAt: result.expiresAt.toISOString(),
           words: result.savedWords,
         },
+        formatted: result.formatted,
+        notice: result.formatted ? null : DICTATION_QUOTA_NOTICE,
       };
       return { status: 200, body };
     }

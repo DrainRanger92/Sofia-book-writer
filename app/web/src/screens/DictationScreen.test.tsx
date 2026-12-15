@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { ApiError, INIT_DATA_HEADER } from "../api/client";
 import { MICROPHONE_DENIED_MESSAGE } from "../media/recorder";
 import { renderDictation } from "../test/dictation-render";
@@ -110,6 +111,8 @@ function succeedWithText(
     wordCount?: number;
     addedWords?: number;
     chapterTitle?: string;
+    formatted?: boolean;
+    notice?: string | null;
   } = {},
 ): void {
   uploader.succeed({
@@ -123,6 +126,8 @@ function succeedWithText(
       wordCount: options.wordCount ?? 4,
     },
     pending: null,
+    formatted: options.formatted ?? true,
+    notice: options.notice ?? null,
   });
 }
 
@@ -210,6 +215,36 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
     // Результат пришёл одним ответом: полной перезагрузки и второго `GET` нет.
     expect(server.calls.length).toBe(callsBefore);
+  });
+
+  it("квота LLM: показывает предупреждение, текст и объём и не считает ответ ошибкой", async () => {
+    const user = userEvent.setup();
+    const { uploader } = setup();
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Начать запись" }));
+    await user.click(screen.getByRole("button", { name: "Остановить" }));
+    await waitFor(() => {
+      expect(uploader.calls).toHaveLength(1);
+    });
+
+    succeedWithText(uploader, "Сырая расшифровка.", {
+      text: "Первая строка.\n\nСырая расшифровка.",
+      wordCount: 4,
+      addedWords: 2,
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+    });
+
+    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
+    expect(screen.getByText("Сырая расшифровка.")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
+    expect(screen.getByText("Текст в главе «Начало»")).toBeInTheDocument();
+    expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Повторить отправку" }),
+    ).toBeNull();
+    // Ответ не блокирует повтор: можно сразу начать новую запись.
+    expect(screen.getByRole("button", { name: "Начать запись" })).toBeEnabled();
   });
 
   it("предупреждает за 30 секунд до лимита", async () => {
@@ -549,6 +584,8 @@ describe("экран «Диктовка»: отложенный текст по�
       addedWords: 3,
       chapter: null,
       pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 3 },
+      formatted: true,
+      notice: null,
     });
 
     expect(
@@ -557,6 +594,45 @@ describe("экран «Диктовка»: отложенный текст по�
     expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Глава" })).toBeInTheDocument();
     expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(0);
+  });
+
+  it("pending при квоте показывает предупреждение и позволяет выбрать главу и применить", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Начать запись" }));
+    await user.click(screen.getByRole("button", { name: "Остановить" }));
+    await waitFor(() => {
+      expect(uploader.calls).toHaveLength(1);
+    });
+
+    uploader.succeed({
+      status: "pending",
+      addedWords: 0,
+      chapter: null,
+      pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 2 },
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+    });
+
+    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Текст сохранён и будет добавлен/u),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Глава" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Применить текст" }),
+    ).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+    await waitFor(() => {
+      expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(1);
+    });
+    expect(
+      await screen.findByText("Текст добавлен в главу «Начало»."),
+    ).toBeInTheDocument();
   });
 });
 

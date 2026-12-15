@@ -15,6 +15,7 @@ import type {
   PendingApplyResponse,
   PendingDictationState,
 } from "@contracts";
+import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { ApiError } from "../api/client";
 import type {
   AudioUploader,
@@ -108,6 +109,8 @@ export class FakeDictationServer {
   readonly calls: RecordedCall[] = [];
   /** Подмена ответа текстовой диктовки: `502`, `409 busy`, сеть и т. п. */
   textResponse: Response | null = null;
+  /** Симуляция исчерпанной квоты LLM: текст сохраняется с `formatted: false`. */
+  unformatted = false;
   /** Пока не разрешён, текстовая диктовка не отвечает: видно состояние ожидания. */
   textGate: Deferred<void> | null = null;
   /** Подмена ответа `pending/apply`; иначе — `applied` для активной главы. */
@@ -246,6 +249,8 @@ export class FakeDictationServer {
           expiresAt: "2026-02-15T10:00:00.000Z",
           words: countWords(text),
         },
+        formatted: !this.unformatted,
+        notice: this.unformatted ? DICTATION_QUOTA_NOTICE : null,
       } satisfies DictationResponse);
     }
 
@@ -257,6 +262,8 @@ export class FakeDictationServer {
       addedWords,
       chapter: { ...chapter },
       pending: null,
+      formatted: !this.unformatted,
+      notice: this.unformatted ? DICTATION_QUOTA_NOTICE : null,
     };
     return jsonResponse(response);
   }

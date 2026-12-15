@@ -282,6 +282,10 @@ export const dictationOutcomeSchema = z.enum(["ok", "pending"]);
 
 export type DictationOutcome = z.output<typeof dictationOutcomeSchema>;
 
+/** Русское предупреждение о сохранении текста без форматирования (квота LLM). */
+export const DICTATION_QUOTA_NOTICE =
+  "Дневная квота форматирования исчерпана — текст сохранён без форматирования.";
+
 /** Отложенный текст в ответе: когда истекает TTL и сколько в нём слов. */
 export const pendingDictationInfoSchema = z.object({
   expiresAt: z.string(),
@@ -294,12 +298,19 @@ export type PendingDictationInfo = z.output<typeof pendingDictationInfoSchema>;
  * Ответ `POST /api/dictation/text|audio`: `chapter` — обновлённая глава при
  * `status: "ok"`, `pending` — сохранённый текст при `status: "pending"`.
  * Аудио и путь к файлу в ответ не входят.
+ *
+ * Деградация форматирования (T-035): при исчерпанной дневной квоте LLM ответ
+ * остаётся `200`, но несёт `formatted: false` и русское `notice` — текст уже
+ * сохранён в главе или в `pending` без форматирования. Обычный успех —
+ * `formatted: true`, `notice: null`; ошибки ASR/LLM по-прежнему `502`.
  */
 export const dictationResponseSchema = z.object({
   status: dictationOutcomeSchema,
   addedWords: z.number().int().nonnegative(),
   chapter: apiChapterTextSchema.nullable(),
   pending: pendingDictationInfoSchema.nullable(),
+  formatted: z.boolean(),
+  notice: z.string().nullable(),
 });
 
 export type DictationResponse = z.output<typeof dictationResponseSchema>;

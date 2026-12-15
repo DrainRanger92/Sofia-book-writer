@@ -547,6 +547,21 @@ describe("README: troubleshooting по кодам и туннелю", () => {
       expect(README, marker).toContain(marker);
     }
   });
+
+  it("объясняет квоту LLM и отличие временного 429", () => {
+    for (const marker of [
+      "429",
+      "RESOURCE_EXHAUSTED",
+      "generate_content_free_tier_requests",
+      "quota-exhausted",
+      "unformatted",
+      "formatted",
+      "notice",
+      "llm_failed",
+    ]) {
+      expect(README, marker).toContain(marker);
+    }
+  });
 });
 
 describe("AGENTS.md: стек, структура и правила", () => {

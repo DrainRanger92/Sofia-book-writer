@@ -865,33 +865,9 @@ live-прогон не требуется, резерв фикса 5–7M (ка�
 - [x] `SOFIA_TEST_BUILD=1 npm test`, `npm run lint`, `npm run build` в `app/` зелёные; изменения ограничены `app/src/adapters/llm.ts`, `app/src/adapters/gemini/llm.ts`, `app/src/domain/errors.ts`, `app/src/domain/dictation.ts`, `app/src/services/dictation.ts`, `app/src/services/router.ts`, `app/src/adapters/telegram/texts.ts`, `app/src/metrics/latency.ts`, `app/src/http/api/handlers/dictation.ts`, `app/src/db/repositories/dictation.ts`, `app/test/` и (при расхождении) `app/README.md`/`app/AGENTS.md`; `src/api/contracts.ts`, UI, миграции и защищённые пути не тронуты
 - [x] В отчёте задачи зафиксированы причина (D-004), выбранный способ распознавания квоты, три пути отказа (глава/нет главы/глава занята), где хранится текст, доказательство отсутствия потери и явное ограничение распознавания `quota-exhausted`; свои чекбоксы задача отмечает сама, статус ставит только оркестратор (ADR-043 п. 4)
 
-## Бэклог
-
-**Отчёт (ручное принятие 15.12.2026).** Причина потери текста — D-004: дневная квота Gemini на форматирование (`429` с маркером `generate_content_free_tier_requests`) давала `llm-error`/502 после одного повтора. Распознавание: маркер в теле или повторный `429` после единственного разрешённого повтора; `RESOURCE_EXHAUSTED` сам по себе квотой не считается. Три пути отказа: свободная глава (CAS-допись), нет/удалена глава (`pending_dictations`), занятая глава (`ChapterBusyError` → pending). Текст сохраняется как сырая расшифровка ASR/исходный текст со статусом `unformatted`, без дублирования; live-прогон не требовался. Доказательство: `npm test` 941 passed, `lint`, `build`, `smoke /health 200` зелёные. Сбой VERIFY на `e2e-edits.test.tsx:178` не воспроизвёлся: целевой тест 3/3.
-
-### T-018: Компонентные тесты, тема и гейты сборки TMA
-- тип: app
-- статус: done
-- зависит: T-014, T-015, T-016
-- размер: M
-
-**Описание**
-Закрыть UI-гейты: компонентные тесты всех шести экранов и состояний, проверки
-темы/safe-area, отсутствия `innerHTML` и Telegram SDK вне адаптера, сборка и
-типы. Это делает UI проверяемым без браузера, сети и Telegram.
-
-**Критерии приёмки**
-- [x] Vitest-проект `web` (jsdom + Testing Library) запускается в `npm test`; тесты покрывают шесть экранов, состояния loading/empty/error/pending и русские тексты
-- [x] Тесты проверяют light/dark тему из `themeParams`, safe-area, минимальные 44×44 px и mobile-first 320–430 px
-- [x] Тест запрещает `innerHTML`/`dangerouslySetInnerHTML` в `web/src` и импорт Telegram SDK вне `web/src/telegram/`; `initData` не попадает в DOM, логи и бандл
-- [x] `npm run build` собирает backend и UI, `npm run lint` проверяет оба tsconfig, `npm test` проходит без сети, токенов и `.env`
-- [x] Сборка сканируется на имена секретных env-переменных и значения `TELEGRAM_BOT_TOKEN`/`GEMINI_API_KEY`/`GROQ_API_KEY`/`DATABASE_URL`; совпадений нет
-- [x] Тесты не оставляют таймеров, XHR/MediaRecorder и QueryClient после завершения; ошибки в консоли не считаются успехом
-- [x] `docs.test.ts` обновлён под новые скрипты `build:web`/`dev:web` и пути `web/`, не привязан к точным фразам README
-
 ### T-035: HTTP и UI диктовки при квоте LLM: 200 с предупреждением вместо 502
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-034
 - размер: M
 
@@ -919,6 +895,30 @@ troubleshooting в `app/README.md` и e2e-сценарий. Ожидаемый �
 - [ ] `app/README.md` описывает `429`/исчерпание квоты, поведение «текст сохраняется без форматирования» и отличие временного `429`; `test/docs.test.ts` зелёный
 - [ ] `SOFIA_TEST_BUILD=1 npm test`, `npm run lint`, `npm run build` в `app/` зелёные; изменения ограничены `app/src/api/contracts.ts`, `app/src/http/api/handlers/dictation.ts`, `app/src/http/api/dto.ts` (при необходимости), `app/web/src/api/dictation.ts`, `app/web/src/screens/DictationScreen.tsx`, `app/web/src/**/*.test.tsx`, `app/README.md` и `app/test/`; `specs/`, миграции и защищённые пути не тронуты
 - [ ] В отчёте задачи зафиксированы контракт деградации, коды ответов, поведение UI и голосового fallback, доказательство «`502` больше не возникает на квоте» и ограничение (какие `429` считаются квотой); свои чекбоксы задача отмечает сама, статус ставит только оркестратор
+
+## Бэклог
+
+**Отчёт (ручное принятие 15.12.2026).** Причина потери текста — D-004: дневная квота Gemini на форматирование (`429` с маркером `generate_content_free_tier_requests`) давала `llm-error`/502 после одного повтора. Распознавание: маркер в теле или повторный `429` после единственного разрешённого повтора; `RESOURCE_EXHAUSTED` сам по себе квотой не считается. Три пути отказа: свободная глава (CAS-допись), нет/удалена глава (`pending_dictations`), занятая глава (`ChapterBusyError` → pending). Текст сохраняется как сырая расшифровка ASR/исходный текст со статусом `unformatted`, без дублирования; live-прогон не требовался. Доказательство: `npm test` 941 passed, `lint`, `build`, `smoke /health 200` зелёные. Сбой VERIFY на `e2e-edits.test.tsx:178` не воспроизвёлся: целевой тест 3/3.
+
+### T-018: Компонентные тесты, тема и гейты сборки TMA
+- тип: app
+- статус: done
+- зависит: T-014, T-015, T-016
+- размер: M
+
+**Описание**
+Закрыть UI-гейты: компонентные тесты всех шести экранов и состояний, проверки
+темы/safe-area, отсутствия `innerHTML` и Telegram SDK вне адаптера, сборка и
+типы. Это делает UI проверяемым без браузера, сети и Telegram.
+
+**Критерии приёмки**
+- [x] Vitest-проект `web` (jsdom + Testing Library) запускается в `npm test`; тесты покрывают шесть экранов, состояния loading/empty/error/pending и русские тексты
+- [x] Тесты проверяют light/dark тему из `themeParams`, safe-area, минимальные 44×44 px и mobile-first 320–430 px
+- [x] Тест запрещает `innerHTML`/`dangerouslySetInnerHTML` в `web/src` и импорт Telegram SDK вне `web/src/telegram/`; `initData` не попадает в DOM, логи и бандл
+- [x] `npm run build` собирает backend и UI, `npm run lint` проверяет оба tsconfig, `npm test` проходит без сети, токенов и `.env`
+- [x] Сборка сканируется на имена секретных env-переменных и значения `TELEGRAM_BOT_TOKEN`/`GEMINI_API_KEY`/`GROQ_API_KEY`/`DATABASE_URL`; совпадений нет
+- [x] Тесты не оставляют таймеров, XHR/MediaRecorder и QueryClient после завершения; ошибки в консоли не считаются успехом
+- [x] `docs.test.ts` обновлён под новые скрипты `build:web`/`dev:web` и пути `web/`, не привязан к точным фразам README
 
 ### T-036: Приёмка D-004: evidence после сброса квоты Gemini
 - тип: app

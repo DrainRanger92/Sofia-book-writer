@@ -10,10 +10,12 @@
  * фрагмент без полной перезагрузки.
  *
  * Повтор после ошибки идёт с тем же `Idempotency-Key`: сервер не добавит текст
- * второй раз. `409 busy` показывает «Дождитесь окончания обработки». Если
- * запись недоступна (нет `MediaRecorder` или запрещён микрофон), экран
- * объясняет это по-русски и предлагает голосовое в чат бота — только когда
- * известно имя бота.
+ * второй раз. `409 busy` показывает «Дождитесь окончания обработки». Ответ
+ * `200` с `formatted: false` и `notice` — не ошибка: при исчерпанной квоте LLM
+ * текст уже сохранён в главе или pending, экран показывает предупреждение,
+ * результат и не блокирует следующую отправку. Если запись недоступна (нет
+ * `MediaRecorder` или запрещён микрофон), экран объясняет это по-русски и
+ * предлагает голосовое в чат бота — только когда известно имя бота.
  *
  * Записанный Blob и загрузчик живут за портами: тест подменяет `VoiceRecorder`
  * и `AudioUploader` и не использует ни микрофон, ни сеть.
@@ -197,6 +199,7 @@ function DictationView({
   const [error, setError] = useState<string | null>(null);
   const [retryKind, setRetryKind] = useState<SendingKind | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [formattingNotice, setFormattingNotice] = useState<string | null>(null);
   const [limitReached, setLimitReached] = useState(false);
   // Недоступную запись объясняем сразу, не дожидаясь нажатия: кнопка, которая
   // гарантированно не сработает, — худший вариант для автора.
@@ -330,6 +333,7 @@ function DictationView({
           expiresAt: response.pending?.expiresAt ?? null,
         });
         setNotice(PENDING_SAVED_MESSAGE);
+        setFormattingNotice(response.notice);
         setResult(null);
         clipRef.current = null;
         audioKeyRef.current = null;
@@ -357,6 +361,7 @@ function DictationView({
       setError(null);
       setRetryKind(null);
       setNotice(null);
+      setFormattingNotice(response.notice);
       clipRef.current = null;
       audioKeyRef.current = null;
       textKeyRef.current = null;
@@ -381,6 +386,7 @@ function DictationView({
       setRetryKind(null);
       setResult(null);
       setNotice(null);
+      setFormattingNotice(null);
 
       const request: UploadRequestOptions = {
         audio: pending.clip.blob,
@@ -468,6 +474,7 @@ function DictationView({
     setError(null);
     setRetryKind(null);
     setNotice(null);
+    setFormattingNotice(null);
     setLimitReached(false);
     setResult(null);
     clipRef.current = null;
@@ -544,6 +551,7 @@ function DictationView({
     textKeyRef.current = null;
     setError(null);
     setRetryKind(null);
+    setFormattingNotice(null);
     setProgress(0);
   }, []);
 
@@ -566,6 +574,7 @@ function DictationView({
     setRetryKind(null);
     setResult(null);
     setNotice(null);
+    setFormattingNotice(null);
     try {
       const response = await dictationApi.text(value, key);
       applyDictationResponse(response, "text");
@@ -599,6 +608,7 @@ function DictationView({
             response.chapter,
             response.addedWords,
           );
+          setFormattingNotice(null);
           setResult({
             addedText: "",
             addedWords: response.addedWords,
@@ -688,6 +698,12 @@ function DictationView({
           <p className="dictation__chapter">
             {`Глава: ${chapterData.chapter.title} · ${wordsLabel(chapterData.chapter.wordCount)}`}
           </p>
+
+          {formattingNotice ? (
+            <p className="dictation__warning" role="status">
+              {formattingNotice}
+            </p>
+          ) : null}
 
           {pendingKind === "active" ? (
             <section

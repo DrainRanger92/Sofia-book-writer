@@ -1,6 +1,7 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { renderDictation } from "../test/dictation-render";
 import {
   createRecorderHarness,
@@ -153,6 +154,39 @@ describe("текстовая диктовка", () => {
     expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
   });
 
+  it("квота LLM: текст сохраняется с предупреждением, не ошибка и не блокирует повтор", async () => {
+    const server = createServer();
+    server.unformatted = true;
+    setup(server);
+    const user = userEvent.setup();
+    await openText();
+    await typeText("Сырой текст.");
+
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+
+    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
+    expect(screen.getByText("Сырой текст.")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
+    expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
+    expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue(
+      "",
+    );
+
+    // Повторная диктовка разрешена и идёт с новым ключом.
+    await typeText("Ещё текст.");
+    await user.click(screen.getByRole("button", { name: "Отправить текст" }));
+    await waitFor(() => {
+      expect(server.callsTo("/api/dictation/text")).toHaveLength(2);
+    });
+    const [first, second] = server.callsTo("/api/dictation/text");
+    expect(second?.headers.get("Idempotency-Key")).not.toBe(
+      first?.headers.get("Idempotency-Key"),
+    );
+    expect(await screen.findByText("Ещё текст.")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 6 слов")).toBeInTheDocument();
+  });
+
   it("новый текст после успеха идёт с новым ключом идемпотентности", async () => {
     const { server } = setup();
     const user = userEvent.setup();
@@ -216,6 +250,8 @@ describe("текстовая диктовка", () => {
       addedWords: 4,
       chapter: null,
       pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 4 },
+      formatted: true,
+      notice: null,
     });
 
     await user.click(screen.getByRole("button", { name: "Отправить текст" }));

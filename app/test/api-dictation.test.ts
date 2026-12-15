@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DICTATION_QUOTA_NOTICE,
   dictationResponseSchema,
   pendingApplyResponseSchema,
   pendingDictationStateSchema,
@@ -368,6 +369,8 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(body.chapter?.id).toBe(chapter.id);
     expect(body.chapter?.text).toBe(`Первый абзац.\n\n${FORMATTED}`);
     expect(body.chapter?.wordCount).toBe(4);
+    expect(body.formatted).toBe(true);
+    expect(body.notice).toBeNull();
     // Исходное аудио и путь к файлу клиенту не возвращаются.
     expect(JSON.stringify(body)).not.toContain(AUDIO_MARKER);
     // Каталог временных загрузок пуст сразу после ответа, без поллинга.
@@ -570,6 +573,8 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(body.addedWords).toBe(3);
     expect(body.chapter?.id).toBe(chapter.id);
     expect(body.chapter?.text).toBe(`Первый абзац.\n\n${TEXT_MARKER}.`);
+    expect(body.formatted).toBe(true);
+    expect(body.notice).toBeNull();
     // LLM получил текст автора (нормализация в сценарии), а не голос; схема
     // контракта уже обрезала крайние пробелы.
     expect(harness.llm.formatted).toEqual([`${TEXT_MARKER}.`]);
@@ -754,6 +759,117 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(retried.status).toBe(200);
     const body = dictationResponseSchema.parse(await retried.json());
     expect(body.chapter?.text).toBe("Первый абзац.\n\nНовая мысль.");
+  });
+
+  it("квота LLM: текст сохраняется без форматирования, 200 с предупреждением и повтор не дублирует", async () => {
+    const llm = createFakeLlm(async () => {
+      throw new PlanningError("quota-exhausted");
+    });
+    const harness = await createHarness({ llm });
+    const { author, chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+    const key = randomUUID();
+
+    const response = await postText(server, "Новая мысль.", { key });
+    expect(response.status).toBe(200);
+    const body = dictationResponseSchema.parse(await response.json());
+    expect(body).toMatchObject({
+      status: "ok",
+      addedWords: 2,
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+      pending: null,
+    });
+    expect(body.chapter?.text).toBe("Первый абзац.\n\nНовая мысль.");
+    expect(body.chapter?.wordCount).toBe(4);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.\n\nНовая мысль.");
+    expect(await fragments()).toEqual([{ source: "text", text: "Новая мысль." }]);
+    expect(await runs(author.id)).toHaveLength(1);
+    expect((await runs(author.id))[0]?.status).toBe("unformatted");
+    expect(await countRows("api_requests")).toBe(1);
+
+    // Повтор с тем же ключом возвращает сохранённый ответ и не добавляет текст.
+    const again = await postText(server, "Новая мысль.", { key });
+    expect(again.status).toBe(200);
+    const repeated = dictationResponseSchema.parse(await again.json());
+    expect(repeated).toEqual(body);
+    expect(await fragments()).toHaveLength(1);
+    expect(await runs(author.id)).toHaveLength(1);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.\n\nНовая мысль.");
+  });
+
+  it("квота LLM: голос сохраняет сырую расшифровку с 200 и предупреждением", async () => {
+    const llm = createFakeLlm(async () => {
+      throw new PlanningError("quota-exhausted");
+    });
+    const harness = await createHarness({ llm });
+    const { author, chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+    const audio = new TextEncoder().encode(AUDIO_MARKER);
+
+    const response = await postAudio(server, audio);
+    expect(response.status).toBe(200);
+    const body = dictationResponseSchema.parse(await response.json());
+    expect(body).toMatchObject({
+      status: "ok",
+      addedWords: 2,
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+      pending: null,
+    });
+    expect(body.chapter?.text).toBe("Первый абзац.\n\nсырая расшифровка");
+    expect(llm.formatted).toEqual(["сырая расшифровка"]);
+    expect(await fragments()).toEqual([
+      { source: "voice", text: "сырая расшифровка" },
+    ]);
+    const runRows = await runs(author.id);
+    expect(runRows).toHaveLength(1);
+    expect(runRows[0]?.status).toBe("unformatted");
+    expect(await audioRows(author.id)).toHaveLength(1);
+    expect(await readdir(harness.uploadDir)).toEqual([]);
+    expect(await countRows("api_requests")).toBe(1);
+  });
+
+  it("квота LLM без активной главы: pending с TTL, 200, formatted:false и предупреждением", async () => {
+    const llm = createFakeLlm(async () => {
+      throw new PlanningError("quota-exhausted");
+    });
+    const harness = await createHarness({ llm });
+    const { chapter } = await seedWithoutActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const response = await postText(server, "Отложенная мысль.");
+    expect(response.status).toBe(200);
+    const body = dictationResponseSchema.parse(await response.json());
+    expect(body).toMatchObject({
+      status: "pending",
+      addedWords: 0,
+      chapter: null,
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+    });
+    expect(body.pending?.words).toBe(2);
+    expect(body.pending?.expiresAt).toBe(
+      new Date(NOW_MS + 60 * 60_000).toISOString(),
+    );
+    expect(await chapterText(chapter.id)).toBe("");
+    expect(await countRows("pending_dictations")).toBe(1);
+
+    const state = pendingDictationStateSchema.parse(
+      await (await getPending(server)).json(),
+    );
+    expect(state).toEqual({
+      kind: "active",
+      expiresAt: body.pending?.expiresAt ?? "",
+    });
+
+    const appliedResponse = await applyPending(server, chapter.id);
+    expect(appliedResponse.status).toBe(200);
+    const applied = pendingApplyResponseSchema.parse(
+      await appliedResponse.json(),
+    );
+    expect(applied.kind).toBe("applied");
+    expect(await chapterText(chapter.id)).toBe("Отложенная мысль.");
   });
 
   it("без активной главы текст уходит в pending и применяется ровно один раз", async () => {

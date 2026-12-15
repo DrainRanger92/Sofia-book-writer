@@ -14,6 +14,8 @@ import type {
   PendingApplyResponse,
   PendingDictationState,
 } from "@contracts";
+import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
+import { PlanningError } from "../../../src/domain/errors.js";
 import { pendingSavedText, PENDING_OPEN_TMA } from "../../../src/adapters/telegram/texts.js";
 import { PATHS } from "../paths";
 import {
@@ -52,6 +54,21 @@ async function countRuns(authorId: string): Promise<number> {
     [authorId],
   );
   return result.rows[0]?.n ?? 0;
+}
+
+/** Подменяет форматирование LLM у выбранных сырых текстов на `quota-exhausted`. */
+function failFormattingWithQuota(
+  f: ReturnType<typeof fixture>,
+  rawTexts: readonly string[],
+): void {
+  const quota = new Set(rawTexts);
+  const original = f.llm.formatTranscript.bind(f.llm);
+  f.llm.formatTranscript = async (rawText) => {
+    if (quota.has(rawText)) {
+      throw new PlanningError("quota-exhausted");
+    }
+    return original(rawText);
+  };
 }
 
 describe("e2e TMA: диктовка голосом и текстом", () => {
@@ -191,5 +208,109 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     // Аудио в этом сценарии не отправлялось: только текст и pending бота нет.
     expect(f.uploader.requests).toHaveLength(0);
     expect(await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id)).toBeNull();
+  });
+
+  it("квота LLM: голос и текст сохраняются без форматирования с 200, повтор по ключу не дублирует", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const { chapterId } = await seedBookWithChapter(
+      f.aliceClient,
+      "Книга квоты",
+      "Глава квоты",
+    );
+    const author = await f.app.repositories.authors.findByTelegramId(
+      ALICE_TELEGRAM_ID,
+    );
+    if (author === null) {
+      throw new Error("e2e: автор не создан");
+    }
+    const rawVoice = "сырая расшифровка голоса";
+    const rawText = "сырой текст диктовки";
+    f.script.transcripts.push(rawVoice);
+    failFormattingWithQuota(f, [rawVoice, rawText]);
+
+    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+    await screen.findByRole("heading", { name: "Диктовка" });
+    await screen.findByText(/Глава: Глава квоты/u);
+    await user.click(await screen.findByRole("button", { name: "Начать запись" }));
+    await user.click(await screen.findByRole("button", { name: "Остановить" }));
+
+    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
+    expect(await screen.findByText(rawVoice)).toBeInTheDocument();
+    expect(screen.getByText("Текст в главе «Глава квоты»")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 3 слова")).toBeInTheDocument();
+    expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
+    expect(
+      await screen.findByRole("button", { name: "Начать запись" }),
+    ).toBeEnabled();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      rawVoice,
+    );
+    const runRows = await f.app.database.pool.query<{ status: string }>(
+      "select status from dictation_runs where author_id = $1",
+      [author.id],
+    );
+    expect(runRows.rows.map((row) => row.status)).toEqual(["unformatted"]);
+
+    // Текст при квоте — тоже 200 с `formatted:false`; повтор с тем же ключом
+    // возвращает сохранённый ответ и не добавляет текст второй раз.
+    const key = "4b1f0d3c-5d7e-4f6a-8b9c-0d1e2f3a4b5c";
+    const first = await dictateTextViaApi(f.aliceClient, rawText, key);
+    expect(first).toMatchObject({
+      status: "ok",
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+    });
+    expect(first.chapter?.text).toBe(`${rawVoice}\n\n${rawText}`);
+    const runsAfterFirst = await countRuns(author.id);
+    const second = await dictateTextViaApi(f.aliceClient, rawText, key);
+    expect(second).toEqual(first);
+    expect(await countRuns(author.id)).toBe(runsAfterFirst);
+    const finalText = (await chapterText(f.aliceClient, chapterId)).chapter
+      .text;
+    expect(finalText).toBe(`${rawVoice}\n\n${rawText}`);
+    expect(occurrences(finalText, rawText)).toBe(1);
+  });
+
+  it("квота LLM без активной главы: pending с TTL и предупреждением применяется в TMA", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const { chapterId } = await seedBookWithChapter(
+      f.aliceClient,
+      "Книга ожидания",
+      "Глава ожидания",
+    );
+    // Активной становится пустая книга: активной главы нет, текст уходит в pending.
+    await createBookViaApi(f.aliceClient, "Книга без глав");
+    const rawText = "сырой отложенный текст";
+    failFormattingWithQuota(f, [rawText]);
+    const key = "5c2e1a4d-6e8f-4a7b-9c0d-1e2f3a4b5c6d";
+
+    const first = await dictateTextViaApi(f.aliceClient, rawText, key);
+    expect(first).toMatchObject({
+      status: "pending",
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+      chapter: null,
+    });
+    expect(first.pending?.words).toBe(3);
+    expect(first.pending?.expiresAt).toBeTruthy();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe("");
+    expect(await dictateTextViaApi(f.aliceClient, rawText, key)).toEqual(first);
+
+    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+    expect(
+      await screen.findByText("Есть отложенный текст"),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("combobox", { name: "Глава" })).toHaveValue(
+      chapterId,
+    );
+    await user.click(screen.getByRole("button", { name: "Применить текст" }));
+    expect(
+      await screen.findByText("Текст добавлен в главу «Глава ожидания»."),
+    ).toBeInTheDocument();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      rawText,
+    );
   });
 });
