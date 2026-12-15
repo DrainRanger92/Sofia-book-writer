@@ -218,6 +218,66 @@ def test_version_stage_syncs_package_dunder_version(repo, monkeypatch):
     assert '__version__ = "0.2.0"' in (pkg / "__init__.py").read_text(encoding="utf-8")
 
 
+def test_cycle_prompts_and_developer_acceptance(repo, monkeypatch):
+    monkeypatch.setenv("AIDEVTEAM_OPENCODE_BIN", FAKE_OPENCODE)
+    f = repo / "specs" / "001-mvp" / "tasks.md"
+    f.write_text(
+        f.read_text(encoding="utf-8").replace(
+            "- [ ] GET /health отвечает 200",
+            "- GET /health отвечает 200\n- Модель заметки описана",
+        ),
+        encoding="utf-8",
+    )
+    gitops.commit_all(repo, "критерии обычным списком", "x", "x@x")
+    taskmod.create_draft(repo, "Новая спека", "описание")
+    prompts = []
+
+    def agent(root, role, prompt, timeout=0, session=None):
+        prompts.append((role, prompt))
+        if role == "analyst" and "Разбери контекст" in prompt:
+            spec = root / "specs" / "002-new"
+            spec.mkdir()
+            (spec / "spec.md").write_text("# Новая спека\n", encoding="utf-8")
+            for d in taskmod.load_drafts(root):
+                d.path.unlink()
+        if role == "planner":
+            spec = root / "specs" / "002-new"
+            (spec / "plan.md").write_text("# План\n", encoding="utf-8")
+            (spec / "tasks.md").write_text(
+                "# Задачи\n\n## Текущий инкремент\n\n"
+                "### T-001: Демо\n- тип: app\n- статус: pending\n- зависит: —\n"
+                "- размер: S\n\n**Описание**\nдемо\n\n"
+                "**Критерии приёмки**\n- готово\n\n## Бэклог\n",
+                encoding="utf-8",
+            )
+        if role == "developer":
+            appsrc = root / "app" / "src"
+            appsrc.mkdir(parents=True, exist_ok=True)
+            (appsrc / "index.ts").write_text("// код от разработчика\n")
+        if role == "reviewer":
+            return AgentResult(True, "замечаний нет\nVERDICT: APPROVE")
+        return AgentResult(True, "ok")
+
+    assert run_cycle(repo, Config(), UI(), agent=agent) == 0
+    analyze_prompt = next(
+        p for r, p in prompts if r == "analyst" and "Разбери контекст" in p
+    )
+    plan_prompt = next(p for r, p in prompts if r == "planner")
+    for prompt in (analyze_prompt, plan_prompt):
+        assert "обычным списком" in prompt
+        assert "без чекбоксов" in prompt
+        assert "- [ ]" in prompt and "- [x]" in prompt
+        assert "задачи-приёмки" in prompt
+        assert "evidence" in prompt
+    developer_prompts = [p for r, p in prompts if r == "developer"]
+    t1_prompt = next(p for p in developer_prompts if "Выполни задачу T-001" in p)
+    assert "- GET /health отвечает 200" in t1_prompt
+    assert "- Модель заметки описана" in t1_prompt
+    t2_prompt = next(p for p in developer_prompts if "Выполни задачу T-002" in p)
+    assert "- CRUD функций хранилища покрыт тестами" in t2_prompt
+    assert all("[ ]" not in p and "[x]" not in p for p in developer_prompts)
+
+
 def test_version_stage_fails_when_gates_go_red_after_bump(repo, monkeypatch):
     monkeypatch.setenv("AIDEVTEAM_OPENCODE_BIN", FAKE_OPENCODE)
     app = repo / "app"

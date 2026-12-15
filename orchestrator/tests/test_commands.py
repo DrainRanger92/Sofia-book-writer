@@ -40,6 +40,27 @@ def test_show_task(repo):
     assert run(repo, "show", "task", "T-999")[0] == 1
 
 
+def test_show_task_prints_plain_list_without_checkboxes(repo):
+    f = repo / "specs" / "001-mvp" / "tasks.md"
+    f.write_text(
+        f.read_text(encoding="utf-8").replace(
+            "- [ ] GET /health отвечает 200",
+            "- GET /health отвечает 200\n- [x] legacy критерий",
+        ),
+        encoding="utf-8",
+    )
+    code, out = run(repo, "show", "task", "T-001")
+    assert code == 0
+    assert "    - GET /health отвечает 200" in out
+    assert "    - legacy критерий" in out
+    assert "[ ]" not in out and "[x]" not in out
+    # legacy-задача со старым чекбоксом в файле тоже без [ ] в выводе
+    code, out = run(repo, "show", "task", "T-002")
+    assert code == 0
+    assert "    - CRUD функций хранилища покрыт тестами" in out
+    assert "[ ]" not in out
+
+
 def test_add_task_creates_draft(repo):
     code, out = run(repo, "add", "task", "Новая фича")
     assert code == 0 and "D-001" in out

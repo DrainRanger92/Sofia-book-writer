@@ -166,6 +166,33 @@ def test_parse_tasks(repo):
     assert t1.spec == "001-mvp"
 
 
+def test_parse_acceptance_plain_list_and_legacy_checkboxes(repo):
+    f = repo / "specs" / "001-mvp" / "tasks.md"
+    f.write_text(
+        f.read_text(encoding="utf-8").replace(
+            "- [ ] GET /health отвечает 200",
+            "- GET /health отвечает 200\n"
+            "- [ ] legacy unchecked\n"
+            "- [x] legacy checked",
+        ),
+        encoding="utf-8",
+    )
+    t1 = load_tasks(repo)[0]
+    # маркер чекбокса снят, обычные пункты читаются, порядок файла сохранён
+    assert t1.acceptance == [
+        "GET /health отвечает 200",
+        "legacy unchecked",
+        "legacy checked",
+    ]
+
+
+def test_parse_legacy_checkbox_criteria_unchanged(repo):
+    tasks = load_tasks(repo)
+    assert tasks[0].acceptance == ["GET /health отвечает 200"]
+    assert tasks[1].acceptance == ["CRUD функций хранилища покрыт тестами"]
+    assert tasks[2].acceptance == ["GET /api/notes?q= фильтрует результат"]
+
+
 def test_pending_current(repo):
     tasks = load_tasks(repo)
     inc = pending_current(tasks)

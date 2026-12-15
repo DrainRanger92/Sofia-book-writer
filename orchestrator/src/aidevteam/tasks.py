@@ -35,7 +35,8 @@ _SECTION_RE = re.compile(
 )
 _TASK_RE = re.compile(r"^### (T-\d+): (.+)$")
 _META_RE = re.compile(r"^- (тип|статус|зависит|размер): (.+)$")
-_ACC_RE = re.compile(r"^- \[[ x]\] (.+)$")
+# критерий приёмки: обычный пункт `- текст` или legacy-чекбокс `- [ ]`/`- [x]`
+_ACC_RE = re.compile(r"^- (?:\[[ xX]\] )?(.+)$")
 # ссылка на задачу: T-NNN или <spec>/T-NNN (спека — один сегмент пути)
 _REF_RE = re.compile(r"^(?:(?P<spec>[A-Za-z0-9][A-Za-z0-9._-]*)/)?(?P<id>T-\d+)$")
 

@@ -55,6 +55,44 @@ def test_plan_rejects_draft_with_questions(repo, monkeypatch):
     assert "refine D-001" in out
 
 
+def test_plan_prompts_require_plain_criteria_and_forbid_acceptance_tasks(
+    repo, monkeypatch
+):
+    create_draft(repo, "Новая спека", "описание")
+    prompts = []
+
+    def agent(root, role, prompt, timeout=0, session=None):
+        prompts.append((role, prompt))
+        if role == "analyst":
+            spec = repo / "specs" / "002-new"
+            spec.mkdir()
+            (spec / "spec.md").write_text("# Новая спека\n", encoding="utf-8")
+            for d in load_drafts(repo):
+                d.path.unlink()
+        elif role == "planner":
+            spec = repo / "specs" / "002-new"
+            (spec / "plan.md").write_text("# План\n", encoding="utf-8")
+            (spec / "tasks.md").write_text(
+                "# Задачи\n\n## Текущий инкремент\n\n"
+                "### T-001: Демо\n- тип: app\n- статус: pending\n- зависит: —\n"
+                "- размер: S\n\n**Описание**\nдемо\n\n"
+                "**Критерии приёмки**\n- готово\n\n## Бэклог\n",
+                encoding="utf-8",
+            )
+        return AgentResult(True, "ok")
+
+    monkeypatch.setattr(team, "run_agent", agent)
+    code, out = run(repo, "plan", "D-001")
+    assert code == 0, out
+    for role in ("analyst", "planner"):
+        prompt = next(p for r, p in prompts if r == role)
+        assert "обычным списком" in prompt
+        assert "без чекбоксов" in prompt
+        assert "- [ ]" in prompt and "- [x]" in prompt
+        assert "задачи-приёмки" in prompt
+        assert "evidence" in prompt
+
+
 def test_plan_reverts_on_lint_failure(repo, monkeypatch):
     create_draft(repo, "Фича", "описание есть")
 
