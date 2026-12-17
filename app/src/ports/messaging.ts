@@ -30,11 +30,6 @@ export interface OutgoingDocument {
   data: Uint8Array;
 }
 
-export interface DownloadedFile {
-  data: Uint8Array;
-  mimeType: string | null;
-}
-
 /**
  * Все ответы бота идут через этот контракт. Адаптер grammY реализует его поверх
  * Bot API; фейк в тестах записывает вызовы без сети и токенов.
@@ -48,8 +43,6 @@ export interface MessagingPort {
   /** Ответ на нажатие кнопки: убирает «часики» и может показать короткий текст. */
   answerCallback(callbackId: string, text?: string): Promise<void>;
   sendDocument(chatId: number, document: OutgoingDocument): Promise<void>;
-  /** Скачивание voice по `file_id`; используется голосовым fallback (T-017). */
-  downloadFile(fileId: string): Promise<DownloadedFile>;
   /**
    * Меню-кнопка чата с мини-приложением. Вызывается при старте long polling
    * best-effort: ошибка Bot API не должна останавливать бота.

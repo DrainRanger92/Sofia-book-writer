@@ -9,7 +9,6 @@ import { Api } from "grammy";
 import { OPEN_TMA_BUTTON } from "./texts.js";
 import type { InlineKeyboardButton, InlineKeyboardMarkup } from "grammy/types";
 import type {
-  DownloadedFile,
   InlineButton,
   InlineKeyboard,
   MessagingPort,
@@ -147,23 +146,6 @@ export function createGrammyMessagingPort(api: Api): MessagingPort {
 
     async sendDocument(chatId, document: OutgoingDocument) {
       await sendDocumentToBotApi(api.token, chatId, document);
-    },
-
-    async downloadFile(fileId): Promise<DownloadedFile> {
-      const file = await api.getFile(fileId);
-      if (file.file_path === undefined) {
-        throw new Error("Telegram не вернул путь к файлу");
-      }
-      const response = await fetch(
-        `https://api.telegram.org/file/bot${api.token}/${file.file_path}`,
-      );
-      if (!response.ok) {
-        throw new Error(`не удалось скачать файл: HTTP ${response.status}`);
-      }
-      return {
-        data: new Uint8Array(await response.arrayBuffer()),
-        mimeType: null,
-      };
     },
 
     async setMenuButton(url) {

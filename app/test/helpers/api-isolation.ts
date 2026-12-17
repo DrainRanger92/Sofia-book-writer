@@ -430,7 +430,6 @@ export async function startIsolationHarness(options: {
   const storage = createMemoryAudioStorage();
   const dictation = createTestDictation({
     app,
-    messaging,
     logger: logs,
     storage,
     asr: {
@@ -444,7 +443,6 @@ export async function startIsolationHarness(options: {
   });
   const edits = createTestEditService({
     app,
-    messaging,
     logger: logs,
     asr: {
       async transcribe() {
@@ -463,7 +461,6 @@ export async function startIsolationHarness(options: {
       }),
     ),
     now: () => FIXED_NOW,
-    clockMs: () => 0,
   });
   const exporter = createExportService({
     books: app.repositories.books,

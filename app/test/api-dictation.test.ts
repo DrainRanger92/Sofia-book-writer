@@ -63,10 +63,7 @@ import {
   testConfig,
   type TestServer,
 } from "./helpers/http.js";
-import {
-  createCapturingLogger,
-  createFakeMessagingPort,
-} from "./helpers/messaging.js";
+import { createCapturingLogger } from "./helpers/messaging.js";
 import {
   createMemoryAudioStorage,
   type MemoryAudioStorage,
@@ -251,7 +248,6 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     const storage = createMemoryAudioStorage();
     const dictation = createTestDictation({
       app,
-      messaging: createFakeMessagingPort(),
       logger: logs,
       storage,
       asr,
@@ -750,7 +746,7 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(await fragments()).toHaveLength(0);
   });
 
-  it("бот и TMA делят блокировку «одна диктовка на автора» в процессе", async () => {
+  it("два экземпляра сервиса делят блокировку «одна диктовка на автора» в процессе", async () => {
     let release: () => void = () => undefined;
     const asrGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -766,8 +762,7 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     });
     const harness = await createHarness();
     const { author } = await seedActiveChapter(ALICE);
-    // Два экземпляра сервиса — как у бота и у HTTP API в composition root:
-    // общий набор «в полёте» передаётся снаружи.
+    // Два экземпляра сервиса делят общий набор «в полёте», переданный снаружи.
     const sharedInFlight = new Set<string>();
     const audio = createAudioService({
       audioFiles: app.repositories.audioFiles,
@@ -790,19 +785,19 @@ describe("HTTP API диктовки TMA (T-010)", () => {
         now: fakeNow,
         clockMs: fakeClock,
       });
-    const tma = makeService(gatedAsr);
-    const bot = makeService(createFakeAsr());
+    const first = makeService(gatedAsr);
+    const second = makeService(createFakeAsr());
 
-    const audioUpload = tma.handleAudio(author, {
+    const audioUpload = first.handleAudio(author, {
       data: new TextEncoder().encode(AUDIO_MARKER),
       mimeType: "audio/webm",
       durationSec: 60,
       uploadMs: 10,
     });
     await asrStarted;
-    // Пока TMA-диктовка в ASR, диктовка из бота получает «занято», а не пишет
-    // вторым фрагментом.
-    await expect(bot.handleText(author, "Текст из бота.")).resolves.toEqual({
+    // Пока первая диктовка в ASR, вторая получает «занято», а не пишет вторым
+    // фрагментом.
+    await expect(second.handleText(author, "Текст второй диктовки.")).resolves.toEqual({
       kind: "busy",
     });
 
@@ -1113,7 +1108,6 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     const storage = createMemoryAudioStorage();
     const busyDictation = createTestDictation({
       app: { ...app, chapters: busyChapters },
-      messaging: createFakeMessagingPort(),
       logger: logs,
       storage,
       asr,

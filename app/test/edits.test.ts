@@ -5,29 +5,21 @@ import {
 } from "../src/domain/edit-plan.js";
 import type {
   Author,
-  AuthorProfile,
   Book,
   Chapter,
   EditOperation,
   EditPlan,
-  IncomingVoice,
 } from "../src/domain/types.js";
 import { PlanningError } from "../src/domain/errors.js";
 import { countWords } from "../src/domain/word-count.js";
 import type { AsrPort } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import type { EditConfirmResult, EditService } from "../src/services/edits.js";
-import {
-  createFakeAsr,
-  createFakeLlm,
-  type FakeLlm,
-} from "./helpers/dictation.js";
+import { createFakeLlm, type FakeLlm } from "./helpers/dictation.js";
 import { createTestEditService } from "./helpers/edits.js";
 import {
   createCapturingLogger,
-  createFakeMessagingPort,
   type CapturingLogger,
-  type FakeMessagingPort,
 } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
@@ -53,24 +45,6 @@ interface EditRow {
   applied_at: Date | string | null;
 }
 
-function profileOf(author: Author): AuthorProfile {
-  return {
-    telegramId: author.telegramId,
-    username: author.username,
-    firstName: author.firstName,
-  };
-}
-
-/** Голосовое в режиме правки: содержимое подменяет фейковый download. */
-function voiceEvent(author: AuthorProfile): IncomingVoice {
-  return {
-    fileId: "voice-edit",
-    durationSec: 20,
-    mimeType: "audio/ogg",
-    fileSizeBytes: 4,
-  };
-}
-
 /** План, как его отдаёт порт: приложение пересчитает previewText и baseHash. */
 function modelPlan(operations: EditOperation[], summary = "План правки"): EditPlan {
   return {
@@ -83,9 +57,7 @@ function modelPlan(operations: EditOperation[], summary = "План правки
 
 describe("правки голосом и текстом (T-010)", () => {
   let app: TestApp;
-  let messaging: FakeMessagingPort;
   let logger: CapturingLogger;
-  let clock: number;
 
   async function seed(
     telegramId: number,
@@ -110,17 +82,13 @@ describe("правки голосом и текстом (T-010)", () => {
   function build(options: {
     llm?: LlmPort;
     asr?: AsrPort;
-    modeTtlMs?: number;
   } = {}): EditService {
     return createTestEditService({
       app,
-      messaging,
       logger,
       ...(options.llm === undefined ? {} : { llm: options.llm }),
       ...(options.asr === undefined ? {} : { asr: options.asr }),
       now: () => BASE_TIME,
-      clockMs: () => clock,
-      ...(options.modeTtlMs === undefined ? {} : { modeTtlMs: options.modeTtlMs }),
     }).service;
   }
 
@@ -141,9 +109,7 @@ describe("правки голосом и текстом (T-010)", () => {
 
   beforeEach(async () => {
     app = await createTestApp();
-    messaging = createFakeMessagingPort();
     logger = createCapturingLogger();
-    clock = 1_000;
   });
 
   afterEach(async () => {
@@ -344,15 +310,6 @@ describe("правки голосом и текстом (T-010)", () => {
     });
     expect(await editRows()).toHaveLength(0);
     expect(llm.plans).toHaveLength(0);
-
-    // Голосовая инструкция тоже не скачивает аудио без активной главы.
-    const asr = createFakeAsr();
-    const voiceEdits = build({ llm, asr });
-    expect(await voiceEdits.handleVoiceInstruction(author, voiceEvent(profileOf(author)))).toEqual({
-      kind: "no-active-chapter",
-    });
-    expect(asr.calls).toHaveLength(0);
-    expect(messaging.downloaded).toHaveLength(0);
   });
 
   it("невалидный план и ошибка провайдера дают planning-failed без записи", async () => {
@@ -377,56 +334,6 @@ describe("правки голосом и текстом (T-010)", () => {
       await build({ llm: failing }).handleTextInstruction(author, "недоступно"),
     ).toEqual({ kind: "planning-failed", reason: "provider-unavailable" });
     expect(await editRows()).toHaveLength(0);
-  });
-
-  it("голосовая инструкция распознаётся через ASR и строит план активной главы", async () => {
-    const { author, chapter } = await seed(960_109);
-    const asr = createFakeAsr(async () => ({
-      text: "сократи второй абзац",
-      model: "fake-asr",
-    }));
-    const llm: FakeLlm = createFakeLlm(
-      async (text) => text,
-      async () =>
-        modelPlan(
-          [{ type: "shorten_paragraph", paragraphIndex: 1, text: "Второй коротко." }],
-          "Сократить второй абзац",
-        ),
-    );
-    const edits = build({ asr, llm });
-
-    const result = await edits.handleVoiceInstruction(
-      author,
-      voiceEvent(profileOf(author)),
-    );
-
-    expect(result.kind).toBe("proposed");
-    expect(asr.calls).toHaveLength(1);
-    // В LLM ушла именно расшифровка инструкции, а не текст диктовки.
-    expect(llm.plans[0]?.instruction).toBe("сократи второй абзац");
-    expect(llm.plans[0]?.chapterText).toBe(CHAPTER_TEXT);
-    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
-    expect((await editRows())[0]?.status).toBe("proposed");
-  });
-
-  it("режим правки: ожидание сбрасывается после голосового и по TTL", async () => {
-    const edits = build({ modeTtlMs: 5_000 });
-
-    expect(edits.isAwaitingInstruction("author-1")).toBe(false);
-    edits.awaitVoiceInstruction("author-1");
-    expect(edits.isAwaitingInstruction("author-1")).toBe(true);
-    // Режим забирает одно голосовое: следующее снова диктовка.
-    expect(edits.consumeVoiceInstruction("author-1")).toBe(true);
-    expect(edits.isAwaitingInstruction("author-1")).toBe(false);
-    expect(edits.consumeVoiceInstruction("author-1")).toBe(false);
-
-    edits.awaitVoiceInstruction("author-2");
-    clock += 4_999;
-    expect(edits.isAwaitingInstruction("author-2")).toBe(true);
-    clock += 1;
-    // Ровно на границе TTL режим уже истёк.
-    expect(edits.isAwaitingInstruction("author-2")).toBe(false);
-    expect(edits.consumeVoiceInstruction("author-2")).toBe(false);
   });
 
   it("подтверждение правки другой (неактивной) главы отклоняется", async () => {

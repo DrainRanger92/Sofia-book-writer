@@ -5,8 +5,8 @@
  * запись уходит в `/api/dictation/audio` и возвращает только ASR-текст без
  * изменения главы, подтверждение «Записать в главу» пишет выбранный вариант,
  * текст — в `/api/dictation/text`; повтор с тем же `Idempotency-Key` не
- * добавляет текст и не создаёт второй прогон, а отложенная расшифровка из
- * голосового бота применяется в TMA один раз после выбора главы.
+ * добавляет текст и не создаёт второй прогон, а отложенный текст TMA без
+ * активной главы применяется один раз после выбора главы.
  */
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,7 +17,6 @@ import type {
 } from "@contracts";
 import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { PlanningError } from "../../../src/domain/errors.js";
-import { pendingSavedText, PENDING_OPEN_TMA } from "../../../src/adapters/telegram/texts.js";
 import { PATHS } from "../paths";
 import {
   chapterText,
@@ -26,26 +25,10 @@ import {
   occurrences,
   seedBookWithChapter,
 } from "./e2e-helpers";
-import {
-  ALICE_FIRST_NAME,
-  ALICE_TELEGRAM_ID,
-  ALICE_USERNAME,
-  authorProfile,
-  lastBotText,
-  openTma,
-  useTmaFixture,
-  voiceEvent,
-} from "./e2e-harness";
+import { ALICE_TELEGRAM_ID, openTma, useTmaFixture } from "./e2e-harness";
 
-const PENDING_RAW = "сырая расшифровка из бота";
-const PENDING_TEXT = "Текст из голосового бота.";
-const PENDING_WORDS = PENDING_TEXT.trim().split(/\s+/u).length;
-
-const ALICE_PROFILE = authorProfile(
-  ALICE_TELEGRAM_ID,
-  ALICE_FIRST_NAME,
-  ALICE_USERNAME,
-);
+const PENDING_RAW = "сырой отложенный текст";
+const PENDING_TEXT = "Отложенный текст из TMA.";
 
 const fixture = useTmaFixture();
 
@@ -73,7 +56,7 @@ function failFormattingWithQuota(
 }
 
 describe("e2e TMA: диктовка голосом и текстом", () => {
-  it("голосовое в боте без активной главы сохраняется в pending и применяется в TMA один раз", async () => {
+  it("текст TMA без активной главы сохраняется в pending и применяется в TMA один раз", async () => {
     const f = fixture();
     const user = userEvent.setup();
     const { bookId, chapterId } = await seedBookWithChapter(
@@ -82,27 +65,16 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
       "Глава первая",
     );
     // Вторая книга без глав становится активной: активной главы у автора нет,
-    // поэтому голосовое бота уходит в `pending_dictations` (как в проде).
+    // поэтому текстовая диктовка TMA уходит в `pending_dictations`.
     const emptyBook = await createBookViaApi(f.aliceClient, "Книга без глав");
     expect(emptyBook.isActive).toBe(true);
 
-    f.script.transcripts.push(PENDING_RAW);
     f.script.formats.set(PENDING_RAW, PENDING_TEXT);
-    await f.bot.handle(
-      voiceEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, 45, "voice-pending-1"),
+    const saved = await dictateTextViaApi(f.aliceClient, PENDING_RAW);
+    expect(saved).toMatchObject({ status: "pending", chapter: null });
+    expect(saved.pending?.words).toBe(
+      PENDING_TEXT.trim().split(/\s+/u).length,
     );
-    expect(lastBotText(f.messaging)).toContain(pendingSavedText(PENDING_WORDS, 60));
-    expect(lastBotText(f.messaging)).toContain(PENDING_OPEN_TMA);
-
-    const author = await f.app.repositories.authors.findByTelegramId(
-      ALICE_TELEGRAM_ID,
-    );
-    if (author === null) {
-      throw new Error("e2e: автор не создан");
-    }
-    expect(
-      await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
-    ).not.toBeNull();
 
     // TMA открывает диктовку главы первой книги: экран сам делает активной
     // книгу и главу, а отложенный текст показывает с выбором главы.
@@ -149,8 +121,8 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     );
     expect(view.router.state.location.pathname).toBe(PATHS.dictate(chapterId));
 
-    // Аудио бота сохранено один раз: ASR вызван ровно на одно голосовое.
-    expect(f.asr.calls).toHaveLength(1);
+    // Голос в этом сценарии не отправлялся: ASR и загрузок нет.
+    expect(f.asr.calls).toHaveLength(0);
     expect(f.uploader.requests).toHaveLength(0);
   });
 
@@ -206,7 +178,7 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     expect(occurrences(text, repeated)).toBe(1);
     expect(occurrences(text, uiText)).toBe(1);
     expect(text).toBe(`${uiText}\n\n${repeated}`);
-    // Аудио в этом сценарии не отправлялось: только текст и pending бота нет.
+    // Аудио в этом сценарии не отправлялось: только текст и pending нет.
     expect(f.uploader.requests).toHaveLength(0);
     expect(await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id)).toBeNull();
   });

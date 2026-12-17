@@ -5,9 +5,9 @@
  * `POST /api/dictation/pending/apply`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
- * (`context.author()`), сценарий выполняет `DictationService` — тот же, что у
- * голосового из бота. Отличается только вход: вместо `file_id` Telegram тело
- * запроса (сырое аудио) с заголовками `Content-Type` и `X-Audio-Duration-Sec`.
+ * (`context.author()`), сценарий выполняет `DictationService`. Вход — тело
+ * запроса (сырое аудио) с заголовками `Content-Type` и `X-Audio-Duration-Sec`
+ * или текст инструкции.
  *
  * Тело аудио читает `readAudioBody`: лимит `TMA_AUDIO_MAX_BYTES`, временный
  * `.part`-файл удаляется до ответа при успехе, `413`, `408`, обрыве и ошибке
@@ -246,8 +246,6 @@ function dictationResponse(result: DictationResult): ApiResponse {
       throw new ApiError(422, "empty_result", EMPTY_RESULT_MESSAGE);
     case "text-empty":
       throw new ApiError(400, "validation_error", DICTATION_TEXT_REQUIRED_MESSAGE);
-    case "voice-rejected":
-      throw audioIntakeError(result.reason.kind);
     case "audio-rejected":
       throw audioIntakeError(result.reason.kind);
   }

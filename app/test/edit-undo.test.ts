@@ -8,9 +8,7 @@ import { createFakeLlm } from "./helpers/dictation.js";
 import { createTestEditService } from "./helpers/edits.js";
 import {
   createCapturingLogger,
-  createFakeMessagingPort,
   type CapturingLogger,
-  type FakeMessagingPort,
 } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
@@ -55,7 +53,6 @@ function plannerFor(operations: EditOperation[]) {
 
 describe("отмена последней правки и безопасность применения (T-011)", () => {
   let app: TestApp;
-  let messaging: FakeMessagingPort;
   let logger: CapturingLogger;
 
   async function seed(telegramId: number, text = CHAPTER_TEXT): Promise<Seeded> {
@@ -78,10 +75,8 @@ describe("отмена последней правки и безопасност
   function build(options: { chapters?: ChapterService } = {}): EditService {
     return createTestEditService({
       app,
-      messaging,
       logger,
       now: () => BASE_TIME,
-      clockMs: () => 1_000,
       ...(options.chapters === undefined ? {} : { chapters: options.chapters }),
     }).service;
   }
@@ -111,11 +106,9 @@ describe("отмена последней правки и безопасност
     const llm = plannerFor(operations);
     const withLlm = createTestEditService({
       app,
-      messaging,
       logger,
       llm,
       now: () => BASE_TIME,
-      clockMs: () => 1_000,
     }).service;
     const proposed = await withLlm.handleTextInstruction(author, "инструкция");
     if (proposed.kind !== "proposed") {
@@ -127,7 +120,6 @@ describe("отмена последней правки и безопасност
 
   beforeEach(async () => {
     app = await createTestApp();
-    messaging = createFakeMessagingPort();
     logger = createCapturingLogger();
   });
 
@@ -252,11 +244,9 @@ describe("отмена последней правки и безопасност
     const llm = plannerFor([{ type: "delete_last" }]);
     const withLlm = createTestEditService({
       app,
-      messaging,
       logger,
       llm,
       now: () => BASE_TIME,
-      clockMs: () => 1_000,
     }).service;
     const proposed = await withLlm.handleTextInstruction(author, "удали последнее");
     if (proposed.kind !== "proposed") {
@@ -281,11 +271,9 @@ describe("отмена последней правки и безопасност
     const edits = build({});
     const withLlm = createTestEditService({
       app,
-      messaging,
       logger,
       llm: plannerFor([{ type: "delete_last" }]),
       now: () => BASE_TIME,
-      clockMs: () => 1_000,
     }).service;
     const proposed = await withLlm.handleTextInstruction(author, "удали последнее");
     if (proposed.kind !== "proposed") {
@@ -338,12 +326,10 @@ describe("отмена последней правки и безопасност
     };
     const withLlm = createTestEditService({
       app,
-      messaging,
       logger,
       chapters: broken,
       llm: plannerFor([{ type: "delete_last" }]),
       now: () => BASE_TIME,
-      clockMs: () => 1_000,
     }).service;
     const proposed = await withLlm.handleTextInstruction(author, "удали последнее");
     if (proposed.kind !== "proposed") {

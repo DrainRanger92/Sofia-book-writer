@@ -21,7 +21,7 @@ import {
 import type { EditService } from "../src/services/edits.js";
 import { createFakeLlm } from "./helpers/dictation.js";
 import { createTestEditService } from "./helpers/edits.js";
-import { createFakeMessagingPort, createSilentLogger } from "./helpers/messaging.js";
+import { createSilentLogger } from "./helpers/messaging.js";
 import { createAuthor, type TestServices } from "./helpers/services.js";
 
 const LIVE_DATABASE_URL = process.env["TEST_DATABASE_URL"];
@@ -110,7 +110,6 @@ async function seed(
 function editService(live: LiveEnvironment, chapters?: ChapterService): EditService {
   return createTestEditService({
     app: live.services,
-    messaging: createFakeMessagingPort(),
     logger: createSilentLogger(),
     ...(chapters === undefined ? {} : { chapters }),
     llm: plannerFor([{ type: "delete_last" }]),

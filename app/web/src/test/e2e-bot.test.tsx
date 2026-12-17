@@ -1,9 +1,9 @@
 /**
- * e2e TMA (T-020): бот не дублирует действия мини-приложения.
+ * e2e TMA (T-020, 007/T-007): бот не дублирует действия мини-приложения.
  *
- * Новый бот (ADR-029) — только вход в TMA и голосовой fallback: `/start` не
- * создаёт книг и глав, голосовое дописывается в активную главу ровно один раз,
- * а любой старый callback (`book:switch`, `ch:*`, `edit:*`, `exp:*`, `menu:*`)
+ * Новый бот (ADR-029) — только вход в TMA и игнорирует голосовые: `/start` не
+ * создаёт книг и глав, голосовое не создаёт автора, аудио, записей и ответа, а
+ * любой старый callback (`book:switch`, `ch:*`, `edit:*`, `exp:*`, `menu:*`)
  * получает подсказку и не меняет данные. Всё это проверяется на том же
  * HTTP-сервере и тех же сервисах, что и TMA.
  */
@@ -13,7 +13,6 @@ import { describe, expect, it } from "vitest";
 import {
   CALLBACK_HINT,
   callbackText,
-  dictationSavedText,
   textNotDictatedText,
 } from "../../../src/adapters/telegram/texts.js";
 import { PATHS } from "../paths";
@@ -41,14 +40,14 @@ const CHAPTER_TITLE = "Глава первая";
 const TMA_RAW = "Текст из мини-приложения";
 const TMA_TEXT = "Текст из мини-приложения.";
 const VOICE_RAW = "голосовое в чат бота";
-const VOICE_TEXT = "Голосовой текст из бота.";
-const VOICE_WORDS = VOICE_TEXT.trim().split(/\s+/u).length;
 
 const ALICE_PROFILE = authorProfile(
   ALICE_TELEGRAM_ID,
   ALICE_FIRST_NAME,
   ALICE_USERNAME,
 );
+const UNKNOWN_PROFILE = authorProfile(910_099, "Гость", "voice_only");
+const UNKNOWN_TELEGRAM_ID = 910_099;
 
 const fixture = useTmaFixture();
 
@@ -57,6 +56,10 @@ interface Counts {
   chapters: number;
   fragments: number;
   authors: number;
+  audio: number;
+  runs: number;
+  pending: number;
+  texts: number;
   documents: number;
 }
 
@@ -83,17 +86,37 @@ async function counts(authorId: string): Promise<Counts> {
   const authors = await pool.query<{ n: number }>(
     "select count(*)::int as n from authors",
   );
+  const audio = await pool.query<{ n: number }>(
+    "select count(*)::int as n from audio_files where author_id = $1",
+    [authorId],
+  );
+  const runs = await pool.query<{ n: number }>(
+    "select count(*)::int as n from dictation_runs where author_id = $1",
+    [authorId],
+  );
+  const pending = await pool.query<{ n: number }>(
+    "select count(*)::int as n from pending_dictations where author_id = $1",
+    [authorId],
+  );
+  const texts = await pool.query<{ n: number }>(
+    "select count(*)::int as n from dictation_texts where owner_id = $1",
+    [authorId],
+  );
   return {
     books: books.rows[0]?.n ?? 0,
     chapters: chapters.rows[0]?.n ?? 0,
     fragments: fragments.rows[0]?.n ?? 0,
     authors: authors.rows[0]?.n ?? 0,
+    audio: audio.rows[0]?.n ?? 0,
+    runs: runs.rows[0]?.n ?? 0,
+    pending: pending.rows[0]?.n ?? 0,
+    texts: texts.rows[0]?.n ?? 0,
     documents: f.messaging.documents.length,
   };
 }
 
 describe("e2e TMA: бот и мини-приложение", () => {
-  it("новый /start и голосовой fallback не дублируют TMA, а старый callback не меняет данные", async () => {
+  it("новый /start безопасен, голосовое игнорируется, а старый callback не меняет данные", async () => {
     const f = fixture();
     const user = userEvent.setup();
     const { bookId, chapterId } = await seedBookWithChapter(
@@ -143,28 +166,34 @@ describe("e2e TMA: бот и мини-приложение", () => {
       TMA_TEXT,
     );
 
-    // Голосовой fallback дописывает текст в активную главу один раз.
+    // Голосовое в боте игнорируется: нет автора, аудио, ASR, записей и ответа.
     f.script.transcripts.push(VOICE_RAW);
-    f.script.formats.set(VOICE_RAW, VOICE_TEXT);
+    const beforeVoice = await counts(alice.id);
+    const sentBeforeVoice = f.messaging.sent.length;
+    const answeredBeforeVoice = f.messaging.answered.length;
+    const asrBeforeVoice = f.asr.calls.length;
+    const chapterBeforeVoice = (await chapterText(f.aliceClient, chapterId))
+      .chapter.text;
     await f.bot.handle(
       voiceEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, 30, "voice-bot-1"),
     );
-    expect(lastBotText(f.messaging)).toBe(
-      dictationSavedText(CHAPTER_TITLE, VOICE_WORDS),
+    await f.bot.handle(
+      voiceEvent(UNKNOWN_PROFILE, UNKNOWN_TELEGRAM_ID, 30, "voice-bot-unknown"),
     );
-    const afterVoice = `${TMA_TEXT}\n\n${VOICE_TEXT}`;
-    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
-      afterVoice,
-    );
-    expect(occurrences(afterVoice, TMA_TEXT)).toBe(1);
-    expect(occurrences(afterVoice, VOICE_TEXT)).toBe(1);
+    expect(f.messaging.sent).toHaveLength(sentBeforeVoice);
+    expect(f.messaging.answered).toHaveLength(answeredBeforeVoice);
+    expect(await counts(alice.id)).toEqual(beforeVoice);
+    expect(f.asr.calls).toHaveLength(asrBeforeVoice);
+    expect(
+      (await chapterText(f.aliceClient, chapterId)).chapter.text,
+    ).toBe(chapterBeforeVoice);
+    expect(occurrences(chapterBeforeVoice, TMA_TEXT)).toBe(1);
 
     // Повторный `/start` после голосового ничего не задваивает.
-    const afterVoiceCounts = await counts(alice.id);
     await f.bot.handle(textEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, "/start"));
-    expect(await counts(alice.id)).toEqual(afterVoiceCounts);
+    expect(await counts(alice.id)).toEqual(beforeVoice);
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
-      afterVoice,
+      chapterBeforeVoice,
     );
 
     // --- Старые callback с настоящими id: подсказка и никаких изменений.
@@ -229,7 +258,6 @@ describe("e2e TMA: бот и мини-приложение", () => {
     const logText = JSON.stringify([...f.logs.entries, ...f.server.logs]);
     for (const marker of [
       TMA_TEXT,
-      VOICE_TEXT,
       VOICE_RAW,
       BOOK_TITLE,
       CHAPTER_TITLE,

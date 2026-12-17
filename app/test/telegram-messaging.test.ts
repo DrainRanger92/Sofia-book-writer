@@ -11,7 +11,6 @@ interface FakeApi {
   token: string;
   sendMessage: ReturnType<typeof vi.fn>;
   answerCallbackQuery: ReturnType<typeof vi.fn>;
-  getFile: ReturnType<typeof vi.fn>;
   setChatMenuButton: ReturnType<typeof vi.fn>;
 }
 
@@ -20,12 +19,6 @@ function createFakeApi(): FakeApi {
     token: "TOKEN",
     sendMessage: vi.fn(async () => ({ message_id: 77 })),
     answerCallbackQuery: vi.fn(async () => true),
-    getFile: vi.fn(async () => ({
-      file_id: "voice-file",
-      file_unique_id: "voice-unique",
-      file_path: "voice/file.ogg",
-      file_size: 4,
-    })),
     setChatMenuButton: vi.fn(async () => true),
   };
 }
@@ -182,21 +175,5 @@ describe("MessagingPort поверх grammY", () => {
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain("chat not found");
     expect((failure as Error).message).not.toContain("TOKEN");
-  });
-
-  it("скачивает файл по file_path без логирования токена", async () => {
-    const fetchMock = createFetchMock(
-      async () => new Response(new Uint8Array([9, 8]), { status: 200 }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const fake = createFakeApi();
-    const port = createGrammyMessagingPort(asApi(fake));
-
-    const file = await port.downloadFile("voice-file");
-
-    expect([...file.data]).toEqual([9, 8]);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.telegram.org/file/botTOKEN/voice/file.ogg",
-    );
   });
 });

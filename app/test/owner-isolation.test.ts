@@ -5,7 +5,7 @@
  * с текстом, применённую и предложенную правки, аудио, фрагмент, отложенную
  * расшифровку и метрику диктовки. Дальше второй автор (гость) прогоняет id
  * первого через сервисы API (книги, главы, текст, диктовка, правка, отмена,
- * экспорт), бот (старые команды, callback-кнопки и голосовое) и публичные
+ * экспорт), бот (старые команды, callback-кнопки и игнорирование голосового) и публичные
  * методы репозиториев.
  *
  * Инвариант каждого шага:
@@ -380,14 +380,13 @@ describe("аудит изоляции данных по владельцу (T-01
 
     dictation = createTestDictation({
       app,
-      messaging,
       logger,
       asr,
       llm,
       storage: createMemoryAudioStorage(),
       now: () => NOW,
     }).service;
-    editor = createTestEditService({ app, messaging, logger, asr, llm, now: () => NOW })
+    editor = createTestEditService({ app, logger, asr, llm, now: () => NOW })
       .service;
     exporter = createExportService({
       books: app.repositories.books,
@@ -403,7 +402,6 @@ describe("аудит изоляции данных по владельцу (T-01
     });
     router = createRouter({
       authors: app.authors,
-      dictation,
       messaging,
       logger,
       tmaPublicUrl: "https://tma.example.com",
@@ -519,7 +517,8 @@ describe("аудит изоляции данных по владельцу (T-01
       ).toEqual(fragmentsBefore);
     });
 
-    it("голосовое гостя не попадает в главы владельца", async () => {
+    it("голосовое гостя игнорируется: нет ответа, автора, аудио и записей", async () => {
+      const strangerBefore = await snapshotOf(stranger.author.id);
       const voice = await attack(
         stranger,
         (profile) => ({
@@ -536,16 +535,10 @@ describe("аудит изоляции данных по владельцу (T-01
         }),
         "голосовое гостя",
       );
-      expect(voice.texts.join("\n")).toContain(
-        `Глава вторая ${STRANGER_LABEL}`,
-      );
-
-      // Диктовка ушла в активную главу гостя, а не в главу владельца.
-      const strangerChapter = await rows(
-        "select text from chapters where id = $1",
-        [stranger.chapterIds[1]],
-      );
-      expect(String(strangerChapter[0]?.text)).toContain("сырая расшифровка");
+      expect(voice.texts).toEqual([]);
+      expect(voice.buttonTexts).toEqual([]);
+      expect(voice.documentNames).toEqual([]);
+      expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
       expect(await app.repositories.books.getActiveBookId(stranger.author.id)).toBe(
         stranger.bookId,
       );

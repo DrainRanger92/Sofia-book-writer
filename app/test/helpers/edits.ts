@@ -9,7 +9,6 @@ import type { Logger } from "../../src/logging.js";
 import type { AsrPort } from "../../src/ports/asr.js";
 import type { AudioStoragePort } from "../../src/ports/audio.js";
 import type { LlmPort } from "../../src/ports/llm.js";
-import type { MessagingPort } from "../../src/ports/messaging.js";
 import type { ChapterService } from "../../src/services/chapters.js";
 import { createAudioService } from "../../src/services/audio.js";
 import { createEditService, type EditService } from "../../src/services/edits.js";
@@ -26,11 +25,7 @@ export function createFakeEditService(
     throw new Error("сервис правок не настроен в этом тесте");
   };
   return {
-    awaitVoiceInstruction: () => undefined,
-    isAwaitingInstruction: () => false,
-    consumeVoiceInstruction: () => false,
     handleTextInstruction: async () => notConfigured(),
-    handleVoiceInstruction: async () => notConfigured(),
     handleAudioInstruction: async () => notConfigured(),
     getPreview: async () => notConfigured(),
     confirm: async () => notConfigured(),
@@ -42,7 +37,6 @@ export function createFakeEditService(
 
 export interface TestEditsOptions {
   app: TestServices;
-  messaging: MessagingPort;
   logger: Logger;
   asr?: AsrPort;
   llm?: LlmPort;
@@ -51,10 +45,6 @@ export interface TestEditsOptions {
   chapters?: ChapterService;
   /** Фейковые часы для `applied_at`/`undone_at`; по умолчанию — текущее время. */
   now?: () => Date;
-  /** Монотонные миллисекунды TTL режима правки. */
-  clockMs?: () => number;
-  /** TTL ожидания голосовой инструкции; по умолчанию 5 минут. */
-  modeTtlMs?: number;
   audioTtlHours?: number;
 }
 
@@ -66,7 +56,7 @@ export interface TestEdits {
   storage: AudioStoragePort;
 }
 
-/** Собирает сервис правок с фейковыми ASR/LLM поверх pg-mem и Telegram. */
+/** Собирает сервис правок с фейковыми ASR/LLM поверх pg-mem. */
 export function createTestEditService(options: TestEditsOptions): TestEdits {
   const storage = options.storage ?? createMemoryAudioStorage();
   const asr = options.asr ?? createFakeAsr();
@@ -74,7 +64,6 @@ export function createTestEditService(options: TestEditsOptions): TestEdits {
   const intake = createIntakeService({
     audioFiles: options.app.repositories.audioFiles,
     storage,
-    messaging: options.messaging,
     logger: options.logger,
     audioTtlHours: options.audioTtlHours ?? 24,
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -92,8 +81,6 @@ export function createTestEditService(options: TestEditsOptions): TestEdits {
     transactions: options.app.transactions,
     logger: options.logger,
     ...(options.now === undefined ? {} : { now: options.now }),
-    ...(options.clockMs === undefined ? {} : { clockMs: options.clockMs }),
-    ...(options.modeTtlMs === undefined ? {} : { modeTtlMs: options.modeTtlMs }),
   });
   return { service, intake, asr, llm, storage };
 }

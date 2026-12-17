@@ -1,11 +1,13 @@
 /**
- * Сквозной сценарий на моках: путь автора через сервисы и новый бот (T-017).
+ * Сквозной сценарий на моках: путь автора через сервисы и новый бот (T-017,
+ * 007/T-007).
  *
- * Бот отвечает только за вход в TMA и голосовой fallback, поэтому книги, главы,
- * правки и экспорт создаются теми же доменными сервисами, что и в HTTP API
- * мини-приложения: это проверяет общий слой данных, не изобретая удалённые
- * команды. Голосовые идут через `IntakeService` → `DictationService` → ASR → LLM,
- * текстовая диктовка — через тот же сервис, как в TMA.
+ * Бот отвечает только за вход в TMA и игнорирует голосовые, поэтому книги,
+ * главы, правки и экспорт создаются теми же доменными сервисами, что и в HTTP
+ * API мини-приложения: это проверяет общий слой данных, не изобретая
+ * удалённые команды. Голос TMA идёт через `IntakeService` → `DictationService`
+ * → ASR и сохраняет только распознанный текст; текстовая диктовка TMA — через
+ * тот же сервис, как в HTTP API.
  *
  * Всё внешнее заменено: `pg-mem`, фейковый `MessagingPort`, фейковые ASR/LLM,
  * временные каталоги для аудио и экспорта. Сети, токенов, `.env` и живого
@@ -22,9 +24,7 @@ import { MARKDOWN_MIME_TYPE } from "../src/adapters/export/markdown.js";
 import { createFileExportStorage } from "../src/adapters/export/store.js";
 import {
   CALLBACK_HINT,
-  PENDING_OPEN_TMA,
   callbackText,
-  pendingSavedText,
   textNotDictatedText,
   unknownCommandText,
 } from "../src/adapters/telegram/texts.js";
@@ -61,17 +61,18 @@ const CHAT_FIRST = 981_001;
 const CHAT_SECOND = 981_002;
 const TMA_URL = "https://tma.example.com";
 
-/** Скачивание, ASR и LLM в управляемых миллисекундах: p95 = 25,2 с < 60 с. */
-const DOWNLOAD_MS = 1_200;
+/** Приём загрузки, ASR и LLM в управляемых миллисекундах: p95 < 60 с. */
+const UPLOAD_MS = 1_200;
 const ASR_MS = 15_000;
 const LLM_MS = 9_000;
-const TOTAL_MS = DOWNLOAD_MS + ASR_MS + LLM_MS;
+/** Голос TMA: приём загрузки измеряется отдельно, LLM не вызывается. */
+const AUDIO_TOTAL_MS = ASR_MS;
 
 /**
- * 180 + 240 + 180 = 600 секунд звука: пять–десять минут диктовки, каждое
- * голосовое в пределах лимита 600 с.
+ * 180 + 240 + 180 = 600 секунд звука: пять–десять минут диктовки, каждая
+ * загрузка в пределах лимита 600 с.
  */
-const VOICE_DURATIONS = [180, 240, 180] as const;
+const AUDIO_DURATIONS = [180, 240, 180] as const;
 
 const RAW_FIRST = "сырая расшифровка первая";
 const RAW_SECOND = "сырая расшифровка вторая";
@@ -109,6 +110,7 @@ interface Fixture {
   exporter: ReturnType<typeof createExportService>;
   editor: ReturnType<typeof createEditService>;
   dictation: ReturnType<typeof createDictationService>;
+  llm: ReturnType<typeof createFakeLlm>;
   audioDirectory: string;
   exportDirectory: string;
 }
@@ -133,6 +135,7 @@ function voiceEvent(
   durationSec: number,
   index: number,
 ): IncomingEvent {
+  // Голосовое в боте: router должен проигнорировать событие без ответа.
   return {
     author,
     chatId,
@@ -180,12 +183,7 @@ async function createFixture(): Promise<Fixture> {
       this.value += ms;
     },
   };
-  const messaging = createFakeMessagingPort({
-    download: async () => {
-      clock.advance(DOWNLOAD_MS);
-      return { data: new TextEncoder().encode("OggS e2e"), mimeType: "audio/ogg" };
-    },
-  });
+  const messaging = createFakeMessagingPort();
   const logger = createCapturingLogger();
   const audioDirectory = await mkdtemp(join(tmpdir(), "sofia-e2e-audio-"));
   const exportDirectory = await mkdtemp(join(tmpdir(), "sofia-e2e-export-"));
@@ -197,7 +195,7 @@ async function createFixture(): Promise<Fixture> {
     [RAW_TEXT, FORMATTED_TEXT],
   ]);
 
-  // Скриптованные расшифровки: ровно три голосовых в сценарии.
+  // Скриптованные расшифровки: ровно три голосовых TMA в сценарии.
   const transcripts = [RAW_FIRST, RAW_SECOND, RAW_THIRD];
   let transcriptIndex = 0;
   const asr = createFakeAsr(async () => {
@@ -237,11 +235,9 @@ async function createFixture(): Promise<Fixture> {
   const intake = createIntakeService({
     audioFiles: app.repositories.audioFiles,
     storage: createFileAudioStorage(audioDirectory),
-    messaging,
     logger,
     audioTtlHours: 24,
     now: () => FIXED_NOW,
-    clockMs: () => clock.now(),
   });
   const audio = createAudioService({
     audioFiles: app.repositories.audioFiles,
@@ -279,7 +275,6 @@ async function createFixture(): Promise<Fixture> {
     transactions: app.transactions,
     logger,
     now: () => FIXED_NOW,
-    clockMs: () => clock.now(),
   });
   const exporter = createExportService({
     books: app.repositories.books,
@@ -292,7 +287,6 @@ async function createFixture(): Promise<Fixture> {
 
   const router = createRouter({
     authors: app.authors,
-    dictation,
     messaging,
     logger,
     tmaPublicUrl: TMA_URL,
@@ -306,6 +300,7 @@ async function createFixture(): Promise<Fixture> {
     exporter,
     editor: edits,
     dictation,
+    llm,
     audioDirectory,
     exportDirectory,
   };
@@ -337,7 +332,7 @@ describe("e2e на моках: путь автора и изоляция пос�
     if (fixture === undefined) {
       throw new Error("фикстура не создана");
     }
-    const { app, messaging, logger, router, exporter, editor, dictation } = fixture;
+    const { app, messaging, logger, router, exporter, editor, dictation, llm } = fixture;
     const { audioDirectory, exportDirectory } = fixture;
 
     const first = await app.authors.ensureAuthor({
@@ -379,18 +374,36 @@ describe("e2e на моках: путь автора и изоляция пос�
     }
     expect(active.title).toBe("Начало");
 
-    // 3. Голосовой fallback: три голосовых на 600 секунд суммарно и текстовая
-    // диктовка из TMA через тот же сервис.
-    const voiceSeconds = VOICE_DURATIONS.reduce((sum, value) => sum + value, 0);
-    expect(voiceSeconds).toBeGreaterThanOrEqual(300);
-    expect(voiceSeconds).toBeLessThanOrEqual(600);
-    for (const [index, duration] of VOICE_DURATIONS.entries()) {
-      await router.handle(voiceEvent(firstProfile, CHAT_FIRST, duration, index));
-      expect(lastText(messaging)).toContain("«Начало»");
+    // 3. Голос TMA: три загрузки на 600 секунд суммарно дают только ASR-текст
+    // без записи в главу; текстовые диктовки TMA формируют рукопись.
+    const audioSeconds = AUDIO_DURATIONS.reduce((sum, value) => sum + value, 0);
+    expect(audioSeconds).toBeGreaterThanOrEqual(300);
+    expect(audioSeconds).toBeLessThanOrEqual(600);
+    for (const [index, duration] of AUDIO_DURATIONS.entries()) {
+      const recognized = await dictation.handleAudio(first, {
+        data: new TextEncoder().encode(`OggS e2e ${index}`),
+        mimeType: "audio/ogg",
+        durationSec: duration,
+        uploadMs: UPLOAD_MS,
+      });
+      expect(recognized.kind).toBe("recognized");
     }
-    await dictation.handleText(first, RAW_TEXT);
+    // Голос TMA не пишет в главу и не вызывает LLM: журнал фрагментов пуст.
+    expect(await activeChapterText(app, first.id)).toBe("");
+    const textsAfterAudio = await app.database.pool.query<{ n: number }>(
+      "select count(*)::int as n from dictation_texts where owner_id = $1",
+      [first.id],
+    );
+    expect(textsAfterAudio.rows[0]?.n).toBe(AUDIO_DURATIONS.length);
+    expect(llm.formatted).toEqual([]);
 
-    // Текст всех диктовок — в активной главе, абзацы разделены пустой строкой.
+    for (const raw of [RAW_FIRST, RAW_SECOND, RAW_THIRD, RAW_TEXT]) {
+      const saved = await dictation.handleText(first, raw);
+      expect(saved.kind).toBe("saved");
+    }
+
+    // Текст всех текстовых диктовок — в активной главе, абзацы разделены пустой
+    // строкой.
     const afterDictation = [FORMATTED_FIRST, FORMATTED_SECOND, FORMATTED_THIRD, FORMATTED_TEXT].join(
       "\n\n",
     );
@@ -480,46 +493,53 @@ describe("e2e на моках: путь автора и изоляция пос�
     expect(await readdir(exportDirectory)).toEqual([]);
     expect(messaging.documents).toHaveLength(2);
 
-    // 7. Метрики покрывают скачивание, ASR, LLM и общее время.
+    // 7. Метрики: голос TMA — recognized с приёмом загрузки и ASR, текст TMA —
+    // ok с LLM и общим временем.
     const runRows = await app.database.pool.query<LatencyRunRow>(
       `select status, download_ms, asr_ms, llm_ms, total_ms
        from dictation_runs where author_id = $1`,
       [first.id],
     );
     const samples = runRows.rows.map(latencySampleFromRow);
-    expect(samples).toHaveLength(4);
-    const voiceSamples = samples.filter((sample: LatencySample) => sample.downloadMs !== null);
-    expect(voiceSamples).toHaveLength(VOICE_DURATIONS.length);
-    for (const sample of voiceSamples) {
+    expect(samples).toHaveLength(AUDIO_DURATIONS.length + 4);
+    const audioSamples = samples.filter(
+      (sample: LatencySample) => sample.downloadMs !== null,
+    );
+    expect(audioSamples).toHaveLength(AUDIO_DURATIONS.length);
+    for (const sample of audioSamples) {
       expect(sample).toEqual({
-        status: "ok",
-        downloadMs: DOWNLOAD_MS,
+        status: "recognized",
+        downloadMs: UPLOAD_MS,
         asrMs: ASR_MS,
-        llmMs: LLM_MS,
-        totalMs: TOTAL_MS,
+        llmMs: null,
+        totalMs: AUDIO_TOTAL_MS,
       });
     }
-    expect(samples.filter((sample) => sample.downloadMs === null)).toEqual([
-      {
+    const textSamples = samples.filter((sample) => sample.downloadMs === null);
+    expect(textSamples).toHaveLength(4);
+    for (const sample of textSamples) {
+      expect(sample).toEqual({
         status: "ok",
         downloadMs: null,
         asrMs: null,
         llmMs: LLM_MS,
         totalMs: LLM_MS,
-      },
-    ]);
+      });
+    }
 
     const summary = summarizeLatency(samples);
-    expect(summary.records).toBe(4);
+    expect(summary.records).toBe(AUDIO_DURATIONS.length + 4);
     expect(summary.ok).toBe(4);
-    expect(summary.total?.p95).toBe(TOTAL_MS);
+    expect(summary.failures).toEqual({ recognized: AUDIO_DURATIONS.length });
+    expect(summary.total?.p95).toBe(LLM_MS);
     expect(summary.withinGoal).toBe(true);
-    expect(summary.headroomMs).toBe(60_000 - TOTAL_MS);
+    expect(summary.headroomMs).toBe(60_000 - LLM_MS);
     const report = formatLatencyReport(summary);
-    expect(report).toContain("Записей: 4, успешных: 4, неуспешных: 0");
-    expect(report).toContain(`Общее время: n=4, p50=${TOTAL_MS} мс, p95=${TOTAL_MS} мс`);
+    expect(report).toContain("Записей: 7, успешных: 4, неуспешных: 3");
+    expect(report).toContain(`Общее время: n=4, p50=${LLM_MS} мс, p95=${LLM_MS} мс`);
+    expect(report).toContain("Неуспешные по статусам: recognized: 3");
     expect(report).toContain("Цель: p95 ≤ 60 с");
-    expect(report).toContain(`Запас: ${60_000 - TOTAL_MS} мс`);
+    expect(report).toContain(`Запас: ${60_000 - LLM_MS} мс`);
 
     // 8. Логи и отчёт без текста рукописи и данных автора.
     expect(logger.entries.length).toBeGreaterThan(0);
@@ -560,7 +580,7 @@ describe("e2e на моках: путь автора и изоляция пос�
     if (secondChapter.kind !== "created") {
       throw new Error("глава второго автора не создана");
     }
-    // Активную главу второго автора сбрасываем: голосовое должно уйти в pending.
+    // Активную главу второго автора сбрасываем: текст TMA должен уйти в pending.
     await app.repositories.chapters.setActiveChapterId(
       second.id,
       secondBook.id,
@@ -599,10 +619,22 @@ describe("e2e на моках: путь автора и изоляция пос�
     );
     expect(await app.chapters.getActiveChapter(second.id)).toBeNull();
 
-    // Голосовой fallback второго автора без главы — только его pending.
+    // Голосовое в боте игнорируется: нет ответа, аудио, записей и pending.
+    const sentBeforeVoice = messaging.sent.length;
+    const answeredBeforeVoice = messaging.answered.length;
+    const audioBeforeVoice = await readdir(audioDirectory);
     await router.handle(voiceEvent(secondProfile, CHAT_SECOND, 30, 99));
-    expect(lastText(messaging)).toContain(pendingSavedText(3, 60));
-    expect(lastText(messaging)).toContain(PENDING_OPEN_TMA);
+    expect(messaging.sent).toHaveLength(sentBeforeVoice);
+    expect(messaging.answered).toHaveLength(answeredBeforeVoice);
+    expect(await readdir(audioDirectory)).toEqual(audioBeforeVoice);
+    expect(
+      await app.repositories.pendingDictations.findLatestUnconsumed(second.id),
+    ).toBeNull();
+
+    // Текст TMA второго автора без главы — только его pending.
+    const pendingText = "Отложенный текст гостя.";
+    const pendingResult = await dictation.handleText(second, pendingText);
+    expect(pendingResult.kind).toBe("pending-saved");
     expect(
       await app.repositories.pendingDictations.findLatestUnconsumed(second.id),
     ).not.toBeNull();
@@ -645,10 +677,10 @@ describe("e2e на моках: путь автора и изоляция пос�
     ).toHaveLength(documentsToSecondBefore);
     expect(await readdir(exportDirectory)).toEqual([]);
 
-    // Аудио лежит в своём временном каталоге: три голосовых первого автора и
-    // одно голосовое гостя. Второму автору файлы первого не отдаются.
-    expect(await readdir(audioDirectory)).toHaveLength(VOICE_DURATIONS.length + 1);
-    expect(messaging.downloaded).toHaveLength(VOICE_DURATIONS.length + 1);
+    // Аудио лежит в своём временном каталоге: три загрузки TMA первого автора;
+    // голосовое гостя в боте не создало файла. Второму автору файлы первого не
+    // отдаются.
+    expect(await readdir(audioDirectory)).toHaveLength(AUDIO_DURATIONS.length);
     expect(messaging.documents.every((entry) => entry.chatId === CHAT_FIRST)).toBe(true);
   });
 });

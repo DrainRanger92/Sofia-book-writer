@@ -1,32 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  AUDIO_UNAVAILABLE,
-  DICTATION_BUSY,
-  OPEN_TMA_BUTTON,
-} from "../src/adapters/telegram/texts.js";
 import { appendFragment } from "../src/domain/dictation.js";
 import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
-import type { Author, AuthorProfile, Book, Chapter, IncomingEvent } from "../src/domain/types.js";
+import type { Author, Book, Chapter } from "../src/domain/types.js";
 import type { AsrPort } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import type { AudioService } from "../src/services/audio.js";
 import type { DictationService } from "../src/services/dictation.js";
-import { createRouter, type Router } from "../src/services/router.js";
 import {
   createFakeAsr,
   createFakeLlm,
   createTestDictation,
-  type TestDictation,
 } from "./helpers/dictation.js";
-import {
-  createCapturingLogger,
-  createFakeMessagingPort,
-  type FakeMessagingPort,
-} from "./helpers/messaging.js";
+import { createCapturingLogger } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
-const CHAT_ID = 930_001;
-const TMA_URL = "https://tma.example.com";
 const AUDIO_MARKER = "SECRET-AUDIO-BYTES";
 const AUDIO_BYTES = new TextEncoder().encode(AUDIO_MARKER);
 
@@ -50,29 +37,6 @@ interface RunRow {
   status: string;
 }
 
-function profileOf(author: Author): AuthorProfile {
-  return {
-    telegramId: author.telegramId,
-    username: author.username,
-    firstName: author.firstName,
-  };
-}
-
-function voiceEvent(author: AuthorProfile): IncomingEvent {
-  return {
-    author,
-    chatId: CHAT_ID,
-    text: null,
-    voice: {
-      fileId: "voice-1",
-      durationSec: 45,
-      mimeType: "audio/ogg",
-      fileSizeBytes: AUDIO_BYTES.byteLength,
-    },
-    callback: null,
-  };
-}
-
 describe("диктовка: склейка фрагментов", () => {
   it("добавляет текст в конец главы через пустую строку", () => {
     expect(appendFragment("Первый абзац.", "Второй абзац.")).toBe(
@@ -90,37 +54,27 @@ describe("диктовка: склейка фрагментов", () => {
   });
 });
 
-describe("сценарий диктовки (T-009)", () => {
+describe("сценарий диктовки TMA (T-009, 007/T-005, 007/T-007)", () => {
   let app: TestApp;
-  let messaging: FakeMessagingPort;
   let logger: ReturnType<typeof createCapturingLogger>;
   let nowMs: number;
 
   /** Управляемые часы: метрики шагов проверяются точными значениями. */
   const clockMs = (): number => nowMs;
 
-  interface Harness {
-    router: Router;
-    dictation: DictationService;
-  }
-
-  function buildRouter(asr: AsrPort, llm: LlmPort): Harness {
-    const dictation: TestDictation = createTestDictation({
+  function buildDictation(
+    asr: AsrPort = createFakeAsr(),
+    llm: LlmPort = createFakeLlm(),
+    audio?: AudioService,
+  ): DictationService {
+    return createTestDictation({
       app,
-      messaging,
       logger,
       asr,
       llm,
       clockMs,
-    });
-    const router = createRouter({
-      authors: app.authors,
-      dictation: dictation.service,
-      messaging,
-      logger,
-      tmaPublicUrl: TMA_URL,
-    });
-    return { router, dictation: dictation.service };
+      ...(audio === undefined ? {} : { audio }),
+    }).service;
   }
 
   interface Seeded {
@@ -171,13 +125,6 @@ describe("сценарий диктовки (T-009)", () => {
 
   beforeEach(async () => {
     app = await createTestApp();
-    messaging = createFakeMessagingPort({
-      // Скачивание занимает 40 мс управляемых часов: метрика шага отдельная.
-      download: async () => {
-        nowMs += 40;
-        return { data: AUDIO_BYTES, mimeType: "audio/ogg" };
-      },
-    });
     logger = createCapturingLogger();
     nowMs = 0;
   });
@@ -186,74 +133,55 @@ describe("сценарий диктовки (T-009)", () => {
     await app.close();
   });
 
-  it("голосовое: ASR → форматирование → конец активной главы, фрагмент и метрики", async () => {
-    const { author, chapter } = await seed(930_101);
-    const asr = createFakeAsr(async () => {
-      nowMs += 120;
-      return { text: "сырая расшифровка", model: "fake-asr" };
-    });
+  it("голос TMA: handleAudio сохраняет ASR-текст без LLM и не меняет главу", async () => {
+    const { author, book, chapter } = await seed(930_109, "Исходный текст.");
+    const asr = createFakeAsr(async () => ({
+      text: "распознанная речь",
+      model: "fake-asr",
+    }));
     const llm = createFakeLlm(async () => {
-      nowMs += 300;
-      return "  Второй абзац.  ";
+      throw new Error("LLM не должен вызываться для голоса TMA");
     });
-    const { router } = buildRouter(asr, llm);
+    const dictation = buildDictation(asr, llm);
+    nowMs = 0;
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleAudio(author, {
+      data: new Uint8Array([1, 2, 3]),
+      mimeType: "audio/webm",
+      durationSec: 15,
+      uploadMs: 7,
+    });
 
-    // Текст лёг в конец активной главы через пустую строку.
-    expect(await chapterText(author.id)).toBe("Первый абзац.\n\nВторой абзац.");
-    // Фрагмент с источником voice, моделью ASR и ссылкой на аудио.
-    const fragments = await fragmentsOf(chapter.id);
-    expect(fragments).toHaveLength(1);
-    const fragment = fragments[0];
-    if (fragment === undefined) {
-      throw new Error("фрагмент не создан");
+    expect(result.kind).toBe("recognized");
+    if (result.kind !== "recognized") {
+      throw new Error("ожидался recognized");
     }
-    expect(fragment.source).toBe("voice");
-    expect(fragment.text).toBe("Второй абзац.");
-    expect(fragment.asr_model).toBe("fake-asr");
-    expect(fragment.audio_file_id).not.toBeNull();
+    expect(result.text.rawText).toBe("распознанная речь");
+    expect(result.text.state).toBe("unconfirmed");
+    expect(result.text.formatStatus).toBe("idle");
+    expect(result.text.targetBookId).toBe(book.id);
+    expect(result.text.targetChapterId).toBe(chapter.id);
+    expect(result.target).toMatchObject({
+      bookId: book.id,
+      chapterId: chapter.id,
+      chapterTitle: "Глава 1",
+    });
+    // LLM не вызывался, глава и журнал фрагментов не тронуты, pending пуст.
+    expect(llm.formatted).toEqual([]);
+    expect(await chapterText(author.id)).toBe("Исходный текст.");
+    expect(await fragmentsOf(chapter.id)).toHaveLength(0);
+    const pendingRows = await app.database.pool.query<{ n: number }>(
+      "select count(*)::int as n from pending_dictations where author_id = $1",
+      [author.id],
+    );
+    expect(pendingRows.rows[0]?.n).toBe(0);
 
-    // Метрики: download_ms, asr_ms, llm_ms и total_ms в целых миллисекундах.
     const runs = await runsOf(author.id);
     expect(runs).toHaveLength(1);
-    const run = runs[0];
-    if (run === undefined) {
-      throw new Error("метрики не записаны");
-    }
-    expect(run.status).toBe("ok");
-    expect(Number(run.download_ms)).toBe(40);
-    expect(Number(run.asr_ms)).toBe(120);
-    expect(Number(run.llm_ms)).toBe(300);
-    expect(Number(run.total_ms)).toBe(460);
-    expect(run.audio_file_id).toBe(fragment.audio_file_id);
-
-    // Ответ: название главы и число добавленных слов, кнопка в TMA.
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain("«Глава 1»");
-    expect(reply).toContain("2 слова");
-    expect((messaging.lastMessage()?.keyboard ?? []).flat()).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
-
-    // Текст виден в структуре книги (экспорт проверяется в T-012).
-    const structure = await app.chapters.getStructure(author.id);
-    expect(structure?.chapters[0]?.wordCount).toBe(4);
-    expect(structure?.totalWords).toBe(4);
-
-    // ASR получил байты сохранённого файла и MIME, а аудио автору не ушло.
-    expect(asr.calls).toHaveLength(1);
-    expect(asr.calls[0]?.data).toEqual(AUDIO_BYTES);
-    expect(asr.calls[0]?.mimeType).toBe("audio/ogg");
-    expect(messaging.documents).toEqual([]);
-
-    // В логах нет ни текста рукописи/расшифровки, ни содержимого аудио.
-    const logDump = JSON.stringify(logger.entries);
-    expect(logDump).not.toContain(AUDIO_MARKER);
-    expect(logDump).not.toContain("Первый абзац");
-    expect(logDump).not.toContain("Второй абзац");
-    expect(logDump).not.toContain("сырая расшифровка");
-    expect(logDump).toContain('"status":"ok"');
+    expect(runs[0]?.status).toBe("recognized");
+    expect(runs[0]?.asr_ms).not.toBeNull();
+    expect(runs[0]?.llm_ms).toBeNull();
+    expect(Number(runs[0]?.download_ms)).toBe(7);
   });
 
   it("текст: LLM-нормализация, фрагмент source=text и метрики без ASR", async () => {
@@ -262,10 +190,8 @@ describe("сценарий диктовки (T-009)", () => {
       nowMs += 150;
       return raw.replace(/\s+/gu, " ").trim();
     });
-    const { dictation } = buildRouter(createFakeAsr(), llm);
+    const dictation = buildDictation(createFakeAsr(), llm);
 
-    // Текстовая диктовка боту больше недоступна (T-017), но сервис TMA
-    // по-прежнему нормализует текст тем же путём.
     await dictation.handleText(author, "  второй   абзац ");
 
     expect(await chapterText(author.id)).toBe("Первый абзац.\n\nвторой абзац");
@@ -281,34 +207,35 @@ describe("сценарий диктовки (T-009)", () => {
     expect(runs[0]?.asr_ms).toBeNull();
     expect(Number(runs[0]?.llm_ms)).toBe(150);
     expect(Number(runs[0]?.total_ms)).toBe(150);
-    // ASR для текста не вызывается.
     expect(llm.formatted).toEqual(["  второй   абзац "]);
+    expect(jsonLogsWithoutText("второй абзац")).toBe(true);
   });
 
-  it("ошибка ASR: понятное сообщение, глава не меняется, статус asr-error", async () => {
+  it("ошибка ASR голоса TMA: asr-failed, глава не меняется, статус asr-error", async () => {
     const { author, chapter } = await seed(930_103);
     const asr = createFakeAsr(async () => {
       nowMs += 80;
       throw new TranscriptionError("providers-unavailable");
     });
     const llm = createFakeLlm();
-    const { router } = buildRouter(asr, llm);
+    const dictation = buildDictation(asr, llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleAudio(author, {
+      data: AUDIO_BYTES,
+      mimeType: "audio/ogg",
+      durationSec: 30,
+      uploadMs: 40,
+    });
 
+    expect(result).toEqual({ kind: "asr-failed", ttlHours: 24 });
     expect(await chapterText(author.id)).toBe("Первый абзац.");
     expect(await fragmentsOf(chapter.id)).toHaveLength(0);
-    // LLM не вызывался: расшифровки нет.
     expect(llm.formatted).toEqual([]);
 
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("asr-error");
     expect(Number(runs[0]?.asr_ms)).toBe(80);
     expect(runs[0]?.llm_ms).toBeNull();
-
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain("Не удалось расшифровать голосовое");
-    expect(reply).toContain("хранится 24 ч");
 
     // Аудио сохранено и доступно до TTL: автор может повторить попытку.
     const audio = await app.database.pool.query<{ id: string }>(
@@ -326,105 +253,90 @@ describe("сценарий диктовки (T-009)", () => {
     const audio: AudioService = {
       getForTranscription: async () => ({ kind: "unavailable", reason: "expired" }),
     };
-    const dictation = createTestDictation({
-      app,
-      messaging,
-      logger,
-      asr,
-      llm,
-      audio,
-      clockMs,
-    });
-    const router = createRouter({
-      authors: app.authors,
-      dictation: dictation.service,
-      messaging,
-      logger,
-      tmaPublicUrl: TMA_URL,
-    });
+    const dictation = buildDictation(asr, llm, audio);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleAudio(author, {
+      data: AUDIO_BYTES,
+      mimeType: "audio/ogg",
+      durationSec: 30,
+      uploadMs: 10,
+    });
 
     // Истёкшее аудио не передаётся ни в ASR, ни в LLM, глава не меняется.
+    expect(result).toEqual({
+      kind: "audio-unavailable",
+      reason: "expired",
+    });
     expect(asr.calls).toHaveLength(0);
     expect(llm.formatted).toHaveLength(0);
     expect(await chapterText(author.id)).toBe("Первый абзац.");
-    expect(messaging.lastMessage()?.text).toBe(AUDIO_UNAVAILABLE);
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("asr-error");
     expect(runs[0]?.asr_ms).toBeNull();
   });
 
-  it("ошибка LLM: понятное сообщение, глава и фрагменты не меняются, статус llm-error", async () => {
+  it("ошибка LLM текста: llm-failed, глава и фрагменты не меняются, статус llm-error", async () => {
     const { author, chapter } = await seed(930_104);
-    const asr = createFakeAsr(async () => {
-      nowMs += 60;
-      return { text: "сырая расшифровка", model: "fake-asr" };
-    });
     const llm = createFakeLlm(async () => {
       nowMs += 40;
       throw new PlanningError("timeout");
     });
-    const { router } = buildRouter(asr, llm);
+    const dictation = buildDictation(createFakeAsr(), llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleText(author, "Новый абзац.");
 
+    expect(result).toEqual({ kind: "llm-failed" });
     expect(await chapterText(author.id)).toBe("Первый абзац.");
     expect(await fragmentsOf(chapter.id)).toHaveLength(0);
 
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("llm-error");
-    expect(Number(runs[0]?.asr_ms)).toBe(60);
     expect(Number(runs[0]?.llm_ms)).toBe(40);
-
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain("сервис форматирования недоступен");
-    expect(reply).toContain("Глава не изменилась");
   });
 
-  it("на автора одна диктовка: второе голосовое получает «дождитесь окончания»", async () => {
+  it("на автора одна диктовка: второе сообщение получает busy", async () => {
     const { author, chapter } = await seed(930_105);
-    let releaseAsr: () => void = () => undefined;
-    const asrGate = new Promise<void>((resolve) => {
-      releaseAsr = resolve;
+    let releaseLlm: () => void = () => undefined;
+    const llmGate = new Promise<void>((resolve) => {
+      releaseLlm = resolve;
     });
-    let signalAsrStarted: () => void = () => undefined;
-    const asrStarted = new Promise<void>((resolve) => {
-      signalAsrStarted = resolve;
+    let signalLlmStarted: () => void = () => undefined;
+    const llmStarted = new Promise<void>((resolve) => {
+      signalLlmStarted = resolve;
     });
-    const asr = createFakeAsr(async () => {
-      signalAsrStarted();
-      await asrGate;
-      return { text: "сырая расшифровка", model: "fake-asr" };
+    const llm = createFakeLlm(async () => {
+      signalLlmStarted();
+      await llmGate;
+      return "Первый вариант.";
     });
-    const llm = createFakeLlm(async () => "Первый вариант.");
-    const { router } = buildRouter(asr, llm);
+    const dictation = buildDictation(createFakeAsr(), llm);
 
-    const first = router.handle(voiceEvent(profileOf(author)));
-    await asrStarted;
-    // Пока первая диктовка в ASR, второе сообщение не обрабатывается.
-    await router.handle(voiceEvent(profileOf(author)));
-    expect(messaging.lastMessage()?.text).toBe(DICTATION_BUSY);
+    const first = dictation.handleText(author, "первый текст");
+    await llmStarted;
+    // Пока первая диктовка обрабатывается, вторая не принимается.
+    const second = await dictation.handleText(author, "второй текст");
+    expect(second).toEqual({ kind: "busy" });
 
-    releaseAsr();
-    await first;
+    releaseLlm();
+    const firstResult = await first;
+    expect(firstResult.kind).toBe("saved");
 
     // Текст первой диктовки не перемешался со вторым сообщением.
     expect(await chapterText(author.id)).toBe("Первый абзац.\n\nПервый вариант.");
-    expect(llm.formatted).toEqual(["сырая расшифровка"]);
+    expect(llm.formatted).toEqual(["первый текст"]);
     const fragments = await fragmentsOf(chapter.id);
     expect(fragments).toHaveLength(1);
-    expect(fragments[0]?.source).toBe("voice");
+    expect(fragments[0]?.source).toBe("text");
     // Второе сообщение не создало ни фрагмента, ни прогона.
     expect(await runsOf(author.id)).toHaveLength(1);
+    expect(jsonLogsWithoutText("второй текст")).toBe(true);
   });
 
-  it("без активной главы голосовое откладывается, бот ведёт в TMA", async () => {
+  it("без активной главы текст откладывается до выбора в TMA", async () => {
     const author = await createAuthor(app, 930_106);
     const llm = createFakeLlm(async () => "Текст без главы.");
-    const { dictation } = buildRouter(createFakeAsr(), llm);
+    const dictation = buildDictation(createFakeAsr(), llm);
 
-    // Текст из TMA идёт тем же сервисом: без активной главы он откладывается.
     await dictation.handleText(author, "Текст без главы.");
 
     // Текст прошёл нормализацию и сохранён в pending_dictations, а не потерян.
@@ -466,7 +378,7 @@ describe("сценарий диктовки (T-009)", () => {
     await app.chapters.setActiveChapter(author.id, firstChapter.id);
 
     const llm = createFakeLlm(async (raw) => raw.trim());
-    const { dictation } = buildRouter(createFakeAsr(), llm);
+    const dictation = buildDictation(createFakeAsr(), llm);
     await dictation.handleText(author, "Новая диктовка.");
 
     expect(await chapterText(author.id)).toBe(
@@ -481,11 +393,11 @@ describe("сценарий диктовки (T-009)", () => {
 
     // Чужой автор текст в главу владельца не добавляет.
     const stranger = await seed(930_108, "Текст чужой книги.");
-    const strangerHarness = buildRouter(
+    const strangerDictation = buildDictation(
       createFakeAsr(),
       createFakeLlm(async () => "Чужой текст."),
     );
-    await strangerHarness.dictation.handleText(stranger.author, "Чужой текст.");
+    await strangerDictation.handleText(stranger.author, "Чужой текст.");
 
     expect(await chapterText(author.id)).toBe(
       "Текст первой книги.\n\nНовая диктовка.",
@@ -496,53 +408,13 @@ describe("сценарий диктовки (T-009)", () => {
     expect(await fragmentsOf(firstChapter.id)).toHaveLength(1);
   });
 
-  it("голос TMA: handleAudio сохраняет ASR-текст без LLM и не меняет главу", async () => {
-    const { author, book, chapter } = await seed(930_109, "Исходный текст.");
-    const asr = createFakeAsr(async () => ({
-      text: "распознанная речь",
-      model: "fake-asr",
-    }));
-    const llm = createFakeLlm(async () => {
-      throw new Error("LLM не должен вызываться для голоса TMA");
-    });
-    const { dictation } = buildRouter(asr, llm);
-
-    const result = await dictation.handleAudio(author, {
-      data: new Uint8Array([1, 2, 3]),
-      mimeType: "audio/webm",
-      durationSec: 15,
-      uploadMs: 7,
-    });
-
-    expect(result.kind).toBe("recognized");
-    if (result.kind !== "recognized") {
-      throw new Error("ожидался recognized");
-    }
-    expect(result.text.rawText).toBe("распознанная речь");
-    expect(result.text.state).toBe("unconfirmed");
-    expect(result.text.formatStatus).toBe("idle");
-    expect(result.text.targetBookId).toBe(book.id);
-    expect(result.text.targetChapterId).toBe(chapter.id);
-    expect(result.target).toMatchObject({
-      bookId: book.id,
-      chapterId: chapter.id,
-      chapterTitle: "Глава 1",
-    });
-    // LLM не вызывался, глава и журнал фрагментов не тронуты, pending пуст.
-    expect(llm.formatted).toEqual([]);
-    expect(await chapterText(author.id)).toBe("Исходный текст.");
-    expect(await fragmentsOf(chapter.id)).toHaveLength(0);
-    const pendingRows = await app.database.pool.query<{ n: number }>(
-      "select count(*)::int as n from pending_dictations where author_id = $1",
-      [author.id],
+  /** В логи не попадают ни текст рукописи, ни расшифровка, ни содержимое аудио. */
+  function jsonLogsWithoutText(secret: string): boolean {
+    const dump = JSON.stringify(logger.entries);
+    return (
+      !dump.includes(secret) &&
+      !dump.includes("Первый абзац") &&
+      !dump.includes(AUDIO_MARKER)
     );
-    expect(pendingRows.rows[0]?.n).toBe(0);
-
-    const runs = await runsOf(author.id);
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe("recognized");
-    expect(runs[0]?.asr_ms).not.toBeNull();
-    expect(runs[0]?.llm_ms).toBeNull();
-    expect(Number(runs[0]?.download_ms)).toBe(7);
-  });
+  }
 });

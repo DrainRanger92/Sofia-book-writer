@@ -42,10 +42,7 @@ import {
   testConfig,
   type TestServer,
 } from "./helpers/http.js";
-import {
-  createCapturingLogger,
-  createFakeMessagingPort,
-} from "./helpers/messaging.js";
+import { createCapturingLogger } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
 const NOW_MS = 1_830_000_000_000;
@@ -122,12 +119,10 @@ describe("HTTP API применения, отказа и отмены правк
     const llm = (options.llm ?? planner()) as FakeLlm;
     const edits = createTestEditService({
       app,
-      messaging: createFakeMessagingPort(),
       logger: logs,
       llm,
       ...(options.chapters === undefined ? {} : { chapters: options.chapters }),
       now: () => new Date(NOW_MS),
-      clockMs: () => NOW_MS,
     }).service;
     return { app, logs, llm, edits, uploadDir };
   }

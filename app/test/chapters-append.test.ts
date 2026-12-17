@@ -7,7 +7,7 @@ import type { Author, Chapter } from "../src/domain/types.js";
 import { CHAPTER_BUSY_MESSAGE, describeHttpError } from "../src/http/api/errors.js";
 import { createChapterService, type ChapterService } from "../src/services/chapters.js";
 import { createTestDictation } from "./helpers/dictation.js";
-import { createFakeMessagingPort, createSilentLogger } from "./helpers/messaging.js";
+import { createSilentLogger } from "./helpers/messaging.js";
 import {
   createAuthor,
   createTestApp,
@@ -232,7 +232,6 @@ describe("дописывание главы (CAS и семантика appendFra
     const services: TestServices = { ...app, chapters: busy };
     const dictation = createTestDictation({
       app: services,
-      messaging: createFakeMessagingPort(),
       logger: createSilentLogger(),
     }).service;
 
@@ -270,7 +269,6 @@ describe("дописывание главы (CAS и семантика appendFra
     };
     const dictation = createTestDictation({
       app: services,
-      messaging: createFakeMessagingPort(),
       logger: createSilentLogger(),
     }).service;
 

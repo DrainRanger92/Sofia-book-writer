@@ -10,7 +10,8 @@ description: Исторический паттерн пошагового inline
 T-017 спеки 003 удалил из бота команды и inline-меню: файлы
 `adapters/telegram/callback-data.ts` и `keyboards.ts` удалены, `texts.ts`
 сокращён до входа в TMA, `services/router.ts` — тонкий bot-router (`/start`,
-`/help`, подсказки и голосовой fallback). Любой старый callback
+`/help`, подсказки; голосовой fallback удалён в T-007 — голосовые бот
+игнорирует, ADR-055). Любой старый callback
 (`book:switch`, `ch:*`, `edit:*`, `exp:*`, `menu:*`) получает ответ-подсказку,
 не заводит автора и не вызывает сервисы. Меню экспорта
 `exp:b → exp:wb|exp:cl → exp:c → exp:f` и «❌ Отмена» (`exp:x`) тоже удалены:

@@ -9,7 +9,6 @@ import {
   GROQ_ASR_ENDPOINT,
   GROQ_ASR_MODEL,
 } from "../src/adapters/groq/asr.js";
-import { transcriptionFailedText } from "../src/adapters/telegram/texts.js";
 import { loadConfig } from "../src/config.js";
 import type { AudioFile } from "../src/domain/audio.js";
 import { TranscriptionError } from "../src/domain/errors.js";
@@ -802,7 +801,7 @@ describe("AsrPort: fallback Groq", () => {
     expect(new Uint8Array(await (file as Blob).arrayBuffer())).toEqual(AUDIO_BYTES);
   });
 
-  it("без GROQ_API_KEY fallback отключён: TranscriptionError и понятный текст", async () => {
+  it("без GROQ_API_KEY fallback отключён: TranscriptionError", async () => {
     const { asr, fake, logger } = buildAdapter({
       responders: [() => jsonResponse(401, {})],
       geminiApiKey: GEMINI_KEY,
@@ -818,10 +817,6 @@ describe("AsrPort: fallback Groq", () => {
       provider: "gemini",
       reason: "no-api-key",
     });
-
-    const message = transcriptionFailedText(24);
-    expect(message).toContain("расшифровать");
-    expect(message).toContain("24 ч");
   });
 
   it("если оба провайдера недоступны — TranscriptionError, аудио под TTL", async () => {

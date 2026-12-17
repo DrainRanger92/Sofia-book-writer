@@ -1,5 +1,6 @@
 /**
  * Приём аудио из WebView для TMA (T-010, T-011): заголовки и тело запроса.
+ * Голосовые в чате бота не принимаются: бот их игнорирует (007/T-007).
  *
  * Диктовка и правка голосом получают аудио одинаково: `Content-Type`
  * (`audio/webm|audio/mp4|audio/ogg`, параметры `codecs` отбрасываются) и
@@ -17,10 +18,9 @@ import {
 } from "../../api/contracts.js";
 import { normalizeAudioMimeType } from "../../domain/audio.js";
 import type { AudioUploadInput } from "../../services/intake.js";
-import type { AudioIntakeRejection, VoiceIntakeRejection } from "../../services/dictation.js";
+import type { AudioIntakeRejection } from "../../services/dictation.js";
 import {
   ApiError,
-  AUDIO_UPLOAD_FAILED_MESSAGE,
   INTERNAL_ERROR_MESSAGE,
   PAYLOAD_TOO_LARGE_MESSAGE,
 } from "./errors.js";
@@ -47,32 +47,22 @@ export async function readAudioUpload(
 }
 
 /**
- * Отказы входного слоя аудио (загрузка TMA и голосовое бота) → HTTP: лимиты
- * `400`/`413` с русским текстом, сбой записи — `500`. Неизвестный вариант не
- * роняет запрос: клиент получает общий отказ, детали остаются в логах сервиса.
+ * Отказы входного слоя аудио (загрузка TMA) → HTTP: лимиты `400`/`413` с
+ * русским текстом, сбой записи — `500`. Неизвестный вариант не роняет запрос:
+ * клиент получает общий отказ, детали остаются в логах сервиса.
  */
-export function audioIntakeError(
-  kind: AudioIntakeRejection["kind"] | VoiceIntakeRejection["kind"],
-): ApiError {
+export function audioIntakeError(kind: AudioIntakeRejection["kind"]): ApiError {
   switch (kind) {
     case "audio-too-long":
-    case "voice-too-long":
       return new ApiError(400, "validation_error", AUDIO_DURATION_MESSAGE);
     case "audio-too-large":
-    case "voice-too-large":
       return new ApiError(413, "payload_too_large", PAYLOAD_TOO_LARGE_MESSAGE);
     case "audio-unsupported-mime":
       return new ApiError(400, "validation_error", AUDIO_MIME_MESSAGE);
     case "audio-empty":
       return new ApiError(400, "validation_error", AUDIO_EMPTY_MESSAGE);
     case "audio-not-stored":
-    case "voice-not-stored":
       return new ApiError(500, "internal_error", INTERNAL_ERROR_MESSAGE);
-    case "voice-missing-file":
-    case "voice-download-failed":
-      // Скачивание из Telegram: в HTTP-пути не выполняется, но отказ должен быть
-      // понятным — это ошибка получения аудио, а не клиента.
-      return new ApiError(502, "audio_failed", AUDIO_UPLOAD_FAILED_MESSAGE);
   }
 }
 

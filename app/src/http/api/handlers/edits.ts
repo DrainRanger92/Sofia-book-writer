@@ -135,7 +135,7 @@ async function proposeTextEdit(
 
 /**
  * `POST /api/edits/audio`: инструкция голосом. Заголовки проверяются до чтения
- * тела, аудио проходит тот же ASR, что и голосовое бота.
+ * тела, аудио проходит ASR и планирование правки активной главы.
  */
 async function proposeAudioEdit(
   edits: EditService,
@@ -223,7 +223,6 @@ function proposedResponse(result: EditUploadProposeResult): ApiResponse {
       throw new ApiError(502, "asr_failed", ASR_FAILED_MESSAGE);
     case "audio-unavailable":
       throw new ApiError(409, "audio_unavailable", AUDIO_UNAVAILABLE_MESSAGE);
-    case "voice-rejected":
     case "audio-rejected":
       throw audioIntakeError(result.reason.kind);
   }

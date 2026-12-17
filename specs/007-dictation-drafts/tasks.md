@@ -161,11 +161,9 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - `web/src/screens/DraftsScreen.test.tsx` покрывает список и статусы, раскрытие длинного текста, выбор главы и подтверждение, форматирование/повтор, черновик, удаление, пустое состояние, ошибку с повтором, `404`, опрос и отсутствие `initData` в DOM/консоли; `web/src/test/ui-gates.test.tsx` обновлён под семь экранов (добавлен `DraftsScreen`, его компонентные тесты и состояния), `routes.test.tsx` проверяет новый маршрут
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/web/src/paths.ts`, `routes.tsx`, `screens/DraftsScreen.tsx`, `api/dictation-texts.ts`, `api/context.tsx`, навигационными экранами и CSS/тестами `app/web/`; серверный код и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-007: Удаление голосового fallback бота
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-005
 - размер: M
 
@@ -186,6 +184,8 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - `GET /api/session`, `botUsername`/`publicUrl`, `/start` с кнопкой «Открыть TMA», `/help`, меню-кнопка и безопасный no-op для старых callback/текста работают как прежде; `TELEGRAM_BOT_USERNAME` остаётся в конфиге и серверном контракте, TMA ссылку на бота не использует
 - Обновлены тесты и фейки, затронутые удалением: `app/test/audio-intake.test.ts`, `dictation.test.ts`, `pending-dictation.test.ts`, `dictation-quota.test.ts`, `telegram-messaging.test.ts`, `e2e.test.ts`, `web/src/test/e2e-bot.test.tsx`, `test/helpers/*`; тесты проверяют, что голосовое в боте не создаёт автора/аудио/записей и не вызывает ответа, а текстовая диктовка TMA и остальные сценарии не регрессируют
 - В логах бота нет текста, `file_id`, `initData` и секретов; `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/services/router.ts`, `app/src/services/intake.ts`, `app/src/services/dictation.ts`, `app/src/services/edits.ts`, `app/src/adapters/telegram/{texts,messaging}.ts`, `app/src/ports/messaging.ts`, `app/src/index.ts`, `app/src/http/server.ts` (при необходимости типов) и тестами; защищённые пути не тронуты
+
+## Бэклог
 
 ### T-008: Сквозные e2e, изоляция и регрессии нового сценария диктовки и черновиков
 - тип: app

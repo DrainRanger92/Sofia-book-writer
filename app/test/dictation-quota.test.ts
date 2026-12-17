@@ -1,37 +1,23 @@
 /**
- * Диктовка при исчерпанной дневной квоте Gemini (T-034).
+ * Диктовка при исчерпанной дневной квоте LLM (T-034, 007/T-005, 007/T-007).
  *
- * Сеть, токены и живой Postgres не нужны: `pg-mem`, фейковые ASR/LLM/Telegram
- * и управляемые часы. Проверяется, что при `PlanningError("quota-exhausted")`
- * в главу или `pending_dictations` попадает именно сырая расшифровка ASR либо
- * исходный текст (а не пустая строка и не тело ошибки), что глава занята/удалена
- * не теряет текст, а остальные ошибки LLM по-прежнему дают `llm-failed` и не
- * меняют главу.
+ * Сеть, токены и живой Postgres не нужны: `pg-mem`, фейковые ASR/LLM и
+ * управляемые часы. Проверяется, что при `PlanningError("quota-exhausted")`
+ * текстовая диктовка TMA сохраняет исходный текст без форматирования в главу
+ * или `pending_dictations` (а не пустую строку и не тело ошибки), голос TMA
+ * LLM не вызывает вовсе, глава занята/удалена не теряет текст, а остальные
+ * ошибки LLM по-прежнему дают `llm-failed` и не меняют главу.
  */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  DICTATION_EMPTY,
-  FORMATTING_FAILED,
-  OPEN_TMA_BUTTON,
-  PENDING_OPEN_TMA,
-  unformattedPendingText,
-  unformattedSavedText,
-} from "../src/adapters/telegram/texts.js";
-import {
   ChapterBusyError,
   NotFoundError,
   PlanningError,
 } from "../src/domain/errors.js";
-import type {
-  Author,
-  AuthorProfile,
-  Book,
-  Chapter,
-  IncomingEvent,
-} from "../src/domain/types.js";
+import type { Author, Book, Chapter } from "../src/domain/types.js";
 import {
   formatLatencyReport,
   latencySampleFromRow,
@@ -41,7 +27,6 @@ import type { AsrPort } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import type { ChapterService } from "../src/services/chapters.js";
 import type { DictationService } from "../src/services/dictation.js";
-import { createRouter, type Router } from "../src/services/router.js";
 import { runNpmScript } from "./helpers/migrate-command.js";
 import {
   createFakeAsr,
@@ -49,11 +34,7 @@ import {
   createTestDictation,
   type TestDictation,
 } from "./helpers/dictation.js";
-import {
-  createCapturingLogger,
-  createFakeMessagingPort,
-  type FakeMessagingPort,
-} from "./helpers/messaging.js";
+import { createCapturingLogger } from "./helpers/messaging.js";
 import {
   createAuthor,
   createTestApp,
@@ -61,12 +42,9 @@ import {
   type TestServices,
 } from "./helpers/services.js";
 
-const CHAT_ID = 950_001;
-const TMA_URL = "https://tma.example.com";
 const BASE_TIME = new Date("2026-12-14T10:00:00.000Z");
 const TTL_MINUTES = 60;
 const RAW_TRANSCRIPT = "ну вот сырая расшифровка без пунктуации";
-const RAW_TRANSCRIPT_WORDS = 6;
 const RAW_TEXT = "  исходный текст без форматирования  ";
 const RAW_TEXT_WORDS = 4;
 
@@ -93,43 +71,18 @@ interface PendingRow {
   consumed_at: Date | string | null;
 }
 
-function profileOf(author: Author): AuthorProfile {
-  return {
-    telegramId: author.telegramId,
-    username: author.username,
-    firstName: author.firstName,
-  };
-}
-
-function voiceEvent(author: AuthorProfile): IncomingEvent {
-  return {
-    author,
-    chatId: CHAT_ID,
-    text: null,
-    voice: {
-      fileId: "voice-quota",
-      durationSec: 30,
-      mimeType: "audio/ogg",
-      fileSizeBytes: 4,
-    },
-    callback: null,
-  };
-}
-
 function toTime(value: Date | string): Date {
   return value instanceof Date ? value : new Date(value);
 }
 
-describe("диктовка при исчерпанной квоте Gemini (T-034)", () => {
+describe("диктовка при исчерпанной квоте LLM (T-034)", () => {
   let app: TestApp;
-  let messaging: FakeMessagingPort;
   let logger: ReturnType<typeof createCapturingLogger>;
   let nowMs: number;
   let nowDate: Date;
   let fetchSpy: ReturnType<typeof vi.spyOn>;
 
   interface Harness {
-    router: Router;
     dictation: DictationService;
   }
 
@@ -142,7 +95,6 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
   function buildHarness(options: HarnessOptions = {}): Harness {
     const dictation: TestDictation = createTestDictation({
       app: options.services ?? app,
-      messaging,
       logger,
       ...(options.asr === undefined ? {} : { asr: options.asr }),
       ...(options.llm === undefined ? {} : { llm: options.llm }),
@@ -150,14 +102,7 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
       pendingTtlMinutes: TTL_MINUTES,
       clockMs: () => nowMs,
     });
-    const router = createRouter({
-      authors: app.authors,
-      dictation: dictation.service,
-      messaging,
-      logger,
-      tmaPublicUrl: TMA_URL,
-    });
-    return { router, dictation: dictation.service };
+    return { dictation: dictation.service };
   }
 
   async function seed(
@@ -219,13 +164,8 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
     return result.rows;
   }
 
-  function keyboardOf(): { text: string; data?: string; webAppUrl?: string }[] {
-    return (messaging.lastMessage()?.keyboard ?? []).flat();
-  }
-
   beforeEach(async () => {
     app = await createTestApp();
-    messaging = createFakeMessagingPort();
     logger = createCapturingLogger();
     nowMs = 0;
     nowDate = BASE_TIME;
@@ -238,121 +178,6 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
   afterEach(async () => {
     fetchSpy.mockRestore();
     await app.close();
-  });
-
-  it("голос: при квоте сырая расшифровка в активную главу, фрагмент voice и статус unformatted", async () => {
-    const { author, chapter } = await seed(950_101);
-    const asr = createFakeAsr(async () => {
-      nowMs += 100;
-      return { text: RAW_TRANSCRIPT, model: "fake-asr" };
-    });
-    const llm = quotaLlm(45);
-    const { router } = buildHarness({ asr, llm });
-
-    await router.handle(voiceEvent(profileOf(author)));
-
-    expect(await chapterText(chapter.id)).toBe(
-      `Первый абзац.\n\n${RAW_TRANSCRIPT}`,
-    );
-    const fragments = await fragmentsOf(chapter.id);
-    expect(fragments).toHaveLength(1);
-    expect(fragments[0]).toMatchObject({
-      source: "voice",
-      text: RAW_TRANSCRIPT,
-      asr_model: "fake-asr",
-    });
-    expect(fragments[0]?.audio_file_id).not.toBeNull();
-
-    const runs = await runsOf(author.id);
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.status).toBe("unformatted");
-    expect(Number(runs[0]?.asr_ms)).toBe(100);
-    // llmMs фиксирует фактическое время неудачного вызова, а не null.
-    expect(Number(runs[0]?.llm_ms)).toBe(45);
-    expect(Number(runs[0]?.total_ms)).toBe(145);
-    expect(await pendingRows(author.id)).toHaveLength(0);
-    // Форматирование вызывалось для попытки, но его ответа нет: взяли ASR.
-    expect(llm.formatted).toEqual([RAW_TRANSCRIPT]);
-
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toBe(unformattedSavedText(chapter.title, RAW_TRANSCRIPT_WORDS));
-    expect(reply).toContain("Квота Gemini на форматирование исчерпана");
-    expect(reply).toContain("без форматирования");
-    expect(reply).not.toContain(chapter.id);
-    expect(reply).not.toContain(author.id);
-    expect(reply).not.toContain(RAW_TRANSCRIPT);
-    expect(keyboardOf()).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
-
-    // В логах только метаданные: без текста рукописи, расшифровки и тела ошибки.
-    const logDump = JSON.stringify(logger.entries);
-    expect(logDump).not.toContain(RAW_TRANSCRIPT);
-    expect(logDump).not.toContain("Первый абзац");
-    expect(logDump).toContain('"status":"unformatted"');
-    expect(logDump).toContain('"reason":"quota-exhausted"');
-  });
-
-  it("handleVoice при квоте сохраняет сырой текст, а handleAudio — только ASR-текст без LLM", async () => {
-    const { author, chapter } = await seed(950_110);
-    const tmaTranscript = "аудио из TMA без формата";
-    let asrCalls = 0;
-    const asr = createFakeAsr(async () => {
-      asrCalls += 1;
-      return {
-        text: asrCalls === 1 ? RAW_TRANSCRIPT : tmaTranscript,
-        model: "fake-asr",
-      };
-    });
-    const llm = quotaLlm(10);
-    const { dictation } = buildHarness({ asr, llm });
-
-    const voiceResult = await dictation.handleVoice(author, {
-      fileId: "voice-services",
-      durationSec: 30,
-      mimeType: "audio/ogg",
-      fileSizeBytes: 4,
-    });
-    expect(voiceResult).toMatchObject({
-      kind: "saved",
-      formatted: false,
-      reason: "quota-exhausted",
-      addedWords: RAW_TRANSCRIPT_WORDS,
-    });
-
-    const audioResult = await dictation.handleAudio(author, {
-      data: new Uint8Array([1, 2, 3]),
-      mimeType: "audio/webm",
-      durationSec: 12,
-      uploadMs: 5,
-    });
-    expect(audioResult.kind).toBe("recognized");
-    if (audioResult.kind !== "recognized") {
-      throw new Error("ожидался recognized");
-    }
-    expect(audioResult.text.rawText).toBe(tmaTranscript);
-    expect(audioResult.text.state).toBe("unconfirmed");
-    // LLM для голоса TMA не вызывался: вызов был только у голосового бота.
-    expect(llm.formatted).toEqual([RAW_TRANSCRIPT]);
-
-    // В главу попал только голос бота; голос TMA ждёт решения автора.
-    expect(await chapterText(chapter.id)).toBe(
-      `Первый абзац.\n\n${RAW_TRANSCRIPT}`,
-    );
-    expect((await fragmentsOf(chapter.id)).map((row) => row.source)).toEqual([
-      "voice",
-    ]);
-    const texts = await app.database.pool.query<{ raw_text: string; state: string }>(
-      "select raw_text, state from dictation_texts where owner_id = $1",
-      [author.id],
-    );
-    expect(texts.rows).toEqual([
-      { raw_text: tmaTranscript, state: "unconfirmed" },
-    ]);
-    expect((await runsOf(author.id)).map((row) => row.status)).toEqual([
-      "unformatted",
-      "recognized",
-    ]);
   });
 
   it("текст: при квоте исходный текст без форматирования, фрагмент text и статус unformatted", async () => {
@@ -383,43 +208,98 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
     expect(await pendingRows(author.id)).toHaveLength(0);
     // LLM получил исходный текст автора, а не обрезанный ответ модели.
     expect(llm.formatted).toEqual([RAW_TEXT]);
+
+    // В логах только метаданные: без текста рукописи и исходной диктовки.
+    const logDump = JSON.stringify(logger.entries);
+    expect(logDump).not.toContain(RAW_TEXT.trim());
+    expect(logDump).not.toContain("Первый абзац");
+    expect(logDump).toContain('"status":"unformatted"');
+    expect(logDump).toContain('"reason":"quota-exhausted"');
   });
 
-  it("пустая после trim расшифровка ASR при квоте даёт empty-result и не меняет главу", async () => {
+  it("handleAudio при квоте сохраняет только ASR-текст без LLM", async () => {
+    const { author, chapter } = await seed(950_110);
+    const asr = createFakeAsr(async () => {
+      nowMs += 100;
+      return { text: RAW_TRANSCRIPT, model: "fake-asr" };
+    });
+    const llm = quotaLlm(10);
+    const { dictation } = buildHarness({ asr, llm });
+
+    const audioResult = await dictation.handleAudio(author, {
+      data: new Uint8Array([1, 2, 3]),
+      mimeType: "audio/webm",
+      durationSec: 12,
+      uploadMs: 5,
+    });
+    expect(audioResult.kind).toBe("recognized");
+    if (audioResult.kind !== "recognized") {
+      throw new Error("ожидался recognized");
+    }
+    expect(audioResult.text.rawText).toBe(RAW_TRANSCRIPT);
+    expect(audioResult.text.state).toBe("unconfirmed");
+    // LLM для голоса TMA не вызывался, поэтому квота не влияет на результат.
+    expect(llm.formatted).toEqual([]);
+
+    // Глава не изменилась: голос TMA ждёт решения автора.
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragmentsOf(chapter.id)).toHaveLength(0);
+    expect(await pendingRows(author.id)).toHaveLength(0);
+    const texts = await app.database.pool.query<{ raw_text: string; state: string }>(
+      "select raw_text, state from dictation_texts where owner_id = $1",
+      [author.id],
+    );
+    expect(texts.rows).toEqual([
+      { raw_text: RAW_TRANSCRIPT, state: "unconfirmed" },
+    ]);
+    expect((await runsOf(author.id)).map((row) => row.status)).toEqual([
+      "recognized",
+    ]);
+  });
+
+  it("пустая после trim расшифровка ASR даёт empty-result и не меняет главу", async () => {
     const { author, chapter } = await seed(950_103);
     const asr = createFakeAsr(async () => {
       nowMs += 20;
       return { text: "  \n  ", model: "fake-asr" };
     });
     const llm = quotaLlm(15);
-    const { router } = buildHarness({ asr, llm });
+    const { dictation } = buildHarness({ asr, llm });
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleAudio(author, {
+      data: new Uint8Array([1]),
+      mimeType: "audio/ogg",
+      durationSec: 5,
+      uploadMs: 2,
+    });
 
+    expect(result).toEqual({ kind: "empty-result" });
     expect(await chapterText(chapter.id)).toBe("Первый абзац.");
     expect(await fragmentsOf(chapter.id)).toHaveLength(0);
     expect(await pendingRows(author.id)).toHaveLength(0);
     const runs = await runsOf(author.id);
     expect(runs).toHaveLength(1);
     expect(runs[0]?.status).toBe("empty-result");
-    expect(Number(runs[0]?.llm_ms)).toBe(15);
-    expect(messaging.lastMessage()?.text).toBe(DICTATION_EMPTY);
+    // LLM не вызывался: голос TMA сохраняет только распознанный текст.
+    expect(runs[0]?.llm_ms).toBeNull();
+    expect(llm.formatted).toEqual([]);
   });
 
-  it("нет активной главы: при квоте сырой текст уходит в pending с TTL и подсказкой TMA", async () => {
+  it("нет активной главы: при квоте исходный текст уходит в pending с TTL", async () => {
     const author = await createAuthor(app, 950_104);
-    const asr = createFakeAsr(async () => ({
-      text: RAW_TRANSCRIPT,
-      model: "fake-asr",
-    }));
     const llm = quotaLlm(20);
-    const { router } = buildHarness({ asr, llm });
+    const { dictation } = buildHarness({ llm });
 
-    await router.handle(voiceEvent(profileOf(author)));
+    const result = await dictation.handleText(author, "Текст без главы.");
 
+    expect(result).toMatchObject({
+      kind: "pending-saved",
+      formatted: false,
+      reason: "quota-exhausted",
+    });
     const rows = await pendingRows(author.id);
     expect(rows).toHaveLength(1);
-    expect(rows[0]?.text).toBe(RAW_TRANSCRIPT);
+    expect(rows[0]?.text).toBe("Текст без главы.");
     expect(rows[0]?.consumed_at).toBeNull();
     expect(toTime(rows[0]?.expires_at ?? new Date(0)).toISOString()).toBe(
       new Date(BASE_TIME.getTime() + TTL_MINUTES * 60_000).toISOString(),
@@ -427,16 +307,6 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("unformatted");
     expect(Number(runs[0]?.llm_ms)).toBe(20);
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(
-      unformattedPendingText(RAW_TRANSCRIPT_WORDS, TTL_MINUTES),
-    );
-    expect(reply).toContain(PENDING_OPEN_TMA);
-    expect(reply).toContain("Откройте мини-приложение");
-    expect(reply).not.toContain(author.id);
-    expect(keyboardOf()).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
     expect((await app.books.listBooks(author.id)).books).toEqual([]);
   });
 
@@ -478,31 +348,22 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
         throw new ChapterBusyError();
       },
     };
-    const asr = createFakeAsr(async () => ({
-      text: RAW_TRANSCRIPT,
-      model: "fake-asr",
-    }));
     const llm = quotaLlm(35);
-    const { router } = buildHarness({
+    const { dictation } = buildHarness({
       services: { ...app, chapters: busyChapters },
-      asr,
       llm,
     });
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, RAW_TRANSCRIPT);
     expect(await chapterText(chapter.id)).toBe("Исходный текст.");
     expect((await runsOf(author.id))[0]?.status).toBe("unformatted");
     let rows = await pendingRows(author.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.text).toBe(RAW_TRANSCRIPT);
-    expect(messaging.lastMessage()?.text).toContain(
-      unformattedPendingText(RAW_TRANSCRIPT_WORDS, TTL_MINUTES),
-    );
-    expect(messaging.lastMessage()?.text).toContain(PENDING_OPEN_TMA);
 
     // Вторая диктовка до выбора главы: одна запись, текст дописан, TTL продлён.
     nowDate = new Date(BASE_TIME.getTime() + 10 * 60_000);
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, RAW_TRANSCRIPT);
     rows = await pendingRows(author.id);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.text).toBe(`${RAW_TRANSCRIPT}\n\n${RAW_TRANSCRIPT}`);
@@ -531,34 +392,20 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
 
   it("другие ошибки LLM по-прежнему дают llm-failed, не меняют главу и не пишут pending", async () => {
     const { author, chapter } = await seed(950_107);
-    const asr = createFakeAsr(async () => ({
-      text: RAW_TRANSCRIPT,
-      model: "fake-asr",
-    }));
     const llm = createFakeLlm(async () => {
       nowMs += 60;
       throw new PlanningError("timeout");
     });
-    const { router, dictation } = buildHarness({ asr, llm });
+    const { dictation } = buildHarness({ llm });
 
-    await router.handle(voiceEvent(profileOf(author)));
-
+    const textResult = await dictation.handleText(author, "Текст без квоты.");
+    expect(textResult).toEqual({ kind: "llm-failed" });
     expect(await chapterText(chapter.id)).toBe("Первый абзац.");
     expect(await fragmentsOf(chapter.id)).toHaveLength(0);
     expect(await pendingRows(author.id)).toHaveLength(0);
     const runs = await runsOf(author.id);
     expect(runs[0]?.status).toBe("llm-error");
     expect(Number(runs[0]?.llm_ms)).toBe(60);
-    expect(messaging.lastMessage()?.text).toBe(FORMATTING_FAILED);
-
-    const textResult = await dictation.handleText(author, "Текст без квоты.");
-    expect(textResult).toEqual({ kind: "llm-failed" });
-    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
-    expect(await pendingRows(author.id)).toHaveLength(0);
-    expect((await runsOf(author.id)).map((row) => row.status)).toEqual([
-      "llm-error",
-      "llm-error",
-    ]);
   });
 
   it("изоляция авторов: квота одного не трогает чужую главу и чужой pending", async () => {

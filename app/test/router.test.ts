@@ -1,24 +1,21 @@
 /**
- * Контракт нового бота (T-017): вход в TMA и голосовой fallback.
+ * Контракт нового бота (T-017, 007/T-007): только вход в TMA.
  *
  * Проверяются: `/start` с `web_app`-кнопкой и без `TMA_PUBLIC_URL`, `/help` без
  * меню действий, подсказка на неизвестную команду, подсказка на любой старый
- * callback и старый текст без изменения данных, а также голосовое через
- * `IntakeService` → `DictationService` → ASR → LLM → активную главу и pending.
+ * callback и старый текст без изменения данных, а также то, что голосовое
+ * в боте игнорируется: нет автора, скачивания, сервисов, записей и ответа.
  *
- * Сети и токена не нужно: `pg-mem`, фейковые `MessagingPort`, ASR и LLM.
+ * Сети и токена не нужно: `pg-mem`, фейковый `MessagingPort`.
  */
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CALLBACK_HINT,
   OPEN_TMA_BUTTON,
-  PENDING_OPEN_TMA,
   TMA_NOT_CONFIGURED,
   callbackText,
-  dictationSavedText,
   helpText,
-  pendingSavedText,
   startText,
   textNotDictatedText,
   unknownCommandText,
@@ -28,14 +25,8 @@ import type {
   AuthorProfile,
   IncomingEvent,
 } from "../src/domain/types.js";
-import type { DictationService } from "../src/services/dictation.js";
 import type { Logger } from "../src/logging.js";
 import { createRouter, type Router } from "../src/services/router.js";
-import {
-  createFakeAsr,
-  createFakeLlm,
-  createTestDictation,
-} from "./helpers/dictation.js";
 import {
   createCapturingLogger,
   createFakeMessagingPort,
@@ -88,23 +79,8 @@ function callbackEvent(
   };
 }
 
-/** Заглушка диктовки: любой вызов — провал теста «сервисы не вызывались». */
-function createStubDictation(): DictationService {
-  const fail = (): never => {
-    throw new Error("сервис диктовки не должен вызываться");
-  };
-  return {
-    handleVoice: async () => fail(),
-    handleAudio: async () => fail(),
-    handleText: async () => fail(),
-    getPendingState: async () => fail(),
-    applyPending: async () => fail(),
-  };
-}
-
 interface Options {
   tmaPublicUrl?: string | undefined;
-  dictation?: DictationService;
   logger?: Logger;
 }
 
@@ -115,7 +91,6 @@ function buildRouter(
 ): Router {
   return createRouter({
     authors: app.authors,
-    dictation: options.dictation ?? createStubDictation(),
     messaging,
     logger: options.logger ?? createSilentLogger(),
     tmaPublicUrl:
@@ -190,8 +165,6 @@ describe("бот: /start и /help", () => {
     expect(message?.keyboard).toBeUndefined();
     expect(message?.text).toContain(TMA_NOT_CONFIGURED);
     expect(message?.text).toBe(startText(null, false));
-    // Голосовой fallback остаётся доступным и без TMA.
-    expect(message?.text).toContain("Голосовое");
   });
 
   it("повторный /start не создаёт второго автора", async () => {
@@ -212,7 +185,7 @@ describe("бот: /start и /help", () => {
     expect(messaging.sent[0]?.text).toBe(startText(null, true));
   });
 
-  it("/help не показывает меню действий, а объясняет TMA и голосовой fallback", async () => {
+  it("/help не показывает меню действий, а объясняет TMA", async () => {
     const author = await createAuthor(app, 900_104);
 
     await router.handle(textEvent(profileOf(author), "/help"));
@@ -431,7 +404,7 @@ describe("бот: старые callback не вызывают сервисы", (
   });
 });
 
-describe("бот: голосовой fallback", () => {
+describe("бот: голосовое игнорируется", () => {
   let app: TestApp;
   let messaging: FakeMessagingPort;
 
@@ -444,18 +417,50 @@ describe("бот: голосовой fallback", () => {
     await app.close();
   });
 
-  it("голосовое проходит IntakeService → DictationService → активную главу", async () => {
-    const logger = createSilentLogger();
-    const asr = createFakeAsr(async () => ({
-      text: "сырая расшифровка",
-      model: "fake-asr",
-    }));
-    const llm = createFakeLlm(async () => "Второй абзац.");
-    const dictation = createTestDictation({ app, messaging, logger, asr, llm });
-    const router = buildRouter(app, messaging, { dictation: dictation.service });
+  it("голосовое не создаёт автора, файлов и записей, не вызывает порт и не отвечает", async () => {
+    const logger = createCapturingLogger();
+    const router = buildRouter(app, messaging, { logger });
+    const profile: AuthorProfile = {
+      telegramId: 930_001,
+      username: "voice-only",
+      firstName: "Иван",
+    };
 
-    const author = await createAuthor(app, 930_001);
-    const book = await app.books.createBook(author.id, "Роман");
+    await router.handle(voiceEvent(profile));
+
+    expect(await app.authors.findByTelegramId(profile.telegramId)).toBeNull();
+    expect(messaging.sent).toEqual([]);
+    expect(messaging.answered).toEqual([]);
+    expect(messaging.documents).toEqual([]);
+    for (const table of [
+      "authors",
+      "books",
+      "chapters",
+      "audio_files",
+      "fragments",
+      "pending_dictations",
+      "dictation_runs",
+    ]) {
+      const rows = await app.database.pool.query(`select id from ${table}`);
+      expect(rows.rows, table).toEqual([]);
+    }
+    const logged = JSON.stringify(logger.entries);
+    expect(logged).not.toContain("voice-1");
+    expect(logged).not.toContain(profile.username);
+  });
+
+  it("голосовое не меняет активную главу и не отвечает даже при сбое отправки", async () => {
+    const logger = createCapturingLogger();
+    const messaging = createFakeMessagingPort();
+    const fail = (): never => {
+      throw new Error("MessagingPort не должен вызываться");
+    };
+    messaging.sendMessage = fail;
+    messaging.answerCallback = fail;
+    messaging.sendDocument = fail;
+    const router = buildRouter(app, messaging, { logger });
+    const author = await createAuthor(app, 930_002);
+    await app.books.createBook(author.id, "Роман");
     const chapter = await app.chapters.addChapter(author.id, { title: "Глава 1" });
     if (chapter.kind !== "created") {
       throw new Error("глава не создана");
@@ -466,83 +471,37 @@ describe("бот: голосовой fallback", () => {
       "Первый абзац.",
     );
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await expect(router.handle(voiceEvent(profileOf(author)))).resolves.toBeUndefined();
 
-    // ASR получил скачанное аудио, LLM — расшифровку; текст в конце главы.
-    expect(asr.calls).toHaveLength(1);
-    expect(llm.formatted).toEqual(["сырая расшифровка"]);
-    const stored = await app.repositories.chapters.findById(author.id, chapter.chapter.id);
-    expect(stored?.text).toBe("Первый абзац.\n\nВторой абзац.");
-    // Активная книга и глава не изменились: бот не дублирует действия TMA.
-    expect((await app.books.getActiveBook(author.id))?.id).toBe(book.id);
-    expect((await app.chapters.getActiveChapter(author.id))?.id).toBe(chapter.chapter.id);
-
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toBe(dictationSavedText("Глава 1", 2));
-    expect(keyboardOf(messaging)).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
-    expect(messaging.documents).toEqual([]);
-    // Без активной главы ничего не откладывалось.
-    const pending = await app.database.pool.query("select id from pending_dictations");
-    expect(pending.rows).toEqual([]);
-  });
-
-  it("без активной главы текст сохраняется в pending_dictations и бот ведёт в TMA", async () => {
-    const logger = createSilentLogger();
-    const llm = createFakeLlm(async () => "Отложенный текст.");
-    const dictation = createTestDictation({
-      app,
-      messaging,
-      logger,
-      asr: createFakeAsr(),
-      llm,
-      now: () => new Date("2026-12-12T09:00:00.000Z"),
-    });
-    const router = buildRouter(app, messaging, { dictation: dictation.service });
-    const author = await createAuthor(app, 930_002);
-
-    await router.handle(voiceEvent(profileOf(author)));
-
-    const pending = await app.database.pool.query<{ text: string }>(
-      "select text from pending_dictations where author_id = $1",
-      [author.id],
+    const stored = await app.repositories.chapters.findById(
+      author.id,
+      chapter.chapter.id,
     );
-    expect(pending.rows).toEqual([{ text: "Отложенный текст." }]);
-
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(pendingSavedText(2, 60));
-    expect(reply).toContain(PENDING_OPEN_TMA);
-    expect(keyboardOf(messaging)).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
-    expect(llm.formatted).toEqual(["сырая расшифровка"]);
-  });
-
-  it("ошибка скачивания голосового не пишет в pending и объясняется по-русски", async () => {
-    const logger = createSilentLogger();
-    messaging = createFakeMessagingPort({
-      download: async () => {
-        throw new Error("сеть недоступна");
-      },
-    });
-    const dictation = createTestDictation({
-      app,
-      messaging,
-      logger,
-      asr: createFakeAsr(),
-      llm: createFakeLlm(),
-    });
-    const router = buildRouter(app, messaging, { dictation: dictation.service });
-    const author = await createAuthor(app, 930_003);
-
-    await router.handle(voiceEvent(profileOf(author)));
-
-    expect(messaging.lastMessage()?.text).toBe(
-      "Не удалось скачать голосовое сообщение. Попробуйте отправить его ещё раз.",
+    expect(stored?.text).toBe("Первый абзац.");
+    expect(messaging.sent).toEqual([]);
+    expect(messaging.answered).toEqual([]);
+    expect(logger.entries).toEqual([]);
+    const rows = await app.database.pool.query<{ n: number }>(
+      "select count(*)::int as n from dictation_runs",
     );
-    const pending = await app.database.pool.query("select id from pending_dictations");
-    expect(pending.rows).toEqual([]);
+    expect(rows.rows[0]?.n).toBe(0);
+  });
+});
+
+describe("тексты бота не обещают голосовую диктовку в чате", () => {
+  it.each([
+    ["start", startText("Иван", true)],
+    ["start без TMA", startText("Иван", false)],
+    ["help", helpText(true)],
+    ["help без TMA", helpText(false)],
+    ["unknown", unknownCommandText(true)],
+    ["text", textNotDictatedText(true)],
+    ["callback", callbackText(true)],
+  ])("%s: только TMA, без голоса и резервной диктовки", (_name, text) => {
+    expect(text).toMatch(/мини-приложени/iu);
+    expect(text).not.toMatch(/голосов/iu);
+    expect(text).not.toMatch(/резервн/iu);
+    expect(text).not.toContain("pending");
   });
 });
 

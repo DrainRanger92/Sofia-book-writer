@@ -132,8 +132,8 @@ export async function main(): Promise<void> {
     repositories === undefined
       ? undefined
       : createAudioService({ audioFiles: repositories.audioFiles });
-  // Блокировка «одна диктовка на автора» общая для бота и TMA: каналы делят
-  // её в одном процессе, поэтому два одновременных запроса не перемешают текст.
+  // Блокировка «одна диктовка на автора» для HTTP API TMA: одновременные
+  // запросы делят её в одном процессе и не перемешивают текст.
   const dictationInFlight = new Set<string>();
   // Не подтверждённые тексты и черновики (T-002…T-004 спеки 007): очередь
   // форматирования и сервис поверх тех же репозиториев и LLM. В health-only
@@ -158,9 +158,9 @@ export async function main(): Promise<void> {
             ? {}
             : { onFormatRequested: () => formattingQueue.wake() }),
         });
-  // Диктовка TMA (T-010, 007/T-005): то же аудиохранилище, те же ASR/LLM и
-  // главы, что у бота; голос сохраняется только в `dictation_texts`, поэтому
-  // сервису текстов передаётся тот же экземпляр. Вход — сырое тело запроса.
+  // Диктовка TMA (T-010, 007/T-005): те же аудиохранилище, ASR/LLM и главы;
+  // голос сохраняется только в `dictation_texts`, поэтому сервису текстов
+  // передаётся тот же экземпляр. Вход — сырое тело запроса.
   const apiDictation =
     repositories === undefined ||
     audioStorage === undefined ||
@@ -187,8 +187,8 @@ export async function main(): Promise<void> {
           inFlight: dictationInFlight,
           logger,
         });
-  // Правки TMA (T-011): тот же сценарий и те же порты, что у правки голосом в
-  // боте; вход — текст инструкции или сырое аудио из WebView.
+  // Правки TMA (T-011): тот же сценарий и те же порты; вход — текст
+  // инструкции или сырое аудио из WebView.
   const apiEdits =
     repositories === undefined ||
     audioStorage === undefined ||
@@ -287,17 +287,7 @@ export async function main(): Promise<void> {
   // секретов.
   const plan = planStartup(config);
   let bot: TelegramBotHandle | undefined;
-  if (
-    plan.mode === "bot" &&
-    repositories !== undefined &&
-    transactions !== undefined &&
-    audioStorage !== undefined &&
-    audio !== undefined &&
-    authors !== undefined &&
-    books !== undefined &&
-    chapters !== undefined &&
-    apiDictationTexts !== undefined
-  ) {
+  if (plan.mode === "bot" && authors !== undefined) {
     bot = createTelegramBot({
       token: plan.token,
       logger,
@@ -305,37 +295,15 @@ export async function main(): Promise<void> {
       ...(config.tmaPublicUrl === undefined
         ? {}
         : { menuButtonUrl: config.tmaPublicUrl }),
-      routerFactory: (messaging) => {
-        const botIntake = createIntakeService({
-          audioFiles: repositories.audioFiles,
-          storage: audioStorage,
-          messaging,
-          logger,
-          audioTtlHours: config.audioTtlHours,
-        });
-        // T-017: в боте остались вход в TMA и голосовой fallback; книги, главы,
-        // диктовка текстом, правки и экспорт живут в мини-приложении.
-        return createRouter({
+      // T-017, 007/T-007: в боте остался только вход в TMA, голосовые
+      // игнорируются; книги, главы, диктовка, правки и экспорт живут в TMA.
+      routerFactory: (messaging) =>
+        createRouter({
           authors,
-          dictation: createDictationService({
-            intake: botIntake,
-            audio,
-            asr,
-            llm,
-            chapters,
-            dictationTexts: apiDictationTexts,
-            fragments: repositories.fragments,
-            runs: repositories.dictationRuns,
-            pending: repositories.pendingDictations,
-            pendingTtlMinutes: config.pendingTtlMinutes,
-            inFlight: dictationInFlight,
-            logger,
-          }),
           messaging,
           logger,
           tmaPublicUrl: config.tmaPublicUrl,
-        });
-      },
+        }),
     });
     bot.start();
     logger.info("режим запуска: long polling", { mode: "bot" });

@@ -522,7 +522,7 @@ describe("TMA: API книг", () => {
       expect(second.book.id).not.toBe(first.book.id);
     });
 
-    it("голосовое бота попадает в главу книги, активной в TMA", async () => {
+    it("голосовое бота игнорируется и не меняет главу активной книги", async () => {
       const first = await readContract(
         bookResponseSchema,
         await postBooks(server, { title: "Первая" }, { key: randomUUID() }),
@@ -536,19 +536,16 @@ describe("TMA: API книг", () => {
       if (chapter.kind !== "created") {
         throw new Error("глава не создана");
       }
+      await app.repositories.chapters.appendText(
+        alice.id,
+        chapter.chapter.id,
+        "Исходный текст.",
+      );
 
       const messaging = createFakeMessagingPort();
       const logger = createSilentLogger();
-      const dictation = createTestDictation({
-        app,
-        messaging,
-        logger,
-        asr: createFakeAsr(),
-        llm: createFakeLlm(async () => "Новая мысль."),
-      });
       const router = createRouter({
         authors: app.authors,
-        dictation: dictation.service,
         messaging,
         logger,
         tmaPublicUrl: TEST_PUBLIC_URL,
@@ -572,8 +569,13 @@ describe("TMA: API книг", () => {
         alice.id,
         chapter.chapter.id,
       );
-      expect(stored?.text).toBe("Новая мысль.");
-      expect(messaging.lastMessage()?.text).toContain("«Глава первой»");
+      expect(stored?.text).toBe("Исходный текст.");
+      expect(messaging.sent).toEqual([]);
+      expect(messaging.answered).toEqual([]);
+      expect(messaging.documents).toEqual([]);
+      expect(
+        await app.repositories.pendingDictations.findLatestUnconsumed(alice.id),
+      ).toBeNull();
     });
 
     it("новая диктовка попадает в главу активной книги", async () => {
@@ -603,7 +605,6 @@ describe("TMA: API книг", () => {
       const logger = createSilentLogger();
       const dictation = createTestDictation({
         app,
-        messaging: createFakeMessagingPort(),
         logger,
       });
       const result = await dictation.service.handleText(alice, "Новая мысль.");

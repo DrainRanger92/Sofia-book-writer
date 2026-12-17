@@ -1,23 +1,16 @@
 /**
- * Отложенная расшифровка (T-019) после T-017: бот больше не показывает книги и
- * главы кнопками. Голосовое без активной главы сохраняется в `pending_dictations`,
- * автор получает подсказку открыть TMA, а применением текста управляет сервис
+ * Отложенная расшифровка (T-019) после T-017 и 007/T-007: бот не показывает
+ * книги и главы кнопками и не принимает голосовые. Текст без активной главы
+ * сохраняется в `pending_dictations`, а применением текста управляет сервис
  * (его вызывает HTTP API мини-приложения).
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  OPEN_TMA_BUTTON,
-  PENDING_OPEN_TMA,
-  callbackText,
-  pendingSavedText,
-} from "../src/adapters/telegram/texts.js";
+import { callbackText } from "../src/adapters/telegram/texts.js";
 import type { Author, AuthorProfile, Book, Chapter, IncomingEvent } from "../src/domain/types.js";
-import type { AsrPort } from "../src/ports/asr.js";
 import type { LlmPort } from "../src/ports/llm.js";
 import type { DictationService } from "../src/services/dictation.js";
 import { createRouter, type Router } from "../src/services/router.js";
 import {
-  createFakeAsr,
   createFakeLlm,
   createTestDictation,
   type TestDictation,
@@ -61,21 +54,6 @@ function profileOf(author: Author): AuthorProfile {
   };
 }
 
-function voiceEvent(author: AuthorProfile): IncomingEvent {
-  return {
-    author,
-    chatId: CHAT_ID,
-    text: null,
-    voice: {
-      fileId: "voice-pending",
-      durationSec: 30,
-      mimeType: "audio/ogg",
-      fileSizeBytes: 4,
-    },
-    callback: null,
-  };
-}
-
 function callbackEvent(
   author: AuthorProfile,
   data: string,
@@ -104,15 +82,10 @@ describe("отложенная расшифровка (T-019)", () => {
     dictation: DictationService;
   }
 
-  function buildRouter(
-    asr: AsrPort = createFakeAsr(),
-    llm: LlmPort = createFakeLlm(),
-  ): Harness {
+  function buildHarness(llm: LlmPort = createFakeLlm()): Harness {
     const dictation: TestDictation = createTestDictation({
       app,
-      messaging,
       logger,
-      asr,
       llm,
       now,
       pendingTtlMinutes: TTL_MINUTES,
@@ -120,7 +93,6 @@ describe("отложенная расшифровка (T-019)", () => {
     });
     const router = createRouter({
       authors: app.authors,
-      dictation: dictation.service,
       messaging,
       logger,
       tmaPublicUrl: TMA_URL,
@@ -174,10 +146,6 @@ describe("отложенная расшифровка (T-019)", () => {
     return result.rows.length;
   }
 
-  function keyboardOf(): { text: string; data?: string; webAppUrl?: string }[] {
-    return (messaging.lastMessage()?.keyboard ?? []).flat();
-  }
-
   beforeEach(async () => {
     app = await createTestApp();
     messaging = createFakeMessagingPort();
@@ -189,19 +157,15 @@ describe("отложенная расшифровка (T-019)", () => {
     await app.close();
   });
 
-  it("без активной книги голосовое откладывается с TTL и бот ведёт в TMA", async () => {
+  it("без активной книги текст откладывается с TTL", async () => {
     const { author } = await seed(940_101);
     // Книга и глава есть, но активная книга сброшена — выбирать нужно заново.
     await app.repositories.books.setActiveBookId(author.id, null);
 
-    const asr = createFakeAsr(async () => ({
-      text: "сырая расшифровка",
-      model: "fake-asr",
-    }));
     const llm = createFakeLlm(async () => "  Отложенный текст.  ");
-    const { router } = buildRouter(asr, llm);
+    const { dictation } = buildHarness(llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, "Отложенный текст.");
 
     const rows = await pendingRows(author.id);
     expect(rows).toHaveLength(1);
@@ -209,62 +173,43 @@ describe("отложенная расшифровка (T-019)", () => {
     if (row === undefined) {
       throw new Error("отложенная расшифровка не сохранена");
     }
-    // Хранится отформатированный текст, а не сырая расшифровка.
+    // Хранится отформатированный текст.
     expect(row.text).toBe("Отложенный текст.");
     expect(row.consumed_at).toBeNull();
     expect(toTime(row.created_at).toISOString()).toBe(BASE_TIME.toISOString());
     expect(toTime(row.expires_at).toISOString()).toBe(
       new Date(BASE_TIME.getTime() + TTL_MINUTES * 60_000).toISOString(),
     );
-
-    const message = messaging.lastMessage();
-    expect(message?.text).toContain(pendingSavedText(2, TTL_MINUTES));
-    expect(message?.text).toContain(PENDING_OPEN_TMA);
-    // Кнопок выбора книги и главы больше нет: только вход в TMA.
-    expect(keyboardOf()).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
     expect(await app.chapters.getActiveChapter(author.id)).toBeNull();
-    // ASR получил аудио и вернул текст, который прошёл форматирование.
-    expect(asr.calls).toHaveLength(1);
-    expect(llm.formatted).toEqual(["сырая расшифровка"]);
+    expect(llm.formatted).toEqual(["Отложенный текст."]);
   });
 
-  it("без книг расшифровка сохраняется и бот подсказывает открыть TMA", async () => {
+  it("без книг текст сохраняется в pending", async () => {
     const author = await createAuthor(app, 940_102);
     const llm = createFakeLlm(async () => "Текст без книги.");
-    const { router } = buildRouter(createFakeAsr(), llm);
+    const { dictation } = buildHarness(llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, "Текст без книги.");
 
     expect((await pendingRows(author.id)).map((row) => row.text)).toEqual([
       "Текст без книги.",
     ]);
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(pendingSavedText(3, TTL_MINUTES));
-    expect(reply).toContain(PENDING_OPEN_TMA);
-    expect(keyboardOf()).toEqual([
-      { text: OPEN_TMA_BUTTON, webAppUrl: TMA_URL },
-    ]);
-    // Книг и глав бот не создаёт: это делает мини-приложение.
+    // Книг и глав сервис не создаёт: это делает мини-приложение.
     expect((await app.books.listBooks(author.id)).books).toEqual([]);
   });
 
-  it("без активной главы показывает подсказку TMA и не меняет главу", async () => {
+  it("без активной главы текст ждёт выбора и не меняет главу", async () => {
     const { author, book, chapter } = await seed(940_103);
     await app.repositories.chapters.setActiveChapterId(author.id, book.id, null);
 
     const llm = createFakeLlm(async () => "Текст в ожидании главы.");
-    const { router } = buildRouter(createFakeAsr(), llm);
+    const { dictation } = buildHarness(llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, "Текст в ожидании главы.");
 
     expect((await pendingRows(author.id)).map((row) => row.text)).toEqual([
       "Текст в ожидании главы.",
     ]);
-    const message = messaging.lastMessage();
-    expect(message?.text).toContain(pendingSavedText(4, TTL_MINUTES));
-    expect(message?.text).toContain(PENDING_OPEN_TMA);
     expect(await chapterText(chapter.id)).toBe("");
   });
 
@@ -272,15 +217,11 @@ describe("отложенная расшифровка (T-019)", () => {
     const { author, book, chapter } = await seed(940_104, { text: "Первый абзац." });
     await app.repositories.books.setActiveBookId(author.id, null);
 
-    const asr = createFakeAsr(async () => ({
-      text: "сырая расшифровка",
-      model: "fake-asr",
-    }));
     const llm = createFakeLlm(async () => "Отложенный текст.");
-    const { router, dictation } = buildRouter(asr, llm);
+    const { dictation } = buildHarness(llm);
 
-    // Голосовое без активной книги: текст сохранён, применить его может TMA.
-    await router.handle(voiceEvent(profileOf(author)));
+    // Текст без активной книги сохранён, применить его может TMA.
+    await dictation.handleText(author, "Отложенный текст.");
     const before = (await pendingRows(author.id))[0];
     if (before === undefined) {
       throw new Error("pending не создан");
@@ -328,8 +269,8 @@ describe("отложенная расшифровка (T-019)", () => {
     await app.repositories.chapters.setActiveChapterId(author.id, book.id, null);
 
     const llm = createFakeLlm(async () => "Просроченный текст.");
-    const { router, dictation } = buildRouter(createFakeAsr(), llm);
-    await router.handle(voiceEvent(profileOf(author)));
+    const { dictation } = buildHarness(llm);
+    await dictation.handleText(author, "Просроченный текст.");
 
     // Часы ушли за TTL: текст больше не применяется.
     nowDate = new Date(BASE_TIME.getTime() + (TTL_MINUTES + 1) * 60_000);
@@ -349,7 +290,7 @@ describe("отложенная расшифровка (T-019)", () => {
   it("getPendingState сообщает об истечении один раз и закрывает запись", async () => {
     const author = await createAuthor(app, 940_112);
     const llm = createFakeLlm(async () => "Просроченный текст.");
-    const { dictation } = buildRouter(createFakeAsr(), llm);
+    const { dictation } = buildHarness(llm);
 
     await dictation.handleText(author, "Просроченный текст.");
     nowDate = new Date(BASE_TIME.getTime() + (TTL_MINUTES + 1) * 60_000);
@@ -369,12 +310,12 @@ describe("отложенная расшифровка (T-019)", () => {
   it("вторая диктовка без выбора дописывается к ожидающей и продлевает TTL", async () => {
     const author = await createAuthor(app, 940_110);
     const llm = createFakeLlm(async (raw) => raw.trim());
-    const { router } = buildRouter(createFakeAsr(), llm);
+    const { dictation } = buildHarness(llm);
 
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, "Первая мысль.");
     // Вторая диктовка приходит позже, но активной главы всё ещё нет.
     nowDate = new Date(BASE_TIME.getTime() + 10 * 60_000);
-    await router.handle(voiceEvent(profileOf(author)));
+    await dictation.handleText(author, "Вторая мысль.");
 
     const rows = await pendingRows(author.id);
     expect(rows).toHaveLength(1);
@@ -383,12 +324,9 @@ describe("отложенная расшифровка (T-019)", () => {
       throw new Error("отложенная расшифровка не сохранена");
     }
     // Политика: текст не теряется и не создаёт вторую запись, TTL продлён.
-    expect(row.text).toBe("сырая расшифровка\n\nсырая расшифровка");
+    expect(row.text).toBe("Первая мысль.\n\nВторая мысль.");
     expect(toTime(row.expires_at).toISOString()).toBe(
       new Date(nowDate.getTime() + TTL_MINUTES * 60_000).toISOString(),
-    );
-    expect(messaging.lastMessage()?.text).toContain(
-      pendingSavedText(4, TTL_MINUTES),
     );
   });
 
@@ -397,8 +335,8 @@ describe("отложенная расшифровка (T-019)", () => {
     await app.repositories.books.setActiveBookId(author.id, null);
 
     const llm = createFakeLlm(async () => "Не потерянный текст.");
-    const { router, dictation } = buildRouter(createFakeAsr(), llm);
-    await router.handle(voiceEvent(profileOf(author)));
+    const { dictation } = buildHarness(llm);
+    await dictation.handleText(author, "Не потерянный текст.");
 
     const originalAppend = app.chapters.appendToChapter.bind(app.chapters);
     let failNextAppend = true;
@@ -433,8 +371,8 @@ describe("отложенная расшифровка (T-019)", () => {
     const owner = await seed(940_106, { text: "Текст владельца." });
     await app.repositories.books.setActiveBookId(owner.author.id, null);
     const llm = createFakeLlm(async () => "Секретная отложенная фраза.");
-    const { router } = buildRouter(createFakeAsr(), llm);
-    await router.handle(voiceEvent(profileOf(owner.author)));
+    const { router, dictation } = buildHarness(llm);
+    await dictation.handleText(owner.author, "Секретная отложенная фраза.");
     const ownerPending = (await pendingRows(owner.author.id))[0];
     if (ownerPending === undefined) {
       throw new Error("pending владельца не создан");

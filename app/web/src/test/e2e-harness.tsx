@@ -106,7 +106,7 @@ export const BOB_USERNAME = "boris_e2e";
 
 /** Сценарий фейковых ASR/LLM: тест задаёт расшифровки, тексты и план правки. */
 export interface E2EScript {
-  /** Очередь расшифровок ASR: голос бота, диктовка TMA, голосовая правка. */
+  /** Очередь расшифровок ASR: диктовка TMA и голосовая правка. */
   transcripts: string[];
   /** Форматирование расшифровки/текста: `сырой текст → текст в главе`. */
   formats: Map<string, string>;
@@ -449,7 +449,6 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
   const storage = createFileAudioStorage(audioDir);
   const dictation = createTestDictation({
     app,
-    messaging,
     logger: logs,
     storage,
     asr,
@@ -458,7 +457,6 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
   });
   const edits = createTestEditService({
     app,
-    messaging,
     logger: logs,
     storage,
     asr,
@@ -483,7 +481,6 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
   });
   const bot = createRouter({
     authors: app.authors,
-    dictation: dictation.service,
     messaging,
     logger: logs,
     tmaPublicUrl: TEST_PUBLIC_URL,

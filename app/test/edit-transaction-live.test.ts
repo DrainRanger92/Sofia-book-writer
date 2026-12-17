@@ -14,7 +14,7 @@ import { createAuthor } from "./helpers/services.js";
 import type { TestServices } from "./helpers/services.js";
 import { createTestEditService } from "./helpers/edits.js";
 import { createFakeLlm } from "./helpers/dictation.js";
-import { createFakeMessagingPort, createSilentLogger } from "./helpers/messaging.js";
+import { createSilentLogger } from "./helpers/messaging.js";
 
 const LIVE_DATABASE_URL = process.env["TEST_DATABASE_URL"];
 
@@ -94,7 +94,6 @@ describeLive("транзакции правок на живом Postgres (opt-in
         const { author, chapter } = await seed(live.services, Date.now());
         const edits = createTestEditService({
           app: live.services,
-          messaging: createFakeMessagingPort(),
           logger: createSilentLogger(),
           llm: plannerFor([{ type: "delete_last" }]),
         }).service;
@@ -125,7 +124,6 @@ describeLive("транзакции правок на живом Postgres (opt-in
         };
         const second = createTestEditService({
           app: live.services,
-          messaging: createFakeMessagingPort(),
           logger: createSilentLogger(),
           chapters: broken,
           llm: plannerFor([{ type: "delete_last" }]),
@@ -167,7 +165,6 @@ describeLive("транзакции правок на живом Postgres (opt-in
         const { author, chapter } = await seed(live.services, Date.now() + 1);
         const edits = createTestEditService({
           app: live.services,
-          messaging: createFakeMessagingPort(),
           logger: createSilentLogger(),
           llm: plannerFor([{ type: "delete_last" }]),
         }).service;
@@ -239,7 +236,6 @@ describeLive("транзакции правок на живом Postgres (opt-in
         };
         const brokenEdits = createTestEditService({
           app: live.services,
-          messaging: createFakeMessagingPort(),
           logger: createSilentLogger(),
           chapters: broken,
           llm: plannerFor([{ type: "delete_last" }]),

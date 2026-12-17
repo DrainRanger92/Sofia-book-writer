@@ -3,7 +3,7 @@
  *
  * Сценарий: автор открывает экран «Правка» в TMA (T-015) и диктует инструкцию
  * или присылает её текстом (`POST /api/edits/audio|text`).
- * Голос проходит ASR, инструкция уходит в `LlmPort.planEdit`, а приложение само
+ * Голос TMA проходит ASR, инструкция уходит в `LlmPort.planEdit`, а приложение само
  * считает `previewText` и `baseHash`. План сохраняется в `edits` со статусом
  * `proposed`; `chapters.text` до подтверждения не меняется, поэтому случайная
  * или неверно понятая команда не портит рукопись.
@@ -27,8 +27,6 @@
  * - предпросмотр TMA (T-011) — детерминированный фрагмент `domain/edit-preview.ts`
  *   по сохранённому плану и `before_text`: `GET /api/edits/:editId` после
  *   перезагрузки страницы возвращает тот же фрагмент, что и `POST`;
- * - режим правки живёт в памяти процесса (MVP — один процесс) с TTL 5 минут и
- *   сбрасывается после обработки инструкции;
  * - в логи не попадают текст главы, инструкция и расшифровка — только статусы,
  *   число операций и объёмы.
  */
@@ -41,7 +39,7 @@ import {
 import { computeEditPreview, type EditPreviewFragment } from "../domain/edit-preview.js";
 import { NotFoundError, PlanningError, type PlanningFailureReason } from "../domain/errors.js";
 import type { AudioFile } from "../domain/audio.js";
-import type { Author, Chapter, EditPlan, EditStatus, IncomingVoice } from "../domain/types.js";
+import type { Author, Chapter, EditPlan, EditStatus } from "../domain/types.js";
 import { countWords } from "../domain/word-count.js";
 import type { Logger } from "../logging.js";
 import type { AsrPort } from "../ports/asr.js";
@@ -54,14 +52,7 @@ import type {
   AudioUploadInput,
   AudioUploadResult,
   IntakeService,
-  VoiceIntakeResult,
 } from "./intake.js";
-
-/** Сколько ждём голосовую инструкцию после входа в режим правки: 5 минут (plan §5.3). */
-export const EDIT_MODE_TTL_MS = 5 * 60_000;
-
-/** Отказ входного слоя для голосовой инструкции: лимит, файл, скачивание. */
-export type EditVoiceRejection = Exclude<VoiceIntakeResult, { kind: "voice-saved" }>;
 
 /** Отказ входного слоя для инструкции, загруженной из TMA сырым аудио. */
 export type EditAudioRejection = Exclude<AudioUploadResult, { kind: "audio-saved" }>;
@@ -86,13 +77,11 @@ export type EditProposeResult =
   | { kind: "instruction-empty" }
   | { kind: "planning-failed"; reason: PlanningFailureReason }
   | { kind: "asr-failed"; ttlHours: number }
-  | { kind: "audio-unavailable"; reason: AudioUnavailableReason }
-  | { kind: "voice-rejected"; reason: EditVoiceRejection };
+  | { kind: "audio-unavailable"; reason: AudioUnavailableReason };
 
 /**
  * Итог предложения правки из TMA: к общему результату добавлен отказ приёма
- * загруженного аудио (лимиты, MIME, пустое тело, сбой записи). Бот этот путь не
- * использует, поэтому его результат остаётся прежним.
+ * загруженного аудио (лимиты, MIME, пустое тело, сбой записи).
  */
 export type EditUploadProposeResult =
   | EditProposeResult
@@ -157,7 +146,7 @@ export type EditPreviewLookup =
   | { kind: "not-found" };
 
 export interface EditServiceDeps {
-  /** Приём голоса: лимиты, скачивание, запись аудио с TTL. */
+  /** Приём загрузки аудио TMA: лимиты и запись с TTL. */
   intake: IntakeService;
   /** Доступность аудио для ASR по TTL и `deleted_at`. */
   audio: AudioService;
@@ -170,30 +159,14 @@ export interface EditServiceDeps {
   logger: Logger;
   /** Настенные часы для `applied_at`; в тестах — фейковые. */
   now?: () => Date;
-  /** Монотонные миллисекунды TTL режима правки; в тестах — управляемые. */
-  clockMs?: () => number;
-  /** TTL ожидания голосовой инструкции; по умолчанию 5 минут. */
-  modeTtlMs?: number;
 }
 
 export interface EditService {
-  /** Включает режим правки: следующее голосовое — инструкция, а не диктовка. */
-  awaitVoiceInstruction(authorId: string): void;
-  /** Включён ли режим правки и не истёк ли он по TTL. */
-  isAwaitingInstruction(authorId: string): boolean;
-  /**
-   * Забирает режим правки для одного голосового: `true` — это инструкция.
-   * Ожидание сбрасывается до обработки, поэтому ошибка ASR не оставляет режим
-   * включённым на следующее сообщение.
-   */
-  consumeVoiceInstruction(authorId: string): boolean;
-  /** `/edit <текст>`: текстовую инструкцию обрабатывает сразу. */
+  /** Текстовая инструкция из TMA: план для активной главы. */
   handleTextInstruction(author: Author, instruction: string): Promise<EditProposeResult>;
-  /** Голосовое в режиме правки: ASR → план для активной главы. */
-  handleVoiceInstruction(author: Author, voice: IncomingVoice): Promise<EditProposeResult>;
   /**
-   * TMA: инструкция голосом сырым телом запроса — тот же ASR → план для
-   * активной главы, что и у голосового бота.
+   * TMA: инструкция голосом сырым телом запроса — ASR → план для активной
+   * главы.
    */
   handleAudioInstruction(
     author: Author,
@@ -216,38 +189,6 @@ function errorName(error: unknown): string {
 export function createEditService(deps: EditServiceDeps): EditService {
   const { intake, audio, asr, llm, chapters, edits, transactions, logger } = deps;
   const now = deps.now ?? (() => new Date());
-  const clock = deps.clockMs ?? (() => Date.now());
-  const modeTtlMs = deps.modeTtlMs ?? EDIT_MODE_TTL_MS;
-
-  /**
-   * Авторы, у которых включён режим правки. Хранится в памяти процесса: MVP —
-   * один процесс бота, а режим всё равно живёт минуты, а не перезапуски.
-   */
-  const awaitingVoice = new Map<string, number>();
-
-  function isAwaitingInstruction(authorId: string): boolean {
-    const expiresAt = awaitingVoice.get(authorId);
-    if (expiresAt === undefined) {
-      return false;
-    }
-    if (clock() >= expiresAt) {
-      awaitingVoice.delete(authorId);
-      return false;
-    }
-    return true;
-  }
-
-  function awaitVoiceInstruction(authorId: string): void {
-    awaitingVoice.set(authorId, clock() + modeTtlMs);
-  }
-
-  function consumeVoiceInstruction(authorId: string): boolean {
-    if (!isAwaitingInstruction(authorId)) {
-      return false;
-    }
-    awaitingVoice.delete(authorId);
-    return true;
-  }
 
   /**
    * Строит план только для активной главы и сохраняет его как `proposed`.
@@ -360,13 +301,10 @@ export function createEditService(deps: EditServiceDeps): EditService {
     author: Author,
     instruction: string,
   ): Promise<EditProposeResult> {
-    // Явная текстовая инструкция отменяет ожидание голосовой: автор уже сделал
-    // выбор формой сообщения.
-    awaitingVoice.delete(author.id);
     return propose(author.id, instruction);
   }
 
-  /** Без активной главы инструкцию некуда применить: скачивание и ASR не тратим. */
+  /** Без активной главы инструкцию некуда применить: приём аудио и ASR не тратим. */
   async function hasActiveChapter(authorId: string): Promise<boolean> {
     const chapter = await chapters.getActiveChapter(authorId);
     if (chapter !== null) {
@@ -379,8 +317,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
   }
 
   /**
-   * Общий шаг голосовой инструкции: доступность аудио по TTL → ASR → план.
-   * Одинаков у голосового бота и у загрузки из TMA, отличается только вход.
+   * Общий шаг голосовой инструкции TMA: доступность аудио по TTL → ASR → план.
    */
   async function transcribeInstruction(
     authorId: string,
@@ -424,30 +361,9 @@ export function createEditService(deps: EditServiceDeps): EditService {
     return propose(authorId, transcript.text);
   }
 
-  async function handleVoiceInstruction(
-    author: Author,
-    voice: IncomingVoice,
-  ): Promise<EditProposeResult> {
-    if (!(await hasActiveChapter(author.id))) {
-      return { kind: "no-active-chapter" };
-    }
-
-    const received = await intake.handleVoice(author, voice);
-    if (received.kind !== "voice-saved") {
-      return { kind: "voice-rejected", reason: received };
-    }
-
-    return transcribeInstruction(
-      author.id,
-      received.audioFile,
-      received.data,
-      received.ttlHours,
-    );
-  }
-
   /**
-   * TMA: инструкция приходит сырым аудио из WebView. Сценарий тот же, что у
-   * голосового бота (активная глава → TTL → ASR → план), вход — тело запроса.
+   * TMA: инструкция приходит сырым аудио из WebView. Сценарий: активная глава →
+   * TTL → ASR → план, вход — тело запроса.
    */
   async function handleAudioInstruction(
     author: Author,
@@ -698,11 +614,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
   }
 
   return {
-    awaitVoiceInstruction,
-    isAwaitingInstruction,
-    consumeVoiceInstruction,
     handleTextInstruction,
-    handleVoiceInstruction,
     handleAudioInstruction,
     getPreview,
     confirm,

@@ -29,24 +29,13 @@ import type {
   IncomingEvent,
   IncomingVoice,
 } from "../src/domain/types.js";
-import {
-  PENDING_OPEN_TMA,
-  VOICE_DOWNLOAD_FAILED,
-  VOICE_MISSING_FILE,
-  VOICE_NOT_STORED,
-  VOICE_TOO_LARGE,
-  pendingSavedText,
-  voiceTooLongText,
-} from "../src/adapters/telegram/texts.js";
 import type { AudioFileRepository } from "../src/ports/repositories.js";
 import { createAudioService } from "../src/services/audio.js";
-import type { DictationService } from "../src/services/dictation.js";
-import { createRouter, type Router } from "../src/services/router.js";
+import { createRouter } from "../src/services/router.js";
 import { createTestDictation } from "./helpers/dictation.js";
 import {
   createCapturingLogger,
   createFakeMessagingPort,
-  type FakeMessagingPort,
 } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 
@@ -107,42 +96,30 @@ async function audioRows(app: TestApp, authorId: string): Promise<AudioRow[]> {
   return result.rows;
 }
 
-describe("вход голоса и текста (T-006)", () => {
+describe("вход аудио и текста (T-006, T-010, 007/T-007)", () => {
   let app: TestApp;
   let directory: string;
   let current: Date;
   let logger: ReturnType<typeof createCapturingLogger>;
   let storage: ReturnType<typeof createFileAudioStorage>;
-  let messaging: FakeMessagingPort;
-  let router: Router;
-  let dictation: DictationService;
+  let messaging: ReturnType<typeof createFakeMessagingPort>;
 
   /** Фейковые часы: от них считаются `created_at`, `expires_at` и TTL. */
   const clock = (): Date => current;
 
-  function buildRouter(
-    port: FakeMessagingPort,
-    audioStorage = storage,
+  function buildDictation(
     audioFiles = app.repositories.audioFiles,
-  ): Router {
-    // Приём аудио и текст обслуживает сценарий диктовки (T-009): ASR/LLM
-    // вызываются, но активной главы в этих тестах нет, поэтому результат
-    // уходит в pending, а не в главу.
-    const service = createTestDictation({
+    audioStorage = storage,
+  ) {
+    // Приём аудио и текст обслуживает сценарий диктовки: ASR/LLM вызываются,
+    // но активной главы в этих тестах нет, поэтому результат уходит в pending,
+    // а не в главу.
+    return createTestDictation({
       app,
-      messaging: port,
       logger,
       storage: audioStorage,
       audioFiles,
       now: clock,
-    });
-    dictation = service.service;
-    return createRouter({
-      authors: app.authors,
-      dictation: dictation,
-      messaging: port,
-      logger,
-      tmaPublicUrl: "https://tma.example.com",
     });
   }
 
@@ -152,10 +129,7 @@ describe("вход голоса и текста (T-006)", () => {
     directory = await mkdtemp(join(tmpdir(), "sofia-audio-"));
     logger = createCapturingLogger();
     storage = createFileAudioStorage(directory);
-    messaging = createFakeMessagingPort({
-      download: async () => ({ data: AUDIO_BYTES, mimeType: "audio/ogg" }),
-    });
-    router = buildRouter(messaging);
+    messaging = createFakeMessagingPort();
   });
 
   afterEach(async () => {
@@ -163,113 +137,33 @@ describe("вход голоса и текста (T-006)", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  it("600 с скачивается, сохраняется с правами 0600 и регистрируется с TTL 24 ч", async () => {
-    const author = await createAuthor(app, 920_101);
-
-    await router.handle(
-      voiceEvent(profileOf(author), { durationSec: MAX_VOICE_DURATION_SEC }),
-    );
-
-    expect(messaging.downloaded).toEqual(["voice-1"]);
-    const rows = await audioRows(app, author.id);
-    expect(rows).toHaveLength(1);
-    const row = rows[0];
-    if (row === undefined) {
-      throw new Error("запись audio_files не создана");
-    }
-    expect(row.telegram_file_id).toBe("voice-1");
-    expect(row.mime_type).toBe("audio/ogg");
-    expect(Number(row.duration_sec)).toBe(MAX_VOICE_DURATION_SEC);
-    expect(Number(row.size_bytes)).toBe(AUDIO_BYTES.byteLength);
-    expect(row.deleted_at).toBeNull();
-
-    // TTL отсчитывается от получения файла (фейковые часы), а не от now() базы.
-    const createdAt = toTime(row.created_at);
-    const expiresAt = toTime(row.expires_at);
-    expect(createdAt.toISOString()).toBe(current.toISOString());
-    expect(expiresAt.toISOString()).toBe(audioExpiresAt(current, 24).toISOString());
-    expect(expiresAt.getTime() - createdAt.getTime()).toBe(24 * 60 * 60 * 1000);
-
-    // Файл лежит в AUDIO_DIR, доступен только владельцу и не пуст.
-    expect(row.path.startsWith(directory)).toBe(true);
-    const file = await stat(row.path);
-    expect(file.isFile()).toBe(true);
-    expect(file.mode & 0o777).toBe(AUDIO_FILE_MODE);
-    expect(await readFile(row.path)).toEqual(Buffer.from(AUDIO_BYTES));
-
-    // Активной главы нет: аудио сохранено и доступно до TTL, а расшифровка
-    // отложена, поэтому не теряется; бот подсказывает открыть TMA.
-    const reply = messaging.lastMessage()?.text ?? "";
-    expect(reply).toContain(pendingSavedText(2, 60));
-    expect(reply).toContain(PENDING_OPEN_TMA);
-    // Аудио автору не отправляется.
-    expect(messaging.documents).toEqual([]);
-  });
-
-  it("601 с отклоняется до скачивания: файла и записи нет", async () => {
-    const author = await createAuthor(app, 920_102);
-
-    await router.handle(
-      voiceEvent(profileOf(author), { durationSec: MAX_VOICE_DURATION_SEC + 1 }),
-    );
-
-    expect(messaging.downloaded).toEqual([]);
-    expect(await audioRows(app, author.id)).toHaveLength(0);
-    expect(await readdir(directory)).toEqual([]);
-    expect(messaging.lastMessage()?.text).toBe(voiceTooLongText(601));
-    expect(messaging.lastMessage()?.text).toContain("лимит — 10 минут");
-  });
-
-  it("без file_id, больше 20 МБ и ошибка скачивания не создают запись", async () => {
-    const author = await createAuthor(app, 920_103);
-    const profile = profileOf(author);
-
-    await router.handle(voiceEvent(profile, { fileId: "   " }));
-    expect(messaging.lastMessage()?.text).toBe(VOICE_MISSING_FILE);
-
-    await router.handle(
-      voiceEvent(profile, { fileSizeBytes: BOT_API_MAX_DOWNLOAD_BYTES + 1 }),
-    );
-    expect(messaging.lastMessage()?.text).toBe(VOICE_TOO_LARGE);
-
-    const failing = createFakeMessagingPort({
-      download: async () => {
-        throw new Error("сеть недоступна");
-      },
+  it("голосовое в боте игнорируется: нет автора, аудио, записей и ответа", async () => {
+    const router = createRouter({
+      authors: app.authors,
+      messaging,
+      logger,
+      tmaPublicUrl: "https://tma.example.com",
     });
-    await buildRouter(failing).handle(voiceEvent(profile, { fileId: "voice-fail" }));
-    expect(failing.lastMessage()?.text).toBe(VOICE_DOWNLOAD_FAILED);
-
-    // Пустой (недокачанный) ответ Telegram тоже не регистрируется.
-    const empty = createFakeMessagingPort({
-      download: async () => ({ data: new Uint8Array(), mimeType: null }),
-    });
-    await buildRouter(empty).handle(voiceEvent(profile, { fileId: "voice-empty" }));
-    expect(empty.lastMessage()?.text).toBe(VOICE_DOWNLOAD_FAILED);
-
-    expect(messaging.downloaded).toEqual([]);
-    expect(failing.downloaded).toEqual(["voice-fail"]);
-    expect(empty.downloaded).toEqual(["voice-empty"]);
-    expect(await audioRows(app, author.id)).toHaveLength(0);
-    expect(await readdir(directory)).toEqual([]);
-  });
-
-  it("ошибка регистрации удаляет уже сохранённый файл", async () => {
-    const author = await createAuthor(app, 920_108);
-    const failingRepository: AudioFileRepository = {
-      create: async () => {
-        throw new Error("база недоступна");
-      },
-      findById: async () => null,
+    const profile: AuthorProfile = {
+      telegramId: 920_301,
+      username: "silent-voice",
+      firstName: "Иван",
     };
-    const failingRouter = buildRouter(messaging, storage, failingRepository);
 
-    await failingRouter.handle(voiceEvent(profileOf(author), { fileId: "voice-db-fail" }));
+    await router.handle(voiceEvent(profile, { durationSec: 90 }));
 
-    expect(messaging.lastMessage()?.text).toBe(VOICE_NOT_STORED);
-    // Файл не остался без записи в audio_files.
+    expect(await app.authors.findByTelegramId(profile.telegramId)).toBeNull();
+    expect(messaging.sent).toEqual([]);
+    expect(messaging.answered).toEqual([]);
+    expect(messaging.documents).toEqual([]);
     expect(await readdir(directory)).toEqual([]);
-    expect(await audioRows(app, author.id)).toHaveLength(0);
+    for (const table of ["audio_files", "pending_dictations", "dictation_runs"]) {
+      const rows = await app.database.pool.query(`select id from ${table}`);
+      expect(rows.rows, table).toEqual([]);
+    }
+    const dump = JSON.stringify(logger.entries);
+    expect(dump).not.toContain("voice-1");
+    expect(dump).not.toContain(profile.username);
   });
 
   it("приводит права существующего AUDIO_DIR к 0700", async () => {
@@ -300,11 +194,43 @@ describe("вход голоса и текста (T-006)", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 
+  it("ошибка регистрации удаляет уже сохранённый файл", async () => {
+    const author = await createAuthor(app, 920_108);
+    const failingRepository: AudioFileRepository = {
+      create: async () => {
+        throw new Error("база недоступна");
+      },
+      findById: async () => null,
+    };
+    const intake = buildDictation(failingRepository, storage).intake;
+
+    const result = await intake.handleAudioUpload(author, {
+      data: AUDIO_BYTES,
+      mimeType: "audio/ogg",
+      durationSec: 60,
+      uploadMs: 10,
+    });
+
+    expect(result).toEqual({ kind: "audio-not-stored" });
+    // Файл не остался без записи в audio_files.
+    expect(await readdir(directory)).toEqual([]);
+    expect(await audioRows(app, author.id)).toHaveLength(0);
+  });
+
   it("истёкшее аудио недоступно для ASR, даже пока файл лежит на диске", async () => {
     const author = await createAuthor(app, 920_104);
     const stranger = await createAuthor(app, 920_105, "stranger");
+    const intake = buildDictation().intake;
 
-    await router.handle(voiceEvent(profileOf(author), { durationSec: 120 }));
+    const uploaded = await intake.handleAudioUpload(author, {
+      data: AUDIO_BYTES,
+      mimeType: "audio/ogg",
+      durationSec: 120,
+      uploadMs: 10,
+    });
+    if (uploaded.kind !== "audio-saved") {
+      throw new Error("загрузка не принята");
+    }
     const rows = await audioRows(app, author.id);
     const row = rows[0];
     if (row === undefined) {
@@ -349,8 +275,8 @@ describe("вход голоса и текста (T-006)", () => {
 
   it("текст без активной главы откладывается до выбора главы в TMA", async () => {
     const author = await createAuthor(app, 920_106, "text-author");
+    const dictation = buildDictation().service;
 
-    // Бот текст не диктует (T-017), но сервис TMA нормализует его тем же путём.
     const result = await dictation.handleText(author, "  Это черновик главы.  ");
     expect(result.kind).toBe("pending-saved");
 
@@ -370,47 +296,18 @@ describe("вход голоса и текста (T-006)", () => {
     });
   });
 
-  it("логи содержат только длительность, размер, статус и путь", async () => {
-    const author = await createAuthor(app, 920_107);
-
-    await router.handle(voiceEvent(profileOf(author), { durationSec: 90 }));
-    await dictation.handleText(author, TEXT_MARKER);
-
-    const dump = JSON.stringify(logger.entries);
-    // Ни содержимого аудио, ни текста автора в логах нет.
-    expect(dump).not.toContain(AUDIO_MARKER);
-    expect(dump).not.toContain(TEXT_MARKER);
-    // А метаданные для диагностики есть.
-    expect(dump).toContain('"durationSec":90');
-    expect(dump).toContain('"status":"saved"');
-    expect(dump).toContain('"path"');
-    expect(dump).toContain('"status":"text-accepted"');
-    // Путь и байты не уходят автору: только текстовые подтверждения.
-    const replies = messaging.sent.map((entry) => entry.text).join("\n");
-    expect(replies).not.toContain(AUDIO_MARKER);
-    expect(replies).not.toContain(TEXT_MARKER);
-    expect(messaging.documents).toEqual([]);
-  });
-
   /**
-   * Загрузка аудио из TMA (T-010): то же хранилище и та же таблица, что у
-   * голосового бота, но `telegram_file_id = null`, а `download_ms` берётся из
-   * времени приёма загрузки. Проверки идут до записи файла: отклонённая
-   * загрузка не оставляет ни файла, ни строки в `audio_files`.
+   * Загрузка аудио из TMA (T-010): то же хранилище и та же таблица, что и
+   * раньше, но `telegram_file_id = null`, а `download_ms` берётся из времени
+   * приёма загрузки. Проверки идут до записи файла: отклонённая загрузка не
+   * оставляет ни файла, ни строки в `audio_files`.
    */
   describe("приём загрузки из TMA (T-010)", () => {
     const UPLOAD_MARKER = "SECRET-TMA-AUDIO-CONTENT";
     const uploadBytes = new TextEncoder().encode(UPLOAD_MARKER);
 
     function buildIntake() {
-      return createTestDictation({
-        app,
-        messaging,
-        logger,
-        storage,
-        audioFiles: app.repositories.audioFiles,
-        now: clock,
-      }).intake;
+      return buildDictation().intake;
     }
 
     it("600 с сохраняется с правами 0600, telegram_file_id = null и TTL 24 ч", async () => {
@@ -427,7 +324,7 @@ describe("вход голоса и текста (T-006)", () => {
       if (saved.kind !== "audio-saved") {
         throw new Error("загрузка не принята");
       }
-      // download_ms диктовки — время приёма загрузки, а не скачивания из Bot API.
+      // download_ms диктовки — время приёма загрузки, а не скачивания.
       expect(saved.downloadMs).toBe(1_234);
       expect(saved.ttlHours).toBe(24);
       expect(saved.audioFile.telegramFileId).toBeNull();
@@ -559,16 +456,19 @@ describe("вход голоса и текста (T-006)", () => {
         durationSec: 90,
         uploadMs: 77,
       });
+      await intake.handleText(author, TEXT_MARKER);
 
       const dump = JSON.stringify(logger.entries);
       expect(dump).not.toContain(UPLOAD_MARKER);
-      // Путь к сохранённому файлу HTTP-путь не логирует (у бота он остаётся).
+      expect(dump).not.toContain(TEXT_MARKER);
+      // Путь к сохранённому файлу не логируется.
       expect(dump).not.toContain(directory);
       expect(dump).toContain('"durationSec":90');
       expect(dump).toContain(`"sizeBytes":${uploadBytes.byteLength}`);
       expect(dump).toContain('"mimeType":"audio/ogg"');
       expect(dump).toContain('"uploadMs":77');
       expect(dump).toContain('"status":"saved"');
+      expect(dump).toContain('"status":"text-accepted"');
     });
   });
 });

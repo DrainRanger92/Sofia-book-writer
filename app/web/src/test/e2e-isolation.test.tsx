@@ -18,7 +18,6 @@ import type {
   PendingApplyResponse,
   PendingDictationState,
 } from "@contracts";
-import { pendingSavedText } from "../../../src/adapters/telegram/texts.js";
 import { buildEditPlan } from "../../../src/domain/edit-plan.js";
 import { PATHS } from "../paths";
 import {
@@ -40,10 +39,8 @@ import {
   BOB_USERNAME,
   createAuthorClient,
   initDataFor,
-  lastBotText,
   openTma,
   useTmaFixture,
-  voiceEvent,
 } from "./e2e-harness";
 import { fakeTelegram } from "./fakes";
 
@@ -83,15 +80,12 @@ describe("e2e TMA: второй автор", () => {
       });
     const aliceEdit = await proposeEditViaApi(f.aliceClient, "Сократи абзац");
 
-    // Вторая книга без глав делает активную главу отсутствующей: голосовое
-    // бота первого автора уходит в pending.
+    // Вторая книга без глав делает активную главу отсутствующей: текстовый
+    // запрос TMA первого автора уходит в pending.
     await createBookViaApi(f.aliceClient, "Книга без глав");
-    f.script.transcripts.push(PENDING_RAW);
     f.script.formats.set(PENDING_RAW, PENDING_TEXT);
-    await f.bot.handle(
-      voiceEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, 30, "voice-isolation"),
-    );
-    expect(lastBotText(f.messaging)).toContain(pendingSavedText(3, 60));
+    const pending = await dictateTextViaApi(f.aliceClient, PENDING_RAW);
+    expect(pending.status).toBe("pending");
 
     const exported = await f.aliceClient.post<ExportResponse>(
       "/api/export",

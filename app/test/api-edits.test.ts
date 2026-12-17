@@ -38,10 +38,7 @@ import {
   testConfig,
   type TestServer,
 } from "./helpers/http.js";
-import {
-  createCapturingLogger,
-  createFakeMessagingPort,
-} from "./helpers/messaging.js";
+import { createCapturingLogger } from "./helpers/messaging.js";
 import {
   createMemoryAudioStorage,
   type MemoryAudioStorage,
@@ -206,13 +203,11 @@ describe("HTTP API предпросмотра правки (T-011)", () => {
     const storage = createMemoryAudioStorage();
     const edits = createTestEditService({
       app,
-      messaging: createFakeMessagingPort(),
       logger: logs,
       storage,
       asr,
       llm,
       now: () => new Date(NOW_MS),
-      clockMs: () => NOW_MS,
     }).service;
     return { app, logs, asr, llm, edits, storage, uploadDir };
   }

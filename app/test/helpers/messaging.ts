@@ -1,6 +1,5 @@
 import type { Logger } from "../../src/logging.js";
 import type {
-  DownloadedFile,
   InlineKeyboard,
   MessagingPort,
   OutgoingDocument,
@@ -21,18 +20,12 @@ export interface FakeMessagingPort extends MessagingPort {
   sent: SentMessage[];
   answered: AnsweredCallback[];
   documents: { chatId: number; document: OutgoingDocument }[];
-  downloaded: string[];
   /** URL меню-кнопок: по ним проверяется стартовая настройка TMA. */
   menuButtons: string[];
   lastMessage(): SentMessage | undefined;
 }
 
 export interface FakeMessagingPortOptions {
-  /**
-   * Фейковый downloader: содержимое «голосового» без сети. По умолчанию —
-   * минимальный непустой файл (OggS); сценарии ошибок задают своё поведение.
-   */
-  download?: (fileId: string) => Promise<DownloadedFile>;
   /** Фейковая меню-кнопка: тест «best-effort» задаёт здесь ошибку Bot API. */
   setMenuButton?: (url: string) => Promise<void>;
 }
@@ -47,14 +40,12 @@ export function createFakeMessagingPort(
   const sent: SentMessage[] = [];
   const answered: AnsweredCallback[] = [];
   const documents: { chatId: number; document: OutgoingDocument }[] = [];
-  const downloaded: string[] = [];
   const menuButtons: string[] = [];
 
   return {
     sent,
     answered,
     documents,
-    downloaded,
     menuButtons,
     lastMessage: () => sent.at(-1),
     async sendMessage(chatId, text, keyboard) {
@@ -66,15 +57,6 @@ export function createFakeMessagingPort(
     },
     async sendDocument(chatId, document) {
       documents.push({ chatId, document });
-    },
-    async downloadFile(fileId): Promise<DownloadedFile> {
-      downloaded.push(fileId);
-      if (options.download !== undefined) {
-        return options.download(fileId);
-      }
-      // «OggS»: непустые данные, чтобы успешное скачивание было поведением
-      // по умолчанию, а пустой ответ проверялся отдельным фейком.
-      return { data: new Uint8Array([0x4f, 0x67, 0x67, 0x53]), mimeType: "audio/ogg" };
     },
     async setMenuButton(url) {
       menuButtons.push(url);

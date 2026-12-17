@@ -12,7 +12,6 @@ import type { AsrPort, TranscribeInput, Transcript } from "../../src/ports/asr.j
 import type { AudioStoragePort } from "../../src/ports/audio.js";
 import type { LlmPort, PlanEditInput } from "../../src/ports/llm.js";
 import type { AudioFileRepository } from "../../src/ports/repositories.js";
-import type { MessagingPort } from "../../src/ports/messaging.js";
 import { createAudioService, type AudioService } from "../../src/services/audio.js";
 import { createDictationService, type DictationService } from "../../src/services/dictation.js";
 import {
@@ -80,7 +79,6 @@ export function createFakeLlm(
 
 export interface TestDictationOptions {
   app: TestServices;
-  messaging: MessagingPort;
   logger: Logger;
   storage?: AudioStoragePort;
   /** Переопределение репозитория аудио: тест ошибки регистрации файла. */
@@ -96,7 +94,7 @@ export interface TestDictationOptions {
   clockMs?: () => number;
   /** TTL отложенной расшифровки; по умолчанию 60 минут, как в конфиге. */
   pendingTtlMinutes?: number;
-  /** Общая блокировка «одна диктовка на автора» для бота и TMA. */
+  /** Общая блокировка «одна диктовка на автора» между вызовами TMA. */
   inFlight?: Set<string>;
 }
 
@@ -110,7 +108,7 @@ export interface TestDictation {
   storage: AudioStoragePort;
 }
 
-/** Собирает диктовку с фейковыми ASR/LLM поверх pg-mem и фейкового Telegram. */
+/** Собирает диктовку с фейковыми ASR/LLM поверх pg-mem. */
 export function createTestDictation(options: TestDictationOptions): TestDictation {
   const storage = options.storage ?? createMemoryAudioStorage();
   const asr = options.asr ?? createFakeAsr();
@@ -125,13 +123,9 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
   const intake = createIntakeService({
     audioFiles,
     storage,
-    messaging: options.messaging,
     logger: options.logger,
     audioTtlHours: options.audioTtlHours ?? 24,
     ...(options.now === undefined ? {} : { now: options.now }),
-    // Общие управляемые часы: так метрика скачивания входит в общий total_ms,
-    // который проверяет тест.
-    ...(options.clockMs === undefined ? {} : { clockMs: options.clockMs }),
   });
   const dictationTexts = createDictationTextService({
     texts: options.app.repositories.dictationTexts,
