@@ -19,10 +19,13 @@ const EDIT_ID = "33333333-3333-4333-8333-333333333333";
 const fakeClient = (): ApiClient =>
   new ApiClient({
     getInitData: () => "test-init-data",
-    fetchImpl: async (input) => {
+    fetchImpl: async (input, init) => {
       const url = String(input);
+      const method = init?.method ?? "GET";
       let body: string;
-      if (/^\/api\/books\/[^/]+\/chapters$/u.test(url)) {
+      if (url === "/api/dictation/texts" && method === "GET") {
+        body = JSON.stringify({ items: [] });
+      } else if (/^\/api\/books\/[^/]+\/chapters$/u.test(url)) {
         body = JSON.stringify({
           book: {
             id: BOOK_ID,
@@ -123,6 +126,7 @@ describe("маршруты мини-приложения", () => {
       "/chapters/:chapterId/edit",
       "/edits/:editId",
       "/export",
+      "/drafts",
       "*",
     ]) {
       expect(declared).toContain(path);
@@ -203,5 +207,29 @@ describe("маршруты мини-приложения", () => {
   it("открывает экспорт", async () => {
     await open(PATHS.export);
     expect(await screen.findByRole("heading", { level: 1, name: "Экспорт" })).toBeInTheDocument();
+  });
+
+  it("открывает экран «Черновики» с возвратом к книгам", async () => {
+    await open(PATHS.drafts);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Черновики" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Черновиков пока нет")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Назад к книгам" })).toHaveAttribute(
+      "href",
+      PATHS.books,
+    );
+  });
+
+  it("показывает ссылку «Черновики» на экранах «Книги», «Глава» и «Диктовка»", async () => {
+    for (const path of [
+      PATHS.books,
+      PATHS.chapter(CHAPTER_ID),
+      PATHS.dictate(CHAPTER_ID),
+    ]) {
+      await open(path);
+      const link = await screen.findByRole("link", { name: "Черновики" });
+      expect(link).toHaveAttribute("href", PATHS.drafts);
+    }
   });
 });

@@ -399,7 +399,7 @@ describe("экран «Диктовка»: открытие и запись", ()
     });
     expect(calls[0]?.headers.get(IDEMPOTENCY_HEADER)).toMatch(UUID_PATTERN);
     expect(await screen.findByText("Текст сохранён в черновик.")).toBeInTheDocument();
-    expect(screen.getByText(/Черновик/u)).toBeInTheDocument();
+    expect(screen.getByText("Черновик")).toBeInTheDocument();
     expect(server.chapters[0]?.text).toBe("Первая строка.");
     expect(screen.getByText("Глава: Начало · 2 слова")).toBeInTheDocument();
   });
@@ -439,7 +439,7 @@ describe("экран «Диктовка»: открытие и запись", ()
       ),
     ).toBeInTheDocument();
     expect(server.chapters[0]?.text).toBe("Первая строка.");
-    expect(screen.getByText(/Черновик/u)).toBeInTheDocument();
+    expect(screen.getByText("Черновик")).toBeInTheDocument();
   });
 
   it("новая диктовка не блокируется не подтверждённым текстом и форматированием", async () => {

@@ -1,7 +1,7 @@
 /**
  * UI-гейты мини-приложения (T-018).
  *
- * - шесть пользовательских экранов (у T-015 два маршрута — «Правка» и
+ * - семь пользовательских экранов (у T-015 два маршрута — «Правка» и
  *   «Предпросмотр правки») объявлены и покрыты компонентными тестами;
  * - названия `it` в тестах экранов закрепляют состояния loading/empty/error/
  *   pending и русские тексты: поведение проверяется в самих компонентных
@@ -51,7 +51,7 @@ interface ScreenGate {
   readonly states: readonly string[];
 }
 
-/** Шесть экранов мини-приложения и их компонентные тесты. */
+/** Семь экранов мини-приложения и их компонентные тесты. */
 const SCREENS: readonly ScreenGate[] = [
   {
     name: "Книги",
@@ -127,6 +127,23 @@ const SCREENS: readonly ScreenGate[] = [
       "блокирует кнопку на время запроса",
     ],
   },
+  {
+    name: "Черновики",
+    components: [
+      { module: "screens/DraftsScreen.tsx", component: "DraftsScreen" },
+    ],
+    tests: ["screens/DraftsScreen.test.tsx"],
+    states: [
+      "Загрузка черновиков",
+      "список и статусы",
+      "раскрывает полный длинный текст",
+      "выбирает книгу и главу",
+      "блокирует кнопки элемента",
+      "пустое состояние",
+      "ошибка сети показывает русский текст и повтор",
+      "опрос",
+    ],
+  },
 ];
 
 const TEST_TITLE = /^\s*(?:it|test)\(\s*"((?:[^"\\]|\\.)*)"/gmu;
@@ -154,9 +171,9 @@ function testTitles(path: string): string[] {
   return testCases(readSource(path)).map((test) => test.title);
 }
 
-describe("шесть экранов: компонентные тесты и состояния", () => {
+describe("семь экранов: компонентные тесты и состояния", () => {
   it("каждый экран объявлен и покрыт компонентным тестом", () => {
-    expect(SCREENS).toHaveLength(6);
+    expect(SCREENS).toHaveLength(7);
 
     for (const screen of SCREENS) {
       for (const component of screen.components) {
@@ -217,6 +234,7 @@ describe("initData не утекает в DOM и консоль", () => {
     { name: "Правка", path: PATHS.edit(CHAPTER_ID) },
     { name: "Предпросмотр", path: PATHS.editPreview(EDIT_ID) },
     { name: "Экспорт", path: PATHS.export },
+    { name: "Черновики", path: PATHS.drafts },
   ];
 
   afterEach(() => {

@@ -154,7 +154,15 @@ export function BooksScreen(): ReactNode {
 
   return (
     <Screen labelledBy="books-title">
-      <Header title="Книги" titleId="books-title" />
+      <Header
+        title="Книги"
+        titleId="books-title"
+        action={
+          <Link className="button button--secondary" to={PATHS.drafts}>
+            Черновики
+          </Link>
+        }
+      />
 
       <form
         className="books__form"

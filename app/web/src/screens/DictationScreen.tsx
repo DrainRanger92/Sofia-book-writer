@@ -186,6 +186,11 @@ export function DictationScreen(props: DictationScreenProps = {}): ReactNode {
           titleId="dictation-title"
           backTo={PATHS.books}
           backLabel="Назад к книгам"
+          action={
+            <Link className="button button--secondary" to={PATHS.drafts}>
+              Черновики
+            </Link>
+          }
         />
         <EmptyState
           title="Глава не выбрана"
@@ -904,6 +909,11 @@ function DictationView({
         subtitle={chapterData?.book.title}
         backTo={backTo}
         backLabel="Назад к главе"
+        action={
+          <Link className="button button--secondary" to={PATHS.drafts}>
+            Черновики
+          </Link>
+        }
       />
 
       {chapterQuery.isPending ? <Loading label="Загрузка главы…" /> : null}

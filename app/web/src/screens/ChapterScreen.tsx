@@ -73,6 +73,11 @@ export function ChapterScreen(): ReactNode {
           titleId="chapter-title"
           backTo={PATHS.books}
           backLabel="Назад к книгам"
+          action={
+            <Link className="button button--secondary" to={PATHS.drafts}>
+              Черновики
+            </Link>
+          }
         />
         <EmptyState
           title="Глава не выбрана"
@@ -169,6 +174,11 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
         subtitle={data?.book.title}
         backTo={backTo}
         backLabel={backLabel}
+        action={
+          <Link className="button button--secondary" to={PATHS.drafts}>
+            Черновики
+          </Link>
+        }
       />
 
       {chapterQuery.isPending ? <Loading label="Загрузка главы…" /> : null}

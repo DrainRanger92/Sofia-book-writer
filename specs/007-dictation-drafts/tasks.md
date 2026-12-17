@@ -138,11 +138,9 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - Обновлены `web/src/screens/DictationScreen.test.tsx`, `DictationScreen.text.test.tsx`, `web/src/api/dictation.ts`/тесты, `web/src/test/dictation-fakes.ts` и `app/test/api-dictation.test.ts`/`dictation.test.ts`/`dictation-quota.test.ts` под новую семантику; тесты не используют сеть, микрофон и токены, проверяют отсутствие `initData` в DOM/консоли и длинные тексты без обрезки
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/services/dictation.ts`, `app/src/http/api/handlers/dictation.ts`, `app/src/api/contracts.ts`, `app/src/domain/dictation.ts` (при необходимости), `app/web/src/api/dictation.ts`, `app/web/src/screens/DictationScreen.tsx`, `app/web/src/telegram/adapter.ts`/`context.tsx`/`api/context.tsx`/`api/session.ts` (только удаление неиспользуемой ссылки на бота) и тестами; защищённые пути не тронуты
 
-## Бэклог
-
 ### T-006: Экран «Черновики», маршрут и навигация
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-004, T-005
 - размер: M
 
@@ -162,6 +160,8 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - Реализованы состояния загрузки, пустого списка («Черновиков пока нет»), ошибки с кнопкой «Повторить»; при наличии `queued`/`running` экран опрашивает список без полной перезагрузки (`refetchInterval`), опрос останавливается без активных задач, завершение форматирования меняет статус на «Готово…» или «Ошибка форматирования»
 - `web/src/screens/DraftsScreen.test.tsx` покрывает список и статусы, раскрытие длинного текста, выбор главы и подтверждение, форматирование/повтор, черновик, удаление, пустое состояние, ошибку с повтором, `404`, опрос и отсутствие `initData` в DOM/консоли; `web/src/test/ui-gates.test.tsx` обновлён под семь экранов (добавлен `DraftsScreen`, его компонентные тесты и состояния), `routes.test.tsx` проверяет новый маршрут
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/web/src/paths.ts`, `routes.tsx`, `screens/DraftsScreen.tsx`, `api/dictation-texts.ts`, `api/context.tsx`, навигационными экранами и CSS/тестами `app/web/`; серверный код и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-007: Удаление голосового fallback бота
 - тип: app

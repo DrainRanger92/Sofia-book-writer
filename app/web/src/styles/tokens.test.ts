@@ -75,6 +75,30 @@ describe("вёрстка компонентов", () => {
     );
   });
 
+  it("прокручивает полный текст черновика, но не обрезает его", () => {
+    // Критерий T-006: длинный текст черновика прокручивается в блоке, данные
+    // не скрыты и не обрезаны, переводы строк сохранены.
+    expect(COMPONENTS).toMatch(
+      /\.drafts__full-text\s*\{[^}]*white-space:\s*pre-wrap/s,
+    );
+    expect(COMPONENTS).toMatch(
+      /\.drafts__full-text\s*\{[^}]*max-height:[^;]+;/s,
+    );
+    expect(COMPONENTS).toMatch(
+      /\.drafts__full-text\s*\{[^}]*overflow-y:\s*auto/s,
+    );
+    expect(COMPONENTS).not.toMatch(
+      /\.drafts__full-text\s*\{[^}]*(overflow:\s*hidden|text-overflow)/s,
+    );
+    // Зоны нажатия раскрытия и выбора варианта — не меньше 44 px.
+    expect(COMPONENTS).toMatch(
+      /\.drafts__summary\s*\{[^}]*min-height:\s*var\(--tap-min\)/s,
+    );
+    expect(COMPONENTS).toMatch(
+      /\.drafts__option\s*\{[^}]*min-height:\s*var\(--tap-min\)/s,
+    );
+  });
+
   it("сохраняет переводы строк в тексте главы и не обрезает его", () => {
     // Критерий T-009: длинный текст доступен целиком, `white-space: pre-wrap`.
     expect(COMPONENTS).toMatch(

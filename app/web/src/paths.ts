@@ -13,6 +13,7 @@ export const PATHS = {
   edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
   editPreview: (editId: string) => `/edits/${editId}`,
   export: "/export",
+  drafts: "/drafts",
 } as const;
 
 /**

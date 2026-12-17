@@ -11,6 +11,10 @@ import { createBooksApi, type BooksApi } from "./books";
 import { createChaptersApi, type ChaptersApi } from "./chapters";
 import { api, type ApiClient } from "./client";
 import { createDictationApi, type DictationApi } from "./dictation";
+import {
+  createDictationTextsApi,
+  type DictationTextsApi,
+} from "./dictation-texts";
 import { createEditsApi, type EditsApi } from "./edits";
 import { createExportApi, type ExportApi } from "./export";
 import { createSessionApi, type SessionApi } from "./session";
@@ -52,6 +56,12 @@ export function useChaptersApi(): ChaptersApi {
 export function useDictationApi(): DictationApi {
   const client = useApiClient();
   return useMemo(() => createDictationApi(client), [client]);
+}
+
+/** API не подтверждённых текстов и черновиков поверх клиента из контекста. */
+export function useDictationTextsApi(): DictationTextsApi {
+  const client = useApiClient();
+  return useMemo(() => createDictationTextsApi(client), [client]);
 }
 
 /** API сессии: имя бота для резервного голосового в его чат. */

@@ -6,6 +6,7 @@ import { BooksScreen } from "./screens/BooksScreen";
 import { ChapterScreen } from "./screens/ChapterScreen";
 import { ChaptersScreen } from "./screens/ChaptersScreen";
 import { DictationScreen } from "./screens/DictationScreen";
+import { DraftsScreen } from "./screens/DraftsScreen";
 import { EditPreviewScreen } from "./screens/EditPreviewScreen";
 import { EditScreen } from "./screens/EditScreen";
 import { ExportScreen } from "./screens/ExportScreen";
@@ -110,5 +111,6 @@ export const routes: RouteObject[] = [
     ),
   },
   { path: PATHS.export, element: <ExportScreen /> },
+  { path: PATHS.drafts, element: <DraftsScreen /> },
   { path: "*", element: <Navigate to={PATHS.books} replace /> },
 ];

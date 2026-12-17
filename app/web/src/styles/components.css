@@ -902,3 +902,171 @@ textarea.field__control {
   margin: 0;
   color: var(--muted);
 }
+
+/* Навигация TMA: ссылка «Черновики» в шапке, зона нажатия не меньше 44 px. */
+.header__action {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.header__action > .button {
+  padding-inline: var(--space-3);
+  white-space: nowrap;
+}
+
+/* Экран «Черновики»: статусы, цель, превью, полный текст и действия. */
+.drafts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.drafts__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* Жёсткого лимита нет: длинный список прокручивается страницей. */
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.drafts__item {
+  margin: 0;
+  padding: 0;
+}
+
+.drafts__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.drafts__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.drafts__status,
+.drafts__stage {
+  margin: 0;
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.drafts__status {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.drafts__stage {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.drafts__target {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+
+.drafts__preview {
+  margin: 0;
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+}
+
+.drafts__summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  color: var(--accent);
+  font-size: var(--font-size-md);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.drafts__full,
+.drafts__picker-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+}
+
+.drafts__text-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+
+.drafts__full-text {
+  margin: 0;
+  /* Полный текст прокручивается внутри блока и не обрезается: высота
+     ограничена для длинной записи, переводы строк и все символы сохранены. */
+  max-height: 40vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  line-height: 1.6;
+}
+
+.drafts__variants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.drafts__variants > legend {
+  padding: 0 var(--space-1);
+}
+
+.drafts__option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.drafts__option input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.drafts__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.drafts__actions > .button {
+  flex: 1 1 auto;
+}
