@@ -113,11 +113,9 @@ tombstone-поля подтверждения и удаления, без TTL. �
 - В `app/test/api-dictation-texts.test.ts` (или эквиваленте) покрыты все новые маршруты, обязательность `Idempotency-Key`, повтор без дублей, `409`/`404`/`503`/`400`, `draft_saved` при удалённой цели, изоляция двух авторов и отсутствие текста/`initData` в логах; `test/api-idempotency.test.ts` и `test/http-hygiene.test.ts` обновлены при необходимости
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/api/contracts.ts`, `app/src/http/api/dto.ts`, `app/src/http/api/handlers/dictation-texts.ts`, `app/src/http/api/router.ts`, `app/src/http/server.ts`, `app/src/http/api/idempotency.ts` (при необходимости), `app/src/index.ts`, `app/src/shutdown.ts` и тестами; защищённые пути не тронуты
 
-## Бэклог
-
 ### T-005: Голосовая диктовка TMA: ASR-текст без записи в главу и новый экран «Диктовка»
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-004
 - размер: M
 
@@ -139,6 +137,8 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - При недоступных `MediaRecorder`/микрофоне экран объясняет проблему по-русски без ссылки «Открыть бота в Telegram» и без запроса `GET /api/session`; неиспользуемые UI-зависимости `useSessionApi`/`openBot` удалены или не вызываются, серверный `GET /api/session` и `botUsername` не изменены; отложенный текст из `pending_dictations` для текстовой диктовки по-прежнему показывается и применяется
 - Обновлены `web/src/screens/DictationScreen.test.tsx`, `DictationScreen.text.test.tsx`, `web/src/api/dictation.ts`/тесты, `web/src/test/dictation-fakes.ts` и `app/test/api-dictation.test.ts`/`dictation.test.ts`/`dictation-quota.test.ts` под новую семантику; тесты не используют сеть, микрофон и токены, проверяют отсутствие `initData` в DOM/консоли и длинные тексты без обрезки
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/services/dictation.ts`, `app/src/http/api/handlers/dictation.ts`, `app/src/api/contracts.ts`, `app/src/domain/dictation.ts` (при необходимости), `app/web/src/api/dictation.ts`, `app/web/src/screens/DictationScreen.tsx`, `app/web/src/telegram/adapter.ts`/`context.tsx`/`api/context.tsx`/`api/session.ts` (только удаление неиспользуемой ссылки на бота) и тестами; защищённые пути не тронуты
+
+## Бэклог
 
 ### T-006: Экран «Черновики», маршрут и навигация
 - тип: app

@@ -293,7 +293,7 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
     expect(logDump).toContain('"reason":"quota-exhausted"');
   });
 
-  it("handleVoice и handleAudio возвращают признак деградации и число добавленных слов", async () => {
+  it("handleVoice при квоте сохраняет сырой текст, а handleAudio — только ASR-текст без LLM", async () => {
     const { author, chapter } = await seed(950_110);
     const tmaTranscript = "аудио из TMA без формата";
     let asrCalls = 0;
@@ -326,23 +326,32 @@ describe("диктовка при исчерпанной квоте Gemini (T-03
       durationSec: 12,
       uploadMs: 5,
     });
-    expect(audioResult).toMatchObject({
-      kind: "saved",
-      formatted: false,
-      reason: "quota-exhausted",
-      addedWords: 5,
-    });
+    expect(audioResult.kind).toBe("recognized");
+    if (audioResult.kind !== "recognized") {
+      throw new Error("ожидался recognized");
+    }
+    expect(audioResult.text.rawText).toBe(tmaTranscript);
+    expect(audioResult.text.state).toBe("unconfirmed");
+    // LLM для голоса TMA не вызывался: вызов был только у голосового бота.
+    expect(llm.formatted).toEqual([RAW_TRANSCRIPT]);
 
+    // В главу попал только голос бота; голос TMA ждёт решения автора.
     expect(await chapterText(chapter.id)).toBe(
-      `Первый абзац.\n\n${RAW_TRANSCRIPT}\n\n${tmaTranscript}`,
+      `Первый абзац.\n\n${RAW_TRANSCRIPT}`,
     );
     expect((await fragmentsOf(chapter.id)).map((row) => row.source)).toEqual([
       "voice",
-      "voice",
+    ]);
+    const texts = await app.database.pool.query<{ raw_text: string; state: string }>(
+      "select raw_text, state from dictation_texts where owner_id = $1",
+      [author.id],
+    );
+    expect(texts.rows).toEqual([
+      { raw_text: tmaTranscript, state: "unconfirmed" },
     ]);
     expect((await runsOf(author.id)).map((row) => row.status)).toEqual([
       "unformatted",
-      "unformatted",
+      "recognized",
     ]);
   });
 

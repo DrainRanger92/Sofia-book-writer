@@ -47,7 +47,6 @@ function createServer(
         wordCount: 0,
       }),
     ],
-    botUsername: "sofia_bot",
     ...overrides,
   });
 }
@@ -88,6 +87,8 @@ describe("текстовая диктовка", () => {
     const { server } = setup();
     const user = userEvent.setup();
     await openText();
+    // Экран не запрашивает сессию: ссылки на бота больше нет.
+    expect(server.callsTo("/api/session")).toHaveLength(0);
     await typeText("Новый абзац.");
 
     server.textGate = deferred<void>();

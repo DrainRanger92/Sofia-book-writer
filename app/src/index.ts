@@ -135,13 +135,38 @@ export async function main(): Promise<void> {
   // Блокировка «одна диктовка на автора» общая для бота и TMA: каналы делят
   // её в одном процессе, поэтому два одновременных запроса не перемешают текст.
   const dictationInFlight = new Set<string>();
-  // Диктовка TMA (T-010): то же аудиохранилище, те же ASR/LLM и главы, что у
-  // бота. Вход — сырое тело запроса, поэтому MessagingPort здесь не нужен.
+  // Не подтверждённые тексты и черновики (T-002…T-004 спеки 007): очередь
+  // форматирования и сервис поверх тех же репозиториев и LLM. В health-only
+  // репозиториев нет — ни очередь, ни сервис не создаются.
+  const formattingQueue =
+    repositories === undefined || chapters === undefined
+      ? undefined
+      : createFormattingQueue({
+          texts: repositories.dictationTexts,
+          queue: repositories.dictationTextQueue,
+          llm,
+          logger,
+        });
+  const apiDictationTexts =
+    repositories === undefined || chapters === undefined
+      ? undefined
+      : createDictationTextService({
+          texts: repositories.dictationTexts,
+          chapters,
+          logger,
+          ...(formattingQueue === undefined
+            ? {}
+            : { onFormatRequested: () => formattingQueue.wake() }),
+        });
+  // Диктовка TMA (T-010, 007/T-005): то же аудиохранилище, те же ASR/LLM и
+  // главы, что у бота; голос сохраняется только в `dictation_texts`, поэтому
+  // сервису текстов передаётся тот же экземпляр. Вход — сырое тело запроса.
   const apiDictation =
     repositories === undefined ||
     audioStorage === undefined ||
     audio === undefined ||
-    chapters === undefined
+    chapters === undefined ||
+    apiDictationTexts === undefined
       ? undefined
       : createDictationService({
           intake: createIntakeService({
@@ -154,6 +179,7 @@ export async function main(): Promise<void> {
           asr,
           llm,
           chapters,
+          dictationTexts: apiDictationTexts,
           fragments: repositories.fragments,
           runs: repositories.dictationRuns,
           pending: repositories.pendingDictations,
@@ -184,29 +210,6 @@ export async function main(): Promise<void> {
           edits: repositories.edits,
           transactions,
           logger,
-        });
-  // Не подтверждённые тексты и черновики (T-002…T-004 спеки 007): очередь
-  // форматирования и сервис поверх тех же репозиториев и LLM. В health-only
-  // репозиториев нет — ни очередь, ни сервис не создаются.
-  const formattingQueue =
-    repositories === undefined || chapters === undefined
-      ? undefined
-      : createFormattingQueue({
-          texts: repositories.dictationTexts,
-          queue: repositories.dictationTextQueue,
-          llm,
-          logger,
-        });
-  const apiDictationTexts =
-    repositories === undefined || chapters === undefined
-      ? undefined
-      : createDictationTextService({
-          texts: repositories.dictationTexts,
-          chapters,
-          logger,
-          ...(formattingQueue === undefined
-            ? {}
-            : { onFormatRequested: () => formattingQueue.wake() }),
         });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
@@ -292,7 +295,8 @@ export async function main(): Promise<void> {
     audio !== undefined &&
     authors !== undefined &&
     books !== undefined &&
-    chapters !== undefined
+    chapters !== undefined &&
+    apiDictationTexts !== undefined
   ) {
     bot = createTelegramBot({
       token: plan.token,
@@ -319,6 +323,7 @@ export async function main(): Promise<void> {
             asr,
             llm,
             chapters,
+            dictationTexts: apiDictationTexts,
             fragments: repositories.fragments,
             runs: repositories.dictationRuns,
             pending: repositories.pendingDictations,

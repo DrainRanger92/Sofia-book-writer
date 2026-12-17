@@ -1,17 +1,26 @@
 /**
- * Фейки экрана «Диктовка» (T-014): фейковый сервер, `MediaRecorder` и
- * `AudioUploader`.
+ * Фейки экрана «Диктовка» (T-014, 007/T-005): фейковый сервер, `MediaRecorder`
+ * и `AudioUploader`.
  *
  * Тесты экрана не ходят в сеть: `GET /api/chapters/:id`, `POST .../activate`,
- * `GET|POST /api/dictation/pending*`, `POST /api/dictation/text` и
- * `GET /api/session` отвечает `FakeDictationServer`. Аудио уходит не в XHR, а в
- * `FakeUploader`, поэтому прогресс, успех, ошибка и `abort` управляются тестом.
- * Запись строится на фейковом `MediaRecorder`: проверяются MIME, битрейт, моно
- * и освобождение дорожек без микрофона и разрешений.
+ * `GET|POST /api/dictation/pending*`, `POST /api/dictation/text` и новые
+ * маршруты не подтверждённых текстов (`GET /api/dictation/texts/:id`,
+ * `POST .../format|draft|confirm`, `DELETE .../:id`) отвечает
+ * `FakeDictationServer`. `GET /api/session` не запрашивается: ссылки на бота на
+ * экране больше нет. Аудио уходит не в XHR, а в `FakeUploader`, поэтому
+ * прогресс, успех, ошибка и `abort` управляются тестом. Запись строится на
+ * фейковом `MediaRecorder`: проверяются MIME, битрейт, моно и освобождение
+ * дорожек без микрофона и разрешений.
  */
 import type {
   ChapterTextResponse,
+  DictationAudioResponse,
   DictationResponse,
+  DictationTextConfirmResponse,
+  DictationTextDetail,
+  DictationTextDetailResponse,
+  DictationTextDraftResponse,
+  DictationTextFormatResponse,
   PendingApplyResponse,
   PendingDictationState,
 } from "@contracts";
@@ -71,6 +80,44 @@ export function testChapter(
   };
 }
 
+/** Идентификатор распознанного текста в фейковом сервере. */
+export const RECOGNIZED_TEXT_ID = "55555555-5555-4555-8555-555555555555";
+
+/**
+ * Детали не подтверждённого текста для ответа голоса и новых маршрутов:
+ * значения по умолчанию соответствуют только что распознанному ASR-тексту.
+ */
+export function recognizedTextDetail(
+  overrides: Partial<DictationTextDetail> = {},
+): DictationTextDetail {
+  return {
+    id: RECOGNIZED_TEXT_ID,
+    state: "unconfirmed",
+    formatStatus: "idle",
+    rawText: "сырая расшифровка",
+    formattedText: null,
+    target: {
+      bookId: "11111111-1111-4111-8111-111111111111",
+      bookTitle: "Повесть",
+      chapterId: "22222222-2222-4222-8222-222222222222",
+      chapterTitle: "Начало",
+    },
+    createdAt: "2026-02-14T10:00:00.000Z",
+    updatedAt: "2026-02-14T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+/** Ответ `POST /api/dictation/audio`: только распознанный ASR-текст. */
+export function recognizedAudioResponse(
+  text: DictationTextDetail,
+): DictationAudioResponse {
+  return { status: "recognized", text };
+}
+
+/** Продолжение статуса фонового форматирования при опросе `GET` деталей. */
+export type FakeFormatOutcome = "queued" | "running" | "ready" | "failed";
+
 /** Один запрос фейкового сервера: метод, путь, заголовки и тело. */
 export interface RecordedCall {
   method: string;
@@ -84,12 +131,8 @@ export interface RecordedCall {
 export interface FakeDictationServerOptions {
   book: TestBook;
   chapters: TestChapter[];
-  /** Имя бота в `GET /api/session`; `null` — ссылка на бота скрыта. */
-  botUsername?: string | null;
   /** Отложенный текст на момент открытия экрана. */
   pending?: PendingDictationState;
-  /** Заставить `GET /api/session` упасть: экран скрывает ссылку на бота. */
-  sessionFails?: boolean;
 }
 
 const NOT_FOUND = (): Response => apiError(404, "not_found", "Не найдено.");
@@ -97,14 +140,14 @@ const NOT_FOUND = (): Response => apiError(404, "not_found", "Не найден�
 /**
  * Фейковый сервер диктовки: та же семантика, что у HTTP-слоя, без базы.
  * Активация главы меняет `activeChapterId`, успешная текстовая диктовка
- * дописывает текст и пересчитывает объём — как это делает `DictationService`.
+ * дописывает текст и пересчитывает объём. Голос TMA отвечает только ASR-текстом,
+ * а новые маршруты меняют состояние записи `dictation_texts`; в главу текст
+ * попадает только по подтверждению (`confirm`).
  */
 export class FakeDictationServer {
   readonly book: TestBook;
   readonly chapters: TestChapter[];
-  botUsername: string | null;
   pendingState: PendingDictationState;
-  sessionFails: boolean;
   activeChapterId: string | null = null;
   readonly calls: RecordedCall[] = [];
   /** Подмена ответа текстовой диктовки: `502`, `409 busy`, сеть и т. п. */
@@ -117,18 +160,34 @@ export class FakeDictationServer {
   pendingApplyResponse: PendingApplyResponse | null = null;
   /** Ответ-ошибка `pending/apply`: например, `409 no_active_chapter`. */
   pendingApplyError: Response | null = null;
+  /** Активные записи `dictation_texts` по id: детали, формат, черновик, удаление. */
+  readonly texts = new Map<string, DictationTextDetail>();
+  /** Удалённые записи (tombstone): повторное удаление тоже `204`. */
+  readonly deletedTextIds = new Set<string>();
+  /** Каким статусом ответит ближайший опрос деталей после постановки формата. */
+  formatOutcome: FakeFormatOutcome = "queued";
+  /** Текст, который вернёт `ready` при форматировании. */
+  formattedText = "Отформатированный текст.";
+  /** Подмена ответа `POST .../format|draft|confirm`: `409`, `404` и т. п. */
+  formatError: Response | null = null;
+  draftError: Response | null = null;
+  confirmError: Response | null = null;
+  deleteError: Response | null = null;
 
   constructor(options: FakeDictationServerOptions) {
     this.book = options.book;
     this.chapters = options.chapters;
-    this.botUsername = options.botUsername ?? null;
     this.pendingState = options.pending ?? { kind: "none", expiresAt: null };
-    this.sessionFails = options.sessionFails === true;
   }
 
   /** Запросы к указанному пути: удобно считать вызовы диктовки. */
   callsTo(path: string): RecordedCall[] {
     return this.calls.filter((call) => call.url === path);
+  }
+
+  /** Сохраняет распознанный текст в фейковом хранилище для действий экрана. */
+  storeText(text: DictationTextDetail): void {
+    this.texts.set(text.id, text);
   }
 
   fetch = async (
@@ -139,21 +198,7 @@ export class FakeDictationServer {
     const method = init?.method ?? "GET";
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === "string" ? init.body : null;
-    this.calls.push({ method, url, headers, body });
-
-    if (url === "/api/session" && method === "GET") {
-      if (this.sessionFails) {
-        throw new TypeError("Failed to fetch");
-      }
-      return jsonResponse({
-        author: { firstName: "Анна", username: "anna" },
-        activeBook: null,
-        activeChapter: null,
-        botUsername: this.botUsername,
-        publicUrl: "https://tma.example.test",
-        limits: { maxAudioSec: 600, maxAudioBytes: 20 * 1024 * 1024, maxJsonBytes: 65536 },
-      });
-    }
+    this.calls.push({ method, url, headers, body, signal: init?.signal ?? null });
 
     if (url === "/api/dictation/pending" && method === "GET") {
       return jsonResponse(this.pendingState);
@@ -165,6 +210,31 @@ export class FakeDictationServer {
 
     if (url === "/api/dictation/text" && method === "POST") {
       return this.dictationText(body);
+    }
+
+    const textActionMatch =
+      /^\/api\/dictation\/texts\/([^/]+)\/(format|draft|confirm)$/u.exec(url);
+    if (textActionMatch && method === "POST") {
+      const textId = textActionMatch[1] ?? "";
+      const action = textActionMatch[2];
+      if (action === "format") {
+        return this.formatText(textId);
+      }
+      if (action === "draft") {
+        return this.draftText(textId);
+      }
+      return this.confirmText(textId, body);
+    }
+
+    const textMatch = /^\/api\/dictation\/texts\/([^/]+)$/u.exec(url);
+    if (textMatch) {
+      const textId = textMatch[1] ?? "";
+      if (method === "GET") {
+        return this.getText(textId);
+      }
+      if (method === "DELETE") {
+        return this.deleteText(textId);
+      }
     }
 
     const activateBookMatch = /^\/api\/books\/([^/]+)\/activate$/u.exec(url);
@@ -211,6 +281,143 @@ export class FakeDictationServer {
 
   private findChapter(chapterId: string | undefined): TestChapter | undefined {
     return this.chapters.find((chapter) => chapter.id === chapterId);
+  }
+
+  /** `GET /api/dictation/texts/:textId`: детали и переход формата при опросе. */
+  private getText(textId: string): Response {
+    const text = this.texts.get(textId);
+    if (!text) {
+      return NOT_FOUND();
+    }
+    if (
+      text.formatStatus === "queued" ||
+      text.formatStatus === "running"
+    ) {
+      if (this.formatOutcome === "running") {
+        text.formatStatus = "running";
+      } else if (this.formatOutcome === "ready") {
+        text.formatStatus = "ready";
+        text.formattedText = this.formattedText;
+      } else if (this.formatOutcome === "failed") {
+        text.formatStatus = "failed";
+        text.formattedText = null;
+      }
+    }
+    const response: DictationTextDetailResponse = { text: { ...text } };
+    return jsonResponse(response);
+  }
+
+  private formatText(textId: string): Response {
+    if (this.formatError) {
+      return this.formatError;
+    }
+    const text = this.texts.get(textId);
+    if (!text) {
+      return NOT_FOUND();
+    }
+    text.formatStatus = "queued";
+    text.updatedAt = "2026-02-14T10:00:01.000Z";
+    const response: DictationTextFormatResponse = { text: { ...text } };
+    return jsonResponse(response);
+  }
+
+  private draftText(textId: string): Response {
+    if (this.draftError) {
+      return this.draftError;
+    }
+    const text = this.texts.get(textId);
+    if (!text) {
+      return NOT_FOUND();
+    }
+    text.state = "draft";
+    const response: DictationTextDraftResponse = { text: { ...text } };
+    return jsonResponse(response);
+  }
+
+  private deleteText(textId: string): Response {
+    if (this.deleteError) {
+      return this.deleteError;
+    }
+    if (this.deletedTextIds.has(textId)) {
+      return new Response(null, { status: 204 });
+    }
+    const text = this.texts.get(textId);
+    if (!text) {
+      return NOT_FOUND();
+    }
+    this.texts.delete(textId);
+    this.deletedTextIds.add(textId);
+    return new Response(null, { status: 204 });
+  }
+
+  private confirmText(textId: string, body: string | null): Response {
+    if (this.confirmError) {
+      return this.confirmError;
+    }
+    const text = this.texts.get(textId);
+    if (!text) {
+      return NOT_FOUND();
+    }
+    const parsed = body
+      ? (JSON.parse(body) as { variant?: string; chapterId?: string })
+      : {};
+    const variant = parsed.variant === "formatted" ? "formatted" : "raw";
+    if (
+      variant === "formatted" &&
+      (text.formatStatus !== "ready" ||
+        text.formattedText === null ||
+        text.formattedText.trim() === "")
+    ) {
+      return apiError(
+        409,
+        "format_not_ready",
+        "Отформатированный текст ещё не готов.",
+      );
+    }
+    const explicitChapterId =
+      typeof parsed.chapterId === "string" ? parsed.chapterId : null;
+    const chapterId = explicitChapterId ?? text.target?.chapterId ?? null;
+    if (chapterId === null) {
+      text.state = "draft";
+      const response: DictationTextConfirmResponse = {
+        kind: "draft_saved",
+        textId: text.id,
+        text: { ...text },
+        message:
+          "Целевая глава не выбрана или удалена. Текст сохранён как черновик.",
+      };
+      return jsonResponse(response);
+    }
+    const chapter = this.findChapter(chapterId);
+    if (!chapter) {
+      if (explicitChapterId !== null) {
+        return NOT_FOUND();
+      }
+      text.state = "draft";
+      const response: DictationTextConfirmResponse = {
+        kind: "draft_saved",
+        textId: text.id,
+        text: { ...text },
+        message:
+          "Целевая глава не выбрана или удалена. Текст сохранён как черновик.",
+      };
+      return jsonResponse(response);
+    }
+    const addition =
+      variant === "formatted"
+        ? (text.formattedText ?? "").trim()
+        : text.rawText.trim();
+    chapter.text = chapter.text === "" ? addition : `${chapter.text}\n\n${addition}`;
+    chapter.wordCount = countWords(chapter.text);
+    this.texts.delete(textId);
+    const addedWords = countWords(addition);
+    const response: DictationTextConfirmResponse = {
+      kind: "appended",
+      textId,
+      chapter: { ...chapter },
+      addedWords,
+    };
+    return jsonResponse(response);
   }
 
   private structure(): unknown {

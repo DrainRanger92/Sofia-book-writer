@@ -8,10 +8,13 @@
  *
  * Проверяются: голос 600/601 с, MIME и размер, `413`/`408`/обрыв с пустым
  * каталогом временных загрузок сразу после ответа, `download_ms` из времени
- * приёма загрузки, `addedWords`/статус/обновлённая глава, `409 busy`, повтор с
- * тем же `Idempotency-Key`, `502` ASR/LLM с возможностью повтора, `pending`
- * (сохранение, `GET`, однократное применение, истечение TTL), два автора и
- * отсутствие аудио/текста/пути/`initData`/ключа в логах.
+ * приёма загрузки, `recognized` с не подтверждённым текстом в `dictation_texts`
+ * без вызова LLM и без изменения главы/фрагментов/`pending_dictations`,
+ * `422 empty_result`, `409 busy`, повтор с тем же `Idempotency-Key`, `502`
+ * ASR с возможностью повтора и сохранением ранее записанных текстов,
+ * неизменность текстовой диктовки и `pending` (сохранение, `GET`, однократное
+ * применение, истечение TTL), два автора и отсутствие аудио/текста/пути/
+ * `initData`/ключа в логах.
  */
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -21,6 +24,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DICTATION_QUOTA_NOTICE,
+  dictationAudioResponseSchema,
   dictationResponseSchema,
   pendingApplyResponseSchema,
   pendingDictationStateSchema,
@@ -88,12 +92,28 @@ interface AudioFileRow {
 
 interface RunRow {
   download_ms: number | string | null;
+  asr_ms: number | string | null;
+  llm_ms: number | string | null;
+  total_ms: number | string;
   status: string;
 }
 
 interface FragmentRow {
   source: string;
   text: string;
+}
+
+interface DictationTextRow {
+  id: string;
+  owner_id: string;
+  target_book_id: string | null;
+  target_chapter_id: string | null;
+  raw_text: string;
+  formatted_text: string | null;
+  state: string;
+  format_status: string;
+  confirmed_at: Date | string | null;
+  deleted_at: Date | string | null;
 }
 
 interface Harness {
@@ -306,7 +326,8 @@ describe("HTTP API диктовки TMA (T-010)", () => {
 
   async function runs(authorId: string): Promise<RunRow[]> {
     const result = await app.database.pool.query<RunRow>(
-      `select download_ms, status from dictation_runs where author_id = $1`,
+      `select download_ms, asr_ms, llm_ms, total_ms, status
+         from dictation_runs where author_id = $1`,
       [authorId],
     );
     return result.rows;
@@ -315,6 +336,15 @@ describe("HTTP API диктовки TMA (T-010)", () => {
   async function fragments(): Promise<FragmentRow[]> {
     const result = await app.database.pool.query<FragmentRow>(
       "select source, text from fragments",
+    );
+    return result.rows;
+  }
+
+  async function dictationTextRows(): Promise<DictationTextRow[]> {
+    const result = await app.database.pool.query<DictationTextRow>(
+      `select id, owner_id, target_book_id, target_chapter_id, raw_text,
+              formatted_text, state, format_status, confirmed_at, deleted_at
+         from dictation_texts order by created_at asc`,
     );
     return result.rows;
   }
@@ -350,7 +380,7 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     await rm(uploadDir, { recursive: true, force: true });
   });
 
-  it("голос дописывает текст в активную главу и отдаёт её текст и объём", async () => {
+  it("голос сохраняет ASR-текст как не подтверждённый и не меняет главу", async () => {
     const harness = await createHarness();
     const { author, chapter } = await seedActiveChapter(ALICE);
     const server = await startServer(harness);
@@ -362,15 +392,25 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     });
 
     expect(response.status).toBe(200);
-    const body = dictationResponseSchema.parse(await response.json());
-    expect(body.status).toBe("ok");
-    expect(body.addedWords).toBe(2);
-    expect(body.pending).toBeNull();
-    expect(body.chapter?.id).toBe(chapter.id);
-    expect(body.chapter?.text).toBe(`Первый абзац.\n\n${FORMATTED}`);
-    expect(body.chapter?.wordCount).toBe(4);
-    expect(body.formatted).toBe(true);
-    expect(body.notice).toBeNull();
+    const body = dictationAudioResponseSchema.parse(await response.json());
+    expect(body.status).toBe("recognized");
+    expect(body.text).toMatchObject({
+      state: "unconfirmed",
+      formatStatus: "idle",
+      rawText: "сырая расшифровка",
+      formattedText: null,
+      target: {
+        bookId: chapter.bookId,
+        bookTitle: "Роман",
+        chapterId: chapter.id,
+        chapterTitle: "Глава первая",
+      },
+    });
+    // LLM не вызывался, глава, фрагменты и pending не изменились.
+    expect(harness.llm.formatted).toEqual([]);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
+    expect(await countRows("pending_dictations")).toBe(0);
     // Исходное аудио и путь к файлу клиенту не возвращаются.
     expect(JSON.stringify(body)).not.toContain(AUDIO_MARKER);
     // Каталог временных загрузок пуст сразу после ответа, без поллинга.
@@ -386,18 +426,34 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     const createdAt = new Date(rows[0]?.created_at ?? 0).getTime();
     expect(expiresAt - createdAt).toBe(24 * 60 * 60 * 1000);
 
+    const textRows = await dictationTextRows();
+    expect(textRows).toHaveLength(1);
+    expect(textRows[0]).toMatchObject({
+      owner_id: author.id,
+      target_book_id: chapter.bookId,
+      target_chapter_id: chapter.id,
+      raw_text: "сырая расшифровка",
+      formatted_text: null,
+      state: "unconfirmed",
+      format_status: "idle",
+    });
+
     const runRows = await runs(author.id);
     expect(runRows).toHaveLength(1);
-    expect(runRows[0]?.status).toBe("ok");
+    expect(runRows[0]?.status).toBe("recognized");
     // download_ms TMA — время приёма загрузки, а не null (скачивания не было).
     expect(runRows[0]?.download_ms).not.toBeNull();
+    // ASR-метрики заполнены, LLM-шаг не выполнялся.
+    expect(runRows[0]?.asr_ms).not.toBeNull();
+    expect(runRows[0]?.llm_ms).toBeNull();
+    expect(runRows[0]?.total_ms).not.toBeNull();
     // Успешный ответ сохранён для повтора с тем же Idempotency-Key.
     expect(await countRows("api_requests")).toBe(1);
   });
 
-  it("handleAudio идёт тем же ASR/LLM, а download_ms равен uploadMs", async () => {
+  it("handleAudio возвращает recognized без LLM, а download_ms равен uploadMs", async () => {
     const harness = await createHarness();
-    const { author } = await seedActiveChapter(ALICE);
+    const { author, chapter } = await seedActiveChapter(ALICE);
     const audio = new TextEncoder().encode(AUDIO_MARKER);
 
     const result = await harness.dictation.service.handleAudio(author, {
@@ -407,20 +463,86 @@ describe("HTTP API диктовки TMA (T-010)", () => {
       uploadMs: 1_234,
     });
 
-    expect(result.kind).toBe("saved");
+    expect(result.kind).toBe("recognized");
+    if (result.kind !== "recognized") {
+      throw new Error("ожидался recognized");
+    }
+    expect(result.text.rawText).toBe("сырая расшифровка");
+    expect(result.text.targetChapterId).toBe(chapter.id);
+    expect(result.target).toMatchObject({
+      bookId: chapter.bookId,
+      chapterId: chapter.id,
+    });
     expect(harness.asr.calls).toHaveLength(1);
     expect(Buffer.from(harness.asr.calls[0]?.data ?? new Uint8Array()).toString()).toBe(
       AUDIO_MARKER,
     );
     expect(harness.asr.calls[0]?.mimeType).toBe("audio/ogg");
-    expect(harness.llm.formatted).toEqual(["сырая расшифровка"]);
+    // Голос TMA не вызывает LLM и не меняет главу с фрагментами.
+    expect(harness.llm.formatted).toEqual([]);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
 
     const runRows = await runs(author.id);
     expect(runRows).toHaveLength(1);
     expect(Number(runRows[0]?.download_ms)).toBe(1_234);
+    expect(runRows[0]?.status).toBe("recognized");
+    expect(runRows[0]?.asr_ms).not.toBeNull();
+    expect(runRows[0]?.llm_ms).toBeNull();
+  });
 
-    const fragmentRows = await fragments();
-    expect(fragmentRows).toEqual([{ source: "voice", text: FORMATTED }]);
+  it("пустой результат ASR даёт 422 empty_result и не создаёт запись", async () => {
+    const asr = createFakeAsr(async () => ({ text: "  \n  ", model: "fake-asr" }));
+    const harness = await createHarness({ asr });
+    const { author, chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const response = await postAudio(
+      server,
+      new TextEncoder().encode(AUDIO_MARKER),
+    );
+
+    expect(response.status).toBe(422);
+    expect(errorCodeOf(await jsonOf(response))).toBe("empty_result");
+    expect(await dictationTextRows()).toHaveLength(0);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
+    expect(await countRows("pending_dictations")).toBe(0);
+    expect(harness.llm.formatted).toEqual([]);
+    const runRows = await runs(author.id);
+    expect(runRows).toHaveLength(1);
+    expect(runRows[0]?.status).toBe("empty-result");
+    expect(runRows[0]?.asr_ms).not.toBeNull();
+    expect(runRows[0]?.llm_ms).toBeNull();
+    // Ключ освобождён: пустой результат не сохранён как ответ.
+    expect(await countRows("api_requests")).toBe(0);
+  });
+
+  it("голос без активной главы сохраняет цель пустой и не пишет pending", async () => {
+    const harness = await createHarness();
+    const { author, chapter } = await seedWithoutActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const response = await postAudio(
+      server,
+      new TextEncoder().encode(AUDIO_MARKER),
+    );
+
+    expect(response.status).toBe(200);
+    const body = dictationAudioResponseSchema.parse(await response.json());
+    expect(body.text.target).toBeNull();
+    const textRows = await dictationTextRows();
+    expect(textRows).toHaveLength(1);
+    expect(textRows[0]).toMatchObject({
+      owner_id: author.id,
+      target_book_id: null,
+      target_chapter_id: null,
+      raw_text: "сырая расшифровка",
+      state: "unconfirmed",
+    });
+    expect(await countRows("pending_dictations")).toBe(0);
+    expect(await chapterText(chapter.id)).toBe("");
+    expect(await fragments()).toHaveLength(0);
   });
 
   it("601 с, 0 с и отсутствие заголовка длительности дают 400 без файла и записи", async () => {
@@ -616,8 +738,16 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     release();
     const first = await firstPromise;
     expect(first.status).toBe(200);
-    expect(await fragments()).toHaveLength(1);
+    expect(await fragments()).toHaveLength(0);
     expect(await audioRows(author.id)).toHaveLength(1);
+    expect(await dictationTextRows()).toHaveLength(1);
+
+    // Не подтверждённый текст не держит блокировку: новая диктовка проходит
+    // и сохраняет второй текст, не меняя главу.
+    const next = await postAudio(server, audio, { key: randomUUID() });
+    expect(next.status).toBe(200);
+    expect(await dictationTextRows()).toHaveLength(2);
+    expect(await fragments()).toHaveLength(0);
   });
 
   it("бот и TMA делят блокировку «одна диктовка на автора» в процессе", async () => {
@@ -650,6 +780,7 @@ describe("HTTP API диктовки TMA (T-010)", () => {
         asr,
         llm: harness.llm,
         chapters: app.chapters,
+        dictationTexts: harness.dictation.dictationTexts,
         fragments: app.repositories.fragments,
         runs: app.repositories.dictationRuns,
         pending: app.repositories.pendingDictations,
@@ -676,8 +807,9 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     });
 
     release();
-    await expect(audioUpload).resolves.toMatchObject({ kind: "saved" });
-    expect(await fragments()).toHaveLength(1);
+    await expect(audioUpload).resolves.toMatchObject({ kind: "recognized" });
+    expect(await fragments()).toHaveLength(0);
+    expect(await dictationTextRows()).toHaveLength(1);
   });
 
   it("повтор с тем же Idempotency-Key не дублирует текст и не создаёт второе аудио", async () => {
@@ -689,49 +821,69 @@ describe("HTTP API диктовки TMA (T-010)", () => {
 
     const first = await postAudio(server, audio, { key });
     expect(first.status).toBe(200);
-    const firstBody = dictationResponseSchema.parse(await first.json());
+    const firstBody = dictationAudioResponseSchema.parse(await first.json());
 
     const second = await postAudio(server, audio, { key });
     expect(second.status).toBe(200);
-    const secondBody = dictationResponseSchema.parse(await second.json());
+    const secondBody = dictationAudioResponseSchema.parse(await second.json());
 
     expect(secondBody).toEqual(firstBody);
-    expect(secondBody.chapter?.text).toBe(`Первый абзац.\n\n${FORMATTED}`);
+    expect(secondBody.text.rawText).toBe("сырая расшифровка");
+    // Повтор сохранённого ответа не создаёт вторую запись текста и аудио.
+    expect(await dictationTextRows()).toHaveLength(1);
+    expect(harness.llm.formatted).toEqual([]);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
     expect(await audioRows(author.id)).toHaveLength(1);
-    expect(await fragments()).toHaveLength(1);
     expect(await readdir(harness.uploadDir)).toEqual([]);
-    expect(chapter.id).toBe(secondBody.chapter?.id);
   });
 
-  it("ошибка ASR даёт 502, не меняет главу и позволяет повторить с тем же ключом", async () => {
+  it("ошибка ASR даёт 502, не создаёт запись и не теряет ранее сохранённый текст", async () => {
     let calls = 0;
     const asr = createFakeAsr(async () => {
       calls += 1;
-      if (calls === 1) {
+      if (calls === 2) {
         throw new TranscriptionError("providers-unavailable");
       }
-      return { text: "сырая расшифровка", model: "fake-asr" };
+      return {
+        text: calls === 1 ? "первый распознанный текст" : "второй распознанный текст",
+        model: "fake-asr",
+      };
     });
     const harness = await createHarness({ asr });
     const { author, chapter } = await seedActiveChapter(ALICE);
     const server = await startServer(harness);
     const audio = new TextEncoder().encode(AUDIO_MARKER);
-    const key = randomUUID();
 
-    const failed = await postAudio(server, audio, { key });
+    const saved = await postAudio(server, audio, { key: randomUUID() });
+    expect(saved.status).toBe(200);
+    const failedKey = randomUUID();
+    const failed = await postAudio(server, audio, { key: failedKey });
     expect(failed.status).toBe(502);
     expect(errorCodeOf(await jsonOf(failed))).toBe("asr_failed");
     expect(await chapterText(chapter.id)).toBe("Первый абзац.");
     expect(await fragments()).toHaveLength(0);
     // Резервирование ключа освобождено: повтор не получает busy.
-    expect(await countRows("api_requests")).toBe(0);
-    expect((await runs(author.id))[0]?.status).toBe("asr-error");
+    expect(await countRows("api_requests")).toBe(1);
+    expect((await runs(author.id)).map((row) => row.status)).toEqual([
+      "recognized",
+      "asr-error",
+    ]);
+    // Ранее сохранённый текст остался на месте, пустая запись не появилась.
+    expect((await dictationTextRows()).map((row) => row.raw_text)).toEqual([
+      "первый распознанный текст",
+    ]);
 
-    const retried = await postAudio(server, audio, { key });
+    const retried = await postAudio(server, audio, { key: failedKey });
     expect(retried.status).toBe(200);
-    const body = dictationResponseSchema.parse(await retried.json());
-    expect(body.chapter?.text).toBe(`Первый абзац.\n\n${FORMATTED}`);
-    expect(await fragments()).toHaveLength(1);
+    const body = dictationAudioResponseSchema.parse(await retried.json());
+    expect(body.text.rawText).toBe("второй распознанный текст");
+    expect((await dictationTextRows()).map((row) => row.raw_text)).toEqual([
+      "первый распознанный текст",
+      "второй распознанный текст",
+    ]);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
   });
 
   it("ошибка LLM даёт 502, не меняет главу и позволяет повторить с тем же ключом", async () => {
@@ -798,7 +950,7 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(await chapterText(chapter.id)).toBe("Первый абзац.\n\nНовая мысль.");
   });
 
-  it("квота LLM: голос сохраняет сырую расшифровку с 200 и предупреждением", async () => {
+  it("квота LLM не влияет на голос TMA: LLM не вызывается, авто-записи в главу нет", async () => {
     const llm = createFakeLlm(async () => {
       throw new PlanningError("quota-exhausted");
     });
@@ -809,22 +961,21 @@ describe("HTTP API диктовки TMA (T-010)", () => {
 
     const response = await postAudio(server, audio);
     expect(response.status).toBe(200);
-    const body = dictationResponseSchema.parse(await response.json());
-    expect(body).toMatchObject({
-      status: "ok",
-      addedWords: 2,
-      formatted: false,
-      notice: DICTATION_QUOTA_NOTICE,
-      pending: null,
-    });
-    expect(body.chapter?.text).toBe("Первый абзац.\n\nсырая расшифровка");
-    expect(llm.formatted).toEqual(["сырая расшифровка"]);
-    expect(await fragments()).toEqual([
-      { source: "voice", text: "сырая расшифровка" },
-    ]);
+    const body = dictationAudioResponseSchema.parse(await response.json());
+    expect(body.status).toBe("recognized");
+    expect(body.text.rawText).toBe("сырая расшифровка");
+    expect(body.text.state).toBe("unconfirmed");
+    expect(body.text.formatStatus).toBe("idle");
+    // Прежней авто-записи сырого текста при квоте LLM больше нет: LLM вообще
+    // не вызывался, глава и фрагменты не менялись.
+    expect(llm.formatted).toEqual([]);
+    expect(await chapterText(chapter.id)).toBe("Первый абзац.");
+    expect(await fragments()).toHaveLength(0);
+    expect(await dictationTextRows()).toHaveLength(1);
     const runRows = await runs(author.id);
     expect(runRows).toHaveLength(1);
-    expect(runRows[0]?.status).toBe("unformatted");
+    expect(runRows[0]?.status).toBe("recognized");
+    expect(runRows[0]?.llm_ms).toBeNull();
     expect(await audioRows(author.id)).toHaveLength(1);
     expect(await readdir(harness.uploadDir)).toEqual([]);
     expect(await countRows("api_requests")).toBe(1);
@@ -1050,7 +1201,9 @@ describe("HTTP API диктовки TMA (T-010)", () => {
     expect(dump).toContain('"durationSec":42');
     expect(dump).toContain('"mimeType":"audio/ogg"');
     expect(dump).toContain('"uploadMs"');
-    expect(dump).toContain('"status":"saved"');
+    expect(dump).toContain('"status":"recognized"');
+    // Расшифровка ASR тоже не попадает в логи, как и текст рукописи.
+    expect(dump).not.toContain("сырая расшифровка");
     // Access-лог по-прежнему только метод, шаблон, статус и время.
     expect(dump).toContain("/api/dictation/audio");
   });

@@ -1,8 +1,13 @@
 /**
- * Сквозной сценарий диктовки (specs/002-mvp/plan.md §5.2–§5.4, T-009, T-019).
+ * Сквозной сценарий диктовки (specs/002-mvp/plan.md §5.2–§5.4, T-009, T-019;
+ * голос TMA — specs/007-dictation-drafts/plan.md §6.1).
  *
- * Голосовое: приём (лимит 10 минут, TTL аудио) → ASR → LLM-форматирование.
- * Загрузка TMA: приём тела (те же лимиты и TTL) → тот же ASR → LLM.
+ * Голосовое бота: приём (лимит 10 минут, TTL аудио) → ASR → LLM-форматирование.
+ * Загрузка TMA: приём тела (те же лимиты и TTL) → ASR → сохранение
+ * распознанного текста в `dictation_texts` как `unconfirmed` с фиксацией
+ * активной книги/главы на момент диктовки. LLM для голоса TMA не вызывается,
+ * глава, фрагменты и `pending_dictations` не меняются: автор сам решает, что
+ * делать с текстом (007/T-005).
  * Текст: приём → LLM-нормализация. Результат дописывается в конец активной
  * главы активной книги владельца, создаётся фрагмент (`voice`/`text`) и строка
  * метрик в `dictation_runs`.
@@ -20,13 +25,16 @@
  * - на автора — одна обрабатываемая диктовка: повторное сообщение получает
  *   «дождитесь окончания» и не создаёт данных. Блокировка живёт в памяти
  *   процесса (MVP — один процесс бота), поэтому текст не перемешивается;
+ *   блокировка держится только на время ASR/текстовой диктовки, поэтому
+ *   не подтверждённый текст и фоновое форматирование не мешают новой диктовке;
  * - активная глава и отложенный текст определяются только по `authorId` из
  *   update: чужая книга текст не принимает;
  * - ошибка ASR/LLM не меняет главу и фрагменты, но фиксируется статусом в
  *   `dictation_runs`; исключение — исчерпание дневной квоты LLM
  *   (`PlanningError("quota-exhausted")`): сырая расшифровка ASR или исходный
  *   текст сохраняются без форматирования в активную главу или в
- *   `pending_dictations` со статусом `unformatted`;
+ *   `pending_dictations` со статусом `unformatted` (голос TMA LLM не вызывает
+ *   вовсе, поэтому квоты не касается);
  * - в логи идут только метрики и статусы: ни текста рукописи, ни расшифровки,
  *   ни аудио.
  */
@@ -39,6 +47,10 @@ import {
   type FragmentSource,
   type PendingDictation,
 } from "../domain/dictation.js";
+import {
+  EmptyDictationTextError,
+  type DictationText,
+} from "../domain/dictation-texts.js";
 import {
   ChapterBusyError,
   NotFoundError,
@@ -55,6 +67,7 @@ import type {
 } from "../ports/repositories.js";
 import type { AudioUnavailableReason, AudioService } from "./audio.js";
 import type { ChapterService } from "./chapters.js";
+import type { DictationTextService } from "./dictation-texts.js";
 import type {
   AudioUploadInput,
   AudioUploadResult,
@@ -92,6 +105,14 @@ export type DictationFormatting =
  * У `saved` есть сама обновлённая глава: HTTP API отдаёт её текст и объём
  * одним ответом, без второго запроса (T-010).
  */
+/** Целевая книга и глава распознанного текста для ответа `recognized`. */
+export interface RecognizedTextTarget {
+  bookId: string;
+  bookTitle: string;
+  chapterId: string;
+  chapterTitle: string;
+}
+
 export type DictationResult =
   | ({
       kind: "saved";
@@ -107,6 +128,13 @@ export type DictationResult =
       /** TTL в минутах: UI показывает, сколько текст ждёт выбора. */
       ttlMinutes: number;
     } & DictationFormatting)
+  | {
+      /** Голос TMA: только ASR, текст сохранён в `dictation_texts`. */
+      kind: "recognized";
+      text: DictationText;
+      /** Активная глава на момент диктовки; `null` — активной не было. */
+      target: RecognizedTextTarget | null;
+    }
   | { kind: "busy" }
   | { kind: "asr-failed"; ttlHours: number }
   /** Аудио уже недоступно по TTL или помечено удалённым: ASR не вызывался. */
@@ -146,6 +174,8 @@ export interface DictationServiceDeps {
   asr: AsrPort;
   llm: LlmPort;
   chapters: ChapterService;
+  /** Не подтверждённые голосовые тексты TMA: голос сохраняется только сюда. */
+  dictationTexts: DictationTextService;
   fragments: FragmentRepository;
   runs: DictationRunRepository;
   /** Отложенные расшифровки: сохранение, чтение и атомарное применение. */
@@ -169,8 +199,10 @@ export interface DictationService {
   /** Голосовое: ASR → форматирование → активная глава или pending. */
   handleVoice(author: Author, voice: IncomingVoice): Promise<DictationResult>;
   /**
-   * Загрузка из TMA: тот же ASR → LLM и та же активная глава, что у голосового
-   * бота. Отличается только вход: сырое тело вместо `file_id` Telegram.
+   * Загрузка из TMA (007/T-005): приём → ASR → сохранение распознанного текста
+   * в `dictation_texts` как `unconfirmed`. LLM, глава, фрагменты и
+   * `pending_dictations` не меняются; при повторном запросе с тем же
+   * `Idempotency-Key` создаётся один текст.
    */
   handleAudio(author: Author, upload: AudioUploadInput): Promise<DictationResult>;
   /** Текст: нормализация → активная глава или pending. */
@@ -206,7 +238,18 @@ function elapsed(clock: () => number, startedAt: number): number {
 }
 
 export function createDictationService(deps: DictationServiceDeps): DictationService {
-  const { intake, audio, asr, llm, chapters, fragments, runs, pending, logger } = deps;
+  const {
+    intake,
+    audio,
+    asr,
+    llm,
+    chapters,
+    dictationTexts,
+    fragments,
+    runs,
+    pending,
+    logger,
+  } = deps;
   const clock = deps.clockMs ?? (() => Date.now());
   const now = deps.now ?? (() => new Date());
   const ttlMinutes = deps.pendingTtlMinutes;
@@ -278,7 +321,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       totalMs,
       status: "empty-result",
     });
-    logger.warn("диктовка: пустой результат форматирования", {
+    logger.warn("диктовка: пустой результат", {
       status: "empty-result",
       source: input.source,
       downloadMs: input.downloadMs,
@@ -676,6 +719,154 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     });
   }
 
+  /** Целевая глава записи `dictation_texts` с названиями для DTO деталей. */
+  async function resolveRecognizedTarget(
+    authorId: string,
+    text: DictationText,
+  ): Promise<RecognizedTextTarget | null> {
+    const chapterId = text.targetChapterId;
+    if (chapterId === null) {
+      return null;
+    }
+    try {
+      const context = await chapters.getChapterContext(authorId, chapterId);
+      return {
+        bookId: context.book.id,
+        bookTitle: context.book.title,
+        chapterId: context.chapter.id,
+        chapterTitle: context.chapter.title,
+      };
+    } catch (error) {
+      // Главу удалили между созданием текста и чтением цели: текст остаётся
+      // не подтверждённым без цели, подтверждение сохранит его черновиком.
+      if (error instanceof NotFoundError) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Голос TMA (007/T-005): слой доступности аудио → ASR → `dictation_texts`
+   * как `unconfirmed`. LLM не вызывается, глава, фрагменты и
+   * `pending_dictations` не меняются; метрика прогона — статус `recognized`.
+   */
+  async function runRecognitionPipeline(input: {
+    authorId: string;
+    audioFile: AudioFile;
+    data: Uint8Array;
+    ttlHours: number;
+    downloadMs: number;
+    startedAt: number;
+  }): Promise<DictationResult> {
+    const { authorId, audioFile, data, ttlHours, downloadMs, startedAt } = input;
+    const lookup = await audio.getForTranscription(authorId, audioFile.id);
+    if (lookup.kind === "unavailable") {
+      const totalMs = elapsed(clock, startedAt);
+      await recordRun(authorId, {
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs: null,
+        llmMs: null,
+        totalMs,
+        status: "asr-error",
+      });
+      logger.warn("диктовка: аудио недоступно для ASR", {
+        status: "audio-unavailable",
+        reason: lookup.reason,
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+        downloadMs,
+        totalMs,
+      });
+      return { kind: "audio-unavailable", reason: lookup.reason };
+    }
+
+    const asrStartedAt = clock();
+    let transcript;
+    try {
+      transcript = await asr.transcribe({
+        data,
+        mimeType: audioFile.mimeType ?? "audio/ogg",
+        durationSec: audioFile.durationSec,
+      });
+    } catch (error) {
+      const asrMs = elapsed(clock, asrStartedAt);
+      const totalMs = elapsed(clock, startedAt);
+      await recordRun(authorId, {
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs,
+        llmMs: null,
+        totalMs,
+        status: "asr-error",
+      });
+      logger.warn("диктовка: ASR не удался", {
+        status: "asr-error",
+        reason: errorName(error),
+        source: "tma-audio",
+        durationSec: audioFile.durationSec,
+        sizeBytes: audioFile.sizeBytes,
+        downloadMs,
+        asrMs,
+        totalMs,
+      });
+      return { kind: "asr-failed", ttlHours };
+    }
+    const asrMs = elapsed(clock, asrStartedAt);
+
+    if (transcript.text.trim() === "") {
+      return recordEmptyResult({
+        authorId,
+        source: "voice",
+        audioFileId: audioFile.id,
+        downloadMs,
+        asrMs,
+        llmMs: null,
+        startedAt,
+      });
+    }
+
+    let text: DictationText;
+    try {
+      text = await dictationTexts.createFromAsr(authorId, transcript.text);
+    } catch (error) {
+      if (error instanceof EmptyDictationTextError) {
+        return recordEmptyResult({
+          authorId,
+          source: "voice",
+          audioFileId: audioFile.id,
+          downloadMs,
+          asrMs,
+          llmMs: null,
+          startedAt,
+        });
+      }
+      throw error;
+    }
+
+    const target = await resolveRecognizedTarget(authorId, text);
+    const totalMs = elapsed(clock, startedAt);
+    await recordRun(authorId, {
+      audioFileId: audioFile.id,
+      downloadMs,
+      asrMs,
+      llmMs: null,
+      totalMs,
+      status: "recognized",
+    });
+    logger.info("диктовка распознана: текст ожидает решения автора", {
+      status: "recognized",
+      source: "tma-audio",
+      textId: text.id,
+      chars: text.rawText.length,
+      downloadMs,
+      asrMs,
+      totalMs,
+    });
+    return { kind: "recognized", text, target };
+  }
+
   async function handleVoice(
     author: Author,
     voice: IncomingVoice,
@@ -699,9 +890,10 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
   }
 
   /**
-   * Загрузка из TMA: тот же сценарий, что у голосового бота (ASR → LLM →
-   * активная глава/pending), но вход — сырое тело запроса. `downloadMs` в
-   * метриках равен времени приёма загрузки.
+   * Загрузка из TMA (007/T-005): приём тела с лимитами и TTL → ASR → запись
+   * `dictation_texts` как `unconfirmed`. Блокировка «одна диктовка на автора»
+   * снимается сразу после сохранения текста, поэтому новая диктовка не ждёт
+   * решения автора и фонового форматирования.
    */
   async function handleAudio(
     author: Author,
@@ -714,7 +906,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         return { kind: "audio-rejected", reason: received };
       }
 
-      return runAudioPipeline({
+      return runRecognitionPipeline({
         authorId: author.id,
         audioFile: received.audioFile,
         data: received.data,
@@ -724,6 +916,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       });
     });
   }
+
 
   async function handleText(author: Author, text: string): Promise<DictationResult> {
     return runExclusive<DictationResult>(author.id, { kind: "busy" }, async () => {

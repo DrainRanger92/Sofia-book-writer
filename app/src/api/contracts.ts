@@ -295,9 +295,10 @@ export const pendingDictationInfoSchema = z.object({
 export type PendingDictationInfo = z.output<typeof pendingDictationInfoSchema>;
 
 /**
- * Ответ `POST /api/dictation/text|audio`: `chapter` — обновлённая глава при
+ * Ответ `POST /api/dictation/text`: `chapter` — обновлённая глава при
  * `status: "ok"`, `pending` — сохранённый текст при `status: "pending"`.
- * Аудио и путь к файлу в ответ не входят.
+ * Голос TMA (`POST /api/dictation/audio`) отвечает только ASR-текстом —
+ * см. `dictationAudioResponseSchema`.
  *
  * Деградация форматирования (T-035): при исчерпанной дневной квоте LLM ответ
  * остаётся `200`, но несёт `formatted: false` и русское `notice` — текст уже
@@ -599,6 +600,19 @@ export const dictationTextDetailSchema = z.object({
 });
 
 export type DictationTextDetail = z.output<typeof dictationTextDetailSchema>;
+
+/**
+ * Ответ `POST /api/dictation/audio` (specs/007-dictation-drafts/plan.md §6.1):
+ * только результат ASR. Сервер сохранил распознанный текст как не подтверждённый
+ * в `dictation_texts` и вернул его детали; LLM не вызывался, глава, фрагменты и
+ * `pending_dictations` не изменились.
+ */
+export const dictationAudioResponseSchema = z.object({
+  status: z.literal("recognized"),
+  text: dictationTextDetailSchema,
+});
+
+export type DictationAudioResponse = z.output<typeof dictationAudioResponseSchema>;
 
 /** `GET /api/dictation/texts`: активные записи владельца, новые первыми. */
 export const dictationTextsListResponseSchema = z.object({

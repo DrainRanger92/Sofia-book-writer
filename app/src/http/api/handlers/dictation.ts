@@ -1,5 +1,6 @@
 /**
- * Обработчики диктовки TMA (specs/003-tma/plan.md §4.2, §4.4, T-010):
+ * Обработчики диктовки TMA (specs/003-tma/plan.md §4.2, §4.4, T-010;
+ * голос TMA — specs/007-dictation-drafts/plan.md §6.1, 007/T-005):
  * `POST /api/dictation/audio|text`, `GET /api/dictation/pending`,
  * `POST /api/dictation/pending/apply`.
  *
@@ -12,20 +13,26 @@
  * `.part`-файл удаляется до ответа при успехе, `413`, `408`, обрыве и ошибке
  * записи. Аудио и путь к файлу клиенту не возвращаются.
  *
- * Успех — `{ status, addedWords, chapter, pending, formatted, notice }`:
- * обновлённая глава с текстом и объёмом приходит одним ответом, без второго
- * запроса. Ошибки ASR/LLM — `502` без изменения главы и с освобождённым
- * `Idempotency-Key`, поэтому отправку можно повторить. Исключение — исчерпанная
- * дневная квота форматирования: сервис сохраняет сырой текст в главу или
- * pending и отдаёт `saved`/`pending-saved`, которые этот слой переводит в `200`
- * с `formatted: false` и русским `notice` (T-035). `Idempotency-Key` сохраняет
- * и такой ответ: повтор возвращает его же и не добавляет текст второй раз.
+ * Голос TMA (`POST /api/dictation/audio`) выполняет только ASR и сохраняет
+ * распознанный текст в `dictation_texts` как не подтверждённый: успех —
+ * `{ status: "recognized", text: DictationTextDetail }`. LLM не вызывается,
+ * глава, фрагменты и `pending_dictations` не меняются. Ошибка ASR — `502
+ * asr_failed`, пустой результат — `422 empty_result`, одновременная активная
+ * диктовка того же автора — `409 busy`; `Idempotency-Key` сохраняет ответ и не
+ * создаёт дубль текста.
+ *
+ * Текстовая диктовка (`POST /api/dictation/text`) не изменилась: успех —
+ * `{ status, addedWords, chapter, pending, formatted, notice }` с обновлённой
+ * главой или отложенным текстом; ошибки ASR/LLM — `502` с освобождённым
+ * `Idempotency-Key`; при исчерпанной дневной квоте — `200` с `formatted: false`
+ * и русским `notice` (T-035).
  */
 import {
   DICTATION_QUOTA_NOTICE,
   DICTATION_TEXT_REQUIRED_MESSAGE,
   dictationTextRequestSchema,
   pendingApplyRequestSchema,
+  type DictationAudioResponse,
   type DictationResponse,
   type PendingApplyResponse,
   type PendingDictationState,
@@ -35,7 +42,7 @@ import type {
   DictationService,
 } from "../../../services/dictation.js";
 import { audioIntakeError, readAudioUpload } from "../audio-upload.js";
-import { toApiChapterText } from "../dto.js";
+import { toApiChapterText, toApiDictationTextDetail } from "../dto.js";
 import {
   ASR_FAILED_MESSAGE,
   AUDIO_UNAVAILABLE_MESSAGE,
@@ -90,13 +97,14 @@ export function createDictationRoutes({
 }
 
 /**
- * `POST /api/dictation/audio`: сырое аудио из WebView.
+ * `POST /api/dictation/audio`: сырое аудио из WebView → ASR → не подтверждённый
+ * текст в `dictation_texts` (007/T-005).
  *
  * Заголовки проверяются до чтения тела: неподдерживаемый MIME или длительность
  * вне 1…600 с не должны приниматься 20 МБ данных. Окончательная проверка
  * MIME/длительности/размера остаётся в `IntakeService.handleAudioUpload` —
  * именно он гарантирует, что файл и запись `audio_files` не появятся при
- * отказе.
+ * отказе. Глава и `pending_dictations` этим маршрутом не меняются.
  */
 async function handleDictationAudio(
   dictation: DictationService,
@@ -184,15 +192,23 @@ async function applyPending(
 }
 
 /**
- * Результат диктовки → HTTP-ответ. `saved` отдаёт обновлённую главу целиком
- * (текст и объём), `pending-saved` — TTL ожидающего текста. Деградация из-за
- * квоты (`formatted: false`) — всё равно `200`: текст уже сохранён, а ответ
- * несёт русское предупреждение `notice`. Остальные ошибки распознавания и
- * форматирования — `502` без изменения главы: `Idempotency-Key` освобождается
- * слоем идемпотентности, повтор отправки разрешён.
+ * Результат диктовки → HTTP-ответ. `recognized` (голос TMA) отдаёт детали
+ * не подтверждённого текста из `dictation_texts`; `saved` (текст) — обновлённую
+ * главу целиком (текст и объём), `pending-saved` — TTL ожидающего текста.
+ * Деградация из-за квоты (`formatted: false`) — всё равно `200`: текст уже
+ * сохранён, а ответ несёт русское предупреждение `notice`. Остальные ошибки
+ * распознавания и форматирования — `502` без изменения главы:
+ * `Idempotency-Key` освобождается слоем идемпотентности, повтор разрешён.
  */
 function dictationResponse(result: DictationResult): ApiResponse {
   switch (result.kind) {
+    case "recognized": {
+      const body: DictationAudioResponse = {
+        status: "recognized",
+        text: toApiDictationTextDetail(result.text, result.target),
+      };
+      return { status: 200, body };
+    }
     case "saved": {
       const body: DictationResponse = {
         status: "ok",

@@ -1,14 +1,16 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
-import { ApiError, INIT_DATA_HEADER } from "../api/client";
+import { ApiError, IDEMPOTENCY_HEADER, INIT_DATA_HEADER } from "../api/client";
 import { MICROPHONE_DENIED_MESSAGE } from "../media/recorder";
 import { renderDictation } from "../test/dictation-render";
 import {
+  RECOGNIZED_TEXT_ID,
   createRecorderHarness,
   FakeDictationServer,
   FakeUploader,
+  recognizedAudioResponse,
+  recognizedTextDetail,
   testBook,
   testChapter,
   type FakeDictationServerOptions,
@@ -17,13 +19,16 @@ import {
 import { deferred, fakeTelegram, TEST_INIT_DATA } from "../test/fakes";
 
 /**
- * Компонентные тесты экрана «Диктовка» (T-014): голос.
+ * Компонентные тесты экрана «Диктовка» (T-014, 007/T-005): голос.
  *
  * Сеть не используется: запросы идут в `FakeDictationServer`, аудио — в
  * `FakeUploader`, запись — через фейковый `MediaRecorder`. Проверяются
  * активация главы, таймер `мм:сс`, предупреждение и авто-стоп на 600 с,
- * отмена до и во время загрузки, прогресс, «Расшифровываю…», успех, ошибки
- * ASR/сети и `409 busy`, повтор с тем же ключом и недоступный микрофон.
+ * отмена до и во время загрузки, прогресс, «Расшифровываю…», полный ASR-текст
+ * без обрезки, действия «Записать в главу», «Отформатировать», «Сохранить в
+ * черновик», «Удалить/отклонить», статусы фонового форматирования, выбор
+ * варианта, ошибки ASR/сети и `409 busy`, повтор с тем же ключом, недоступный
+ * микрофон без ссылки на бота и отсутствие запроса `GET /api/session`.
  *
  * Часы подменяются только там, где проверяется таймер, и уже после загрузки
  * данных: `waitFor` и фейковые таймеры вместе не используются.
@@ -32,6 +37,7 @@ import { deferred, fakeTelegram, TEST_INIT_DATA } from "../test/fakes";
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
 const OTHER_CHAPTER_ID = "33333333-3333-4333-8333-333333333333";
+const LONG_TEXT = `${"Длинная распознанная фраза без обрезки. ".repeat(80)}\n\n${"Последний абзац. ".repeat(40)}`.trim();
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
@@ -53,7 +59,6 @@ function createServer(
         wordCount: 0,
       }),
     ],
-    botUsername: "sofia_bot",
     ...overrides,
   });
 }
@@ -103,32 +108,37 @@ async function flush(): Promise<void> {
   });
 }
 
-function succeedWithText(
+/**
+ * Завершает загрузку ответом `recognized`: детали сохраняются в фейковом
+ * сервере, чтобы действия экрана шли по новым маршрутам.
+ */
+function succeedWithRecognized(
   uploader: FakeUploader,
-  addedText: string,
-  options: {
-    text?: string;
-    wordCount?: number;
-    addedWords?: number;
-    chapterTitle?: string;
-    formatted?: boolean;
-    notice?: string | null;
-  } = {},
-): void {
-  uploader.succeed({
-    status: "ok",
-    addedWords: options.addedWords ?? 2,
-    chapter: {
-      id: CHAPTER_ID,
-      title: options.chapterTitle ?? "Начало",
-      position: 0,
-      text: options.text ?? `Первая строка.\n\n${addedText}`,
-      wordCount: options.wordCount ?? 4,
-    },
-    pending: null,
-    formatted: options.formatted ?? true,
-    notice: options.notice ?? null,
+  server: FakeDictationServer,
+  overrides: Parameters<typeof recognizedTextDetail>[0] = {},
+) {
+  const detail = recognizedTextDetail(overrides);
+  server.storeText(detail);
+  uploader.succeed(recognizedAudioResponse(detail));
+  return detail;
+}
+
+/** Открывает готовый экран и доводит голос до распознанного текста. */
+async function recognize(
+  user: ReturnType<typeof userEvent.setup>,
+  server: FakeDictationServer,
+  uploader: FakeUploader,
+  overrides: Parameters<typeof recognizedTextDetail>[0] = {},
+): Promise<ReturnType<typeof recognizedTextDetail>> {
+  await ready();
+  await user.click(screen.getByRole("button", { name: "Начать запись" }));
+  await user.click(screen.getByRole("button", { name: "Остановить" }));
+  await waitFor(() => {
+    expect(uploader.calls).toHaveLength(1);
   });
+  const detail = succeedWithRecognized(uploader, server, overrides);
+  await screen.findByRole("heading", { name: "Распознанный текст" });
+  return detail;
 }
 
 afterEach(() => {
@@ -136,7 +146,7 @@ afterEach(() => {
 });
 
 describe("экран «Диктовка»: открытие и запись", () => {
-  it("читает главу, делает её активной и показывает таймер", async () => {
+  it("читает главу, делает её активной и показывает таймер без запроса сессии", async () => {
     const server = createServer();
     setup({ server });
 
@@ -156,6 +166,10 @@ describe("экран «Диктовка»: открытие и запись", ()
     ).toBe(TEST_INIT_DATA);
     // До нажатия «Начать запись» ни аудио, ни текста в API не уходит.
     expect(server.callsTo("/api/dictation/text")).toHaveLength(0);
+    // Ссылки на бота нет: экран не запрашивает `GET /api/session`.
+    expect(server.callsTo("/api/session")).toHaveLength(0);
+    // `initData` не попадает в DOM.
+    expect(document.body.textContent ?? "").not.toContain(TEST_INIT_DATA);
   });
 
   it("пишет голос с MIME по поддержке, битрейтом 32 кбит/с и моно", async () => {
@@ -187,7 +201,7 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(request.audio.size).toBeGreaterThan(0);
   });
 
-  it("показывает прогресс загрузки и «Расшифровываю…», затем текст и объём", async () => {
+  it("показывает прогресс загрузки и «Расшифровываю…», затем полный ASR-текст без обрезки", async () => {
     const user = userEvent.setup();
     const { server, uploader } = setup();
 
@@ -206,45 +220,255 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(screen.getByText("Загрузка записи… 40%")).toBeInTheDocument();
 
     const callsBefore = server.calls.length;
-    succeedWithText(uploader, "Новый текст.", { wordCount: 4, addedWords: 2 });
+    succeedWithRecognized(uploader, server, { rawText: LONG_TEXT });
 
-    expect(await screen.findByText("Новый текст.")).toBeInTheDocument();
-    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
-    expect(screen.getByText("Добавлено: 2 слова")).toBeInTheDocument();
-    expect(screen.getByText("Текст в главе «Начало»")).toBeInTheDocument();
-    expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
-    // Результат пришёл одним ответом: полной перезагрузки и второго `GET` нет.
+    await waitFor(() => {
+      const recognizedBlock = document.querySelector(
+        '[aria-label="Распознанный текст"]',
+      );
+      // Длинный ASR-текст выводится целиком: класс прокрутки без обрезки.
+      expect(recognizedBlock?.textContent).toBe(LONG_TEXT);
+      expect(recognizedBlock?.className).toContain("edit-preview__fragment-text");
+    });
+    expect(screen.getByRole("heading", { name: "Распознанный текст" })).toBeInTheDocument();
+    expect(screen.getByText("Не подтверждено")).toBeInTheDocument();
+    // Глава не изменилась: голос только распознан.
+    expect(screen.getByText("Глава: Начало · 2 слова")).toBeInTheDocument();
+    expect(screen.queryByText(/Текст в главе/u)).toBeNull();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
     expect(server.calls.length).toBe(callsBefore);
   });
 
-  it("квота LLM: показывает предупреждение, текст и объём и не считает ответ ошибкой", async () => {
+  it("«Записать в главу» подтверждает вариант raw и обновляет главу и структуру", async () => {
     const user = userEvent.setup();
-    const { uploader } = setup();
-    await ready();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Новый текст.",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+
+    const calls = server.callsTo(
+      `/api/dictation/texts/${detail.id}/confirm`,
+    );
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(JSON.parse(calls[0]?.body ?? "{}")).toEqual({ variant: "raw" });
+    expect(calls[0]?.headers.get(IDEMPOTENCY_HEADER)).toMatch(UUID_PATTERN);
+    expect(
+      await screen.findByText("Текст в главе «Начало»"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Новый текст.")).toBeInTheDocument();
+    expect(screen.getByText("Добавлено: 2 слова")).toBeInTheDocument();
+    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
+    expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Распознанный текст" })).toBeNull();
+    expect(server.chapters[0]?.text).toBe("Первая строка.\n\nНовый текст.");
+    // Результат пришёл одним ответом: второго `GET` главы нет.
+    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}`)).toHaveLength(1);
+  });
+
+  it("«Отформатировать» показывает «В очереди на форматирование» и не блокирует экран", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Черновой текст.",
+    });
+    server.formatOutcome = "queued";
+
+    await user.click(screen.getByRole("button", { name: "Отформатировать" }));
+
+    const calls = server.callsTo(`/api/dictation/texts/${detail.id}/format`);
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0]?.headers.get(IDEMPOTENCY_HEADER)).toMatch(UUID_PATTERN);
+    expect(
+      await screen.findByText(/В очереди на форматирование/u),
+    ).toBeInTheDocument();
+    // Новая диктовка не заблокирована ожиданием: запись доступна.
+    expect(screen.getByRole("button", { name: "Начать запись" })).toBeEnabled();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+  });
+
+  it("показывает этап «Форматируется…» при статусе running", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    await recognize(user, server, uploader, { rawText: "Текст для формата." });
+    server.formatOutcome = "running";
+
+    await user.click(screen.getByRole("button", { name: "Отформатировать" }));
+
+    expect(await screen.findByText(/Форматируется…/u)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отформатировать" })).toBeNull();
+  });
+
+  it("при ready даёт выбрать отформатированный или исходный вариант и подтверждает запись", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Исходный ASR-текст.",
+    });
+    server.formatOutcome = "ready";
+    server.formattedText = "Отформатированный текст.";
+
+    await user.click(screen.getByRole("button", { name: "Отформатировать" }));
+
+    expect(
+      await screen.findByText(/Готово: выберите вариант/u),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Отформатированный текст.")).toBeInTheDocument();
+    expect(screen.getByText("Исходный ASR-текст.")).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("radio", { name: "Отформатированный" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+
+    const confirmCalls = server.callsTo(
+      `/api/dictation/texts/${detail.id}/confirm`,
+    );
+    await waitFor(() => {
+      expect(confirmCalls).toHaveLength(1);
+    });
+    expect(JSON.parse(confirmCalls[0]?.body ?? "{}")).toEqual({
+      variant: "formatted",
+    });
+    expect(
+      await screen.findByText("Текст в главе «Начало»"),
+    ).toBeInTheDocument();
+    expect(server.chapters[0]?.text).toBe(
+      "Первая строка.\n\nОтформатированный текст.",
+    );
+  });
+
+  it("при failed показывает русское сообщение, повтор, запись сырого, черновик и удаление", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Текст после ошибки.",
+    });
+    server.formatOutcome = "failed";
+
+    await user.click(screen.getByRole("button", { name: "Отформатировать" }));
+
+    expect(
+      await screen.findByText("Ошибка форматирования", { exact: false }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Не удалось отформатировать текст. Попробуйте ещё раз."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Повторить форматирование" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Записать в главу" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Сохранить в черновик" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Удалить/отклонить" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Текст после ошибки.")).toBeInTheDocument();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+
+    // Повтор форматирования снова ставит задачу.
+    await user.click(
+      screen.getByRole("button", { name: "Повторить форматирование" }),
+    );
+    await waitFor(() => {
+      expect(
+        server.callsTo(`/api/dictation/texts/${detail.id}/format`),
+      ).toHaveLength(2);
+    });
+  });
+
+  it("«Сохранить в черновик» вызывает новый маршрут и не меняет главу", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Текст в черновик.",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Сохранить в черновик" }));
+
+    const calls = server.callsTo(`/api/dictation/texts/${detail.id}/draft`);
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(calls[0]?.headers.get(IDEMPOTENCY_HEADER)).toMatch(UUID_PATTERN);
+    expect(await screen.findByText("Текст сохранён в черновик.")).toBeInTheDocument();
+    expect(screen.getByText(/Черновик/u)).toBeInTheDocument();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+    expect(screen.getByText("Глава: Начало · 2 слова")).toBeInTheDocument();
+  });
+
+  it("«Удалить/отклонить» удаляет запись и не меняет главу", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    const detail = await recognize(user, server, uploader, {
+      rawText: "Текст на удаление.",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Удалить/отклонить" }));
+
+    const calls = server.callsTo(`/api/dictation/texts/${detail.id}`);
+    await waitFor(() => {
+      expect(calls.some((call) => call.method === "DELETE")).toBe(true);
+    });
+    expect(await screen.findByText("Текст удалён.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Распознанный текст" })).toBeNull();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+    expect(server.texts.has(RECOGNIZED_TEXT_ID)).toBe(false);
+  });
+
+  it("подтверждение без целевой главы сохраняет черновик и не меняет главу", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    await recognize(user, server, uploader, {
+      rawText: "Текст без цели.",
+      target: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+
+    expect(
+      await screen.findByText(
+        "Целевая глава не выбрана или удалена. Текст сохранён как черновик.",
+      ),
+    ).toBeInTheDocument();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+    expect(screen.getByText(/Черновик/u)).toBeInTheDocument();
+  });
+
+  it("новая диктовка не блокируется не подтверждённым текстом и форматированием", async () => {
+    const user = userEvent.setup();
+    const { server, uploader } = setup();
+    await recognize(user, server, uploader, { rawText: "Первый текст." });
+    server.formatOutcome = "queued";
+    await user.click(screen.getByRole("button", { name: "Отформатировать" }));
+    await screen.findByText(/В очереди на форматирование/u);
+
+    // Вторая запись доступна, пока первый текст ждёт форматирования.
+    expect(screen.getByRole("button", { name: "Начать запись" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Начать запись" }));
     await user.click(screen.getByRole("button", { name: "Остановить" }));
     await waitFor(() => {
-      expect(uploader.calls).toHaveLength(1);
+      expect(uploader.calls).toHaveLength(2);
     });
-
-    succeedWithText(uploader, "Сырая расшифровка.", {
-      text: "Первая строка.\n\nСырая расшифровка.",
-      wordCount: 4,
-      addedWords: 2,
-      formatted: false,
-      notice: DICTATION_QUOTA_NOTICE,
+    const second = recognizedTextDetail({
+      id: "66666666-6666-4666-8666-666666666666",
+      rawText: "Второй текст.",
+      createdAt: "2026-02-14T10:05:00.000Z",
+      updatedAt: "2026-02-14T10:05:00.000Z",
     });
+    server.storeText(second);
+    uploader.succeed(recognizedAudioResponse(second));
 
-    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
-    expect(screen.getByText("Сырая расшифровка.")).toBeInTheDocument();
-    expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
-    expect(screen.getByText("Текст в главе «Начало»")).toBeInTheDocument();
-    expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: "Повторить отправку" }),
-    ).toBeNull();
-    // Ответ не блокирует повтор: можно сразу начать новую запись.
-    expect(screen.getByRole("button", { name: "Начать запись" })).toBeEnabled();
+    expect(await screen.findByText("Второй текст.")).toBeInTheDocument();
+    expect(server.chapters[0]?.text).toBe("Первая строка.");
+    expect(server.texts.size).toBe(2);
   });
 
   it("предупреждает за 30 секунд до лимита", async () => {
@@ -329,14 +553,14 @@ describe("экран «Диктовка»: открытие и запись", ()
       expect(screen.getByText("Отправка отменена.")).toBeInTheDocument();
     });
     expect(uploader.last().aborted).toBe(true);
-    expect(screen.queryByText("Текст в главе «Начало»")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Распознанный текст" })).toBeNull();
     expect(screen.queryByRole("progressbar")).toBeNull();
     expect(screen.getByRole("button", { name: "Начать запись" })).toBeEnabled();
   });
 
   it("блокирует повторную отправку во время обработки", async () => {
     const user = userEvent.setup();
-    const { uploader } = setup();
+    const { server, uploader } = setup();
 
     await ready();
     await user.click(screen.getByRole("button", { name: "Начать запись" }));
@@ -349,7 +573,7 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(screen.getByRole("tab", { name: "Текст" })).toBeDisabled();
     expect(screen.getByRole("tab", { name: "Голос" })).toBeDisabled();
 
-    succeedWithText(uploader, "Готовый текст.");
+    succeedWithRecognized(uploader, server, { rawText: "Готовый текст." });
 
     expect(await screen.findByText("Готовый текст.")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Текст" })).toBeEnabled();
@@ -359,7 +583,7 @@ describe("экран «Диктовка»: открытие и запись", ()
 describe("экран «Диктовка»: ошибки отправки", () => {
   it("ошибка ASR даёт русский текст и повтор с тем же Idempotency-Key", async () => {
     const user = userEvent.setup();
-    const { uploader } = setup();
+    const { server, uploader } = setup();
 
     await ready();
     await user.click(screen.getByRole("button", { name: "Начать запись" }));
@@ -382,12 +606,12 @@ describe("экран «Диктовка»: ошибки отправки", () =>
       expect(uploader.calls).toHaveLength(2);
     });
     const second = uploader.last().request;
-    // Повтор идёт с тем же ключом и тем же аудио: сервер не добавит текст дважды.
+    // Повтор идёт с тем же ключом и тем же аудио: сервер не создаст текст дважды.
     expect(second.idempotencyKey).toBe(first.idempotencyKey);
     expect(second.audio).toBe(first.audio);
     expect(second.durationSec).toBe(first.durationSec);
 
-    succeedWithText(uploader, "Текст после повтора.");
+    succeedWithRecognized(uploader, server, { rawText: "Текст после повтора." });
     expect(await screen.findByText("Текст после повтора.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Повторить отправку" })).toBeNull();
   });
@@ -455,44 +679,36 @@ describe("экран «Диктовка»: ошибки отправки", () =>
 });
 
 describe("экран «Диктовка»: недоступная запись", () => {
-  it("без MediaRecorder объясняет проблему и даёт ссылку на бота", async () => {
-    const user = userEvent.setup();
-    const opened: string[] = [];
-    const telegram = {
-      ...fakeTelegram(TEST_INIT_DATA),
-      openBot: (username: string) => {
-        opened.push(username);
-      },
-    };
+  it("без MediaRecorder объясняет проблему по-русски без ссылки на бота", async () => {
     const harness = createRecorderHarness({ withoutRecorder: true });
-    setup({ harness, telegram });
+    const { server } = setup({ harness });
 
     expect(await screen.findByText("Запись голоса недоступна")).toBeInTheDocument();
     expect(screen.getByText(/не умеет записывать голос/u)).toBeInTheDocument();
     expect(
-      screen.getByText(/Отправьте голосовое сообщение в чат бота/u),
+      screen.getByText(/Проверьте разрешение на микрофон/u),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Начать запись" })).toBeNull();
-
-    // Имя бота приходит из `GET /api/session`: до ответа ссылка не показывается.
-    await user.click(
-      await screen.findByRole("button", { name: "Открыть бота в Telegram" }),
-    );
-    expect(opened).toEqual(["sofia_bot"]);
-  });
-
-  it("без имени бота ссылка скрыта", async () => {
-    const harness = createRecorderHarness({ withoutRecorder: true });
-    const { server } = { server: createServer({ botUsername: null, sessionFails: true }) };
-    setup({ harness, server });
-
-    expect(await screen.findByText("Запись голоса недоступна")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(server.callsTo("/api/session")).toHaveLength(1);
-    });
     expect(
       screen.queryByRole("button", { name: "Открыть бота в Telegram" }),
     ).toBeNull();
+    expect(document.body.textContent ?? "").not.toContain("чат бота");
+    // Глава прочитана, но `GET /api/session` не запрашивался.
+    expect(await screen.findByText(/Глава: Начало/u)).toBeInTheDocument();
+    expect(server.callsTo("/api/session")).toHaveLength(0);
+  });
+
+  it("ссылки на бота нет и запрос сессии не выполняется", async () => {
+    const user = userEvent.setup();
+    const harness = createRecorderHarness({ denyMicrophone: true });
+    const { server } = setup({ harness });
+
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Начать запись" }));
+
+    expect(await screen.findByText(MICROPHONE_DENIED_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Открыть бота в Telegram" })).toBeNull();
+    expect(server.callsTo("/api/session")).toHaveLength(0);
   });
 
   it("запрещённый микрофон объясняется по-русски и не блокирует текст", async () => {
@@ -564,75 +780,6 @@ describe("экран «Диктовка»: маршрут", () => {
       "href",
       `/chapters/${CHAPTER_ID}`,
     );
-  });
-});
-
-describe("экран «Диктовка»: отложенный текст после голоса", () => {
-  it("ответ pending показывает сообщение и выбор главы", async () => {
-    const user = userEvent.setup();
-    const { server, uploader } = setup();
-
-    await ready();
-    await user.click(screen.getByRole("button", { name: "Начать запись" }));
-    await user.click(screen.getByRole("button", { name: "Остановить" }));
-    await waitFor(() => {
-      expect(uploader.calls).toHaveLength(1);
-    });
-
-    uploader.succeed({
-      status: "pending",
-      addedWords: 3,
-      chapter: null,
-      pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 3 },
-      formatted: true,
-      notice: null,
-    });
-
-    expect(
-      await screen.findByText(/Текст сохранён и будет добавлен/u),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Глава" })).toBeInTheDocument();
-    expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(0);
-  });
-
-  it("pending при квоте показывает предупреждение и позволяет выбрать главу и применить", async () => {
-    const user = userEvent.setup();
-    const { server, uploader } = setup();
-
-    await ready();
-    await user.click(screen.getByRole("button", { name: "Начать запись" }));
-    await user.click(screen.getByRole("button", { name: "Остановить" }));
-    await waitFor(() => {
-      expect(uploader.calls).toHaveLength(1);
-    });
-
-    uploader.succeed({
-      status: "pending",
-      addedWords: 0,
-      chapter: null,
-      pending: { expiresAt: "2026-02-15T10:00:00.000Z", words: 2 },
-      formatted: false,
-      notice: DICTATION_QUOTA_NOTICE,
-    });
-
-    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
-    expect(
-      screen.getByText(/Текст сохранён и будет добавлен/u),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Есть отложенный текст")).toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Глава" })).toBeEnabled();
-    expect(
-      screen.getByRole("button", { name: "Применить текст" }),
-    ).toBeEnabled();
-
-    await user.click(screen.getByRole("button", { name: "Применить текст" }));
-    await waitFor(() => {
-      expect(server.callsTo("/api/dictation/pending/apply")).toHaveLength(1);
-    });
-    expect(
-      await screen.findByText("Текст добавлен в главу «Начало»."),
-    ).toBeInTheDocument();
   });
 });
 

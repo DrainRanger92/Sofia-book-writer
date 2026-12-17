@@ -41,6 +41,7 @@ import {
 } from "../src/metrics/latency.js";
 import { createAudioService } from "../src/services/audio.js";
 import { createDictationService } from "../src/services/dictation.js";
+import { createDictationTextService } from "../src/services/dictation-texts.js";
 import { createEditService } from "../src/services/edits.js";
 import { createExportService } from "../src/services/export.js";
 import { createIntakeService } from "../src/services/intake.js";
@@ -247,12 +248,19 @@ async function createFixture(): Promise<Fixture> {
     now: () => FIXED_NOW,
   });
 
+  const dictationTexts = createDictationTextService({
+    texts: app.repositories.dictationTexts,
+    chapters: app.chapters,
+    logger,
+    now: () => FIXED_NOW,
+  });
   const dictation = createDictationService({
     intake,
     audio,
     asr,
     llm,
     chapters: app.chapters,
+    dictationTexts,
     fragments: app.repositories.fragments,
     runs: app.repositories.dictationRuns,
     pending: app.repositories.pendingDictations,

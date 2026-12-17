@@ -1,20 +1,30 @@
 /**
- * API диктовки мини-приложения (specs/003-tma/plan.md §4.2, §5.2, T-014).
+ * API диктовки мини-приложения (specs/003-tma/plan.md §4.2, §5.2, T-014;
+ * specs/007-dictation-drafts/plan.md §6.1–§6.2, 007/T-005).
  *
  * Текст, состояние отложенного текста и его применение идут через общий
  * `ApiClient`: пути и обязательный `Idempotency-Key` живут здесь, а экран не
  * собирает URL и заголовки вручную. Аудио уходит отдельным `AudioUploader`
  * (`api/upload.ts`): XHR нужен для прогресса загрузки и `abort()`.
  *
- * Ответ обоих видов диктовки один и тот же (`DictationResponse`): обновлённая
- * глава с полным текстом и объёмом либо отложенный текст, если активной главы
- * нет. Поля `formatted` и `notice` из общего контракта сообщают о деградации
- * форматирования при квоте LLM (`200`, текст уже сохранён), поэтому экран не
- * считает такой ответ ошибкой. Типы — из общих контрактов (`import type`, без
- * серверного кода и без дублирования полей).
+ * Голос TMA (`POST /api/dictation/audio`) отвечает только результатом ASR:
+ * `{ status: "recognized", text }`, где `text` — детали не подтверждённого
+ * текста из `dictation_texts`. Дальнейшие действия автора идут новыми
+ * маршрутами: постановка фонового форматирования, черновик, подтверждение
+ * записи в главу выбранным вариантом и удаление. Текстовая диктовка
+ * (`POST /api/dictation/text`) сохраняет прежний контракт `DictationResponse`
+ * с обновлённой главой или отложенным текстом и деградацией при квоте LLM.
+ * Типы — из общих контрактов (`import type`, без серверного кода и без
+ * дублирования полей).
  */
 import type {
+  DictationAudioResponse,
   DictationResponse,
+  DictationTextConfirmRequest,
+  DictationTextConfirmResponse,
+  DictationTextDetailResponse,
+  DictationTextDraftResponse,
+  DictationTextFormatResponse,
   PendingApplyResponse,
   PendingDictationState,
 } from "@contracts";
@@ -44,6 +54,31 @@ export function pendingApplyPath(): string {
   return `${DICTATION_PATH}/pending/apply`;
 }
 
+/** `GET /api/dictation/texts`: активные не подтверждённые тексты владельца. */
+export function dictationTextsPath(): string {
+  return `${DICTATION_PATH}/texts`;
+}
+
+/** `GET|DELETE /api/dictation/texts/:textId`: детали и удаление записи. */
+export function dictationTextDetailPath(textId: string): string {
+  return `${DICTATION_PATH}/texts/${textId}`;
+}
+
+/** `POST /api/dictation/texts/:textId/format`: фоновая задача форматирования. */
+export function dictationTextFormatPath(textId: string): string {
+  return `${dictationTextDetailPath(textId)}/format`;
+}
+
+/** `POST /api/dictation/texts/:textId/draft`: перевод в черновик. */
+export function dictationTextDraftPath(textId: string): string {
+  return `${dictationTextDetailPath(textId)}/draft`;
+}
+
+/** `POST /api/dictation/texts/:textId/confirm`: запись выбранного варианта. */
+export function dictationTextConfirmPath(textId: string): string {
+  return `${dictationTextDetailPath(textId)}/confirm`;
+}
+
 export interface DictationApi {
   /**
    * `POST /api/dictation/text`: текстовая диктовка через LLM в активную главу.
@@ -65,7 +100,43 @@ export interface DictationApi {
     chapterId: string,
     options?: RequestOptions,
   ): Promise<PendingApplyResponse>;
+  /** `GET /api/dictation/texts/:textId`: полный текст, статус и цель записи. */
+  textDetail(
+    textId: string,
+    options?: RequestOptions,
+  ): Promise<DictationTextDetailResponse>;
+  /**
+   * `POST /api/dictation/texts/:textId/format`: ставит фоновое форматирование
+   * (`202`) и сразу возвращает запись; повтор идемпотентен по ключу.
+   */
+  formatText(
+    textId: string,
+    idempotencyKey: string,
+    options?: RequestOptions,
+  ): Promise<DictationTextFormatResponse>;
+  /** `POST /api/dictation/texts/:textId/draft`: перевод в черновик без глав. */
+  saveDraft(
+    textId: string,
+    idempotencyKey: string,
+    options?: RequestOptions,
+  ): Promise<DictationTextDraftResponse>;
+  /**
+   * `POST /api/dictation/texts/:textId/confirm`: записывает `raw` или
+   * `formatted` в целевую (или явно выбранную) главу; повтор не дублирует
+   * текст в главе.
+   */
+  confirmText(
+    textId: string,
+    input: DictationTextConfirmRequest,
+    idempotencyKey: string,
+    options?: RequestOptions,
+  ): Promise<DictationTextConfirmResponse>;
+  /** `DELETE /api/dictation/texts/:textId`: мягкое удаление записи (`204`). */
+  deleteText(textId: string, options?: RequestOptions): Promise<void>;
 }
+
+/** Тип ответа `POST /api/dictation/audio` для загрузчика и экрана. */
+export type DictationAudioUploadResponse = DictationAudioResponse;
 
 export function createDictationApi(client: ApiClient): DictationApi {
   return {
@@ -86,5 +157,39 @@ export function createDictationApi(client: ApiClient): DictationApi {
         { chapterId },
         options,
       ),
+    textDetail: (textId, options = {}) =>
+      client.get<DictationTextDetailResponse>(
+        dictationTextDetailPath(textId),
+        options,
+      ),
+    formatText: (textId, idempotencyKey, options = {}) =>
+      client.post<DictationTextFormatResponse>(
+        dictationTextFormatPath(textId),
+        {},
+        {
+          ...options,
+          headers: { [IDEMPOTENCY_HEADER]: idempotencyKey },
+        },
+      ),
+    saveDraft: (textId, idempotencyKey, options = {}) =>
+      client.post<DictationTextDraftResponse>(
+        dictationTextDraftPath(textId),
+        {},
+        {
+          ...options,
+          headers: { [IDEMPOTENCY_HEADER]: idempotencyKey },
+        },
+      ),
+    confirmText: (textId, input, idempotencyKey, options = {}) =>
+      client.post<DictationTextConfirmResponse>(
+        dictationTextConfirmPath(textId),
+        { variant: input.variant, ...(input.chapterId === undefined ? {} : { chapterId: input.chapterId }) },
+        {
+          ...options,
+          headers: { [IDEMPOTENCY_HEADER]: idempotencyKey },
+        },
+      ),
+    deleteText: (textId, options = {}) =>
+      client.delete<void>(dictationTextDetailPath(textId), options),
   };
 }

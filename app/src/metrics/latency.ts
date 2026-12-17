@@ -65,6 +65,7 @@ const KNOWN_STATUSES: ReadonlySet<string> = new Set([
   "llm-error",
   "no-active-chapter",
   "empty-result",
+  "recognized",
 ]);
 
 function toMilliseconds(value: number | string | null): number | null {

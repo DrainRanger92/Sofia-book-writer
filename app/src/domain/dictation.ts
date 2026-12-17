@@ -27,7 +27,10 @@ export type FragmentSource = "voice" | "text";
  * - `asr-error` / `llm-error` — сбой распознавания или форматирования, глава и
  *   фрагменты не изменяются;
  * - `no-active-chapter` — добавлять некуда (выбор главы — T-019);
- * - `empty-result` — модель вернула пустую строку, глава не изменена.
+ * - `empty-result` — модель вернула пустую строку, глава не изменена;
+ * - `recognized` — голосовая диктовка TMA: выполнен только ASR, распознанный
+ *   текст сохранён в `dictation_texts` как не подтверждённый, глава не менялась
+ *   (specs/007-dictation-drafts/plan.md §6.1).
  */
 export type DictationStatus =
   | "ok"
@@ -35,7 +38,8 @@ export type DictationStatus =
   | "asr-error"
   | "llm-error"
   | "no-active-chapter"
-  | "empty-result";
+  | "empty-result"
+  | "recognized";
 
 /** Запись журнала фрагментов главы. */
 export interface Fragment {

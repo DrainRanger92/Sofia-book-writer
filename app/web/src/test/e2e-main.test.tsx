@@ -45,7 +45,6 @@ const EMPTY_BOOK_TITLE = "Пустая книга";
 const CHAPTER_TITLES = ["Начало", "Середина", "Финал"] as const;
 
 const VOICE_RAW = "сырая голосовая диктовка";
-const VOICE_TEXT = "Первая часть рукописи.";
 const TEXT_RAW = "текст автора в мини-приложении";
 const TEXT_FORMATTED = "Вторая часть рукописи.";
 const EDITED_PARAGRAPH = "Короткий второй абзац.";
@@ -164,7 +163,6 @@ describe("e2e TMA: основной путь автора через шесть 
 
     // --- Экран «Диктовка»: голос через фейковую запись и настоящий HTTP API.
     f.script.transcripts.push(VOICE_RAW);
-    f.script.formats.set(VOICE_RAW, VOICE_TEXT);
     await user.click(screen.getByRole("link", { name: "Диктовать" }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
@@ -173,8 +171,12 @@ describe("e2e TMA: основной путь автора через шесть 
 
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
     await user.click(await screen.findByRole("button", { name: "Остановить" }));
-    expect(await screen.findByText("Текст в главе «Начало»")).toBeInTheDocument();
-    expect(screen.getByText(VOICE_TEXT)).toBeInTheDocument();
+    // Голос TMA выполняет только ASR: текст ждёт решения автора, глава пуста.
+    expect(
+      await screen.findByRole("heading", { name: "Распознанный текст" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(VOICE_RAW)).toBeInTheDocument();
+    expect(screen.queryByText("Текст в главе «Начало»")).toBeNull();
     expect(f.uploader.requests).toHaveLength(1);
     expect(f.uploader.requests[0]?.contentType).toContain("audio/webm");
     // Байты записи дошли до сервера и до фейкового ASR.
@@ -182,6 +184,12 @@ describe("e2e TMA: основной путь автора через шесть 
     expect(f.asr.calls[0]?.mimeType).toContain("audio/webm");
     expect((f.asr.calls[0]?.data.length ?? 0)).toBeGreaterThan(0);
     expect(f.messaging.documents).toHaveLength(0);
+
+    // «Записать в главу» подтверждает исходный вариант и дописывает его в главу.
+    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+    expect(await screen.findByText("Текст в главе «Начало»")).toBeInTheDocument();
+    expect(screen.getByText(VOICE_RAW)).toBeInTheDocument();
+    expect(f.script.formats.get(VOICE_RAW)).toBeUndefined();
 
     // --- Текстовая диктовка в ту же активную главу.
     f.script.formats.set(TEXT_RAW, TEXT_FORMATTED);
@@ -194,7 +202,7 @@ describe("e2e TMA: основной путь автора через шесть 
 
     // Возврат в главу: оба фрагмента на месте, объём пересчитан.
     await user.click(screen.getByRole("link", { name: "Открыть главу" }));
-    const fullText = `${VOICE_TEXT}\n\n${TEXT_FORMATTED}`;
+    const fullText = `${VOICE_RAW}\n\n${TEXT_FORMATTED}`;
     await waitFor(() => {
       expect(chapterTextBlock().textContent).toBe(fullText);
     });
@@ -232,7 +240,7 @@ describe("e2e TMA: основной путь автора через шесть 
 
     // «Применить» меняет текст главы.
     await user.click(screen.getByRole("button", { name: "Применить" }));
-    const afterEdit = `${VOICE_TEXT}\n\n${EDITED_PARAGRAPH}`;
+    const afterEdit = `${VOICE_RAW}\n\n${EDITED_PARAGRAPH}`;
     await waitFor(() => {
       expect(chapterTextBlock().textContent).toBe(afterEdit);
     });
@@ -328,7 +336,6 @@ describe("e2e TMA: основной путь автора через шесть 
     for (const marker of [
       BOOK_TITLE,
       EMPTY_BOOK_TITLE,
-      VOICE_TEXT,
       TEXT_FORMATTED,
       EDITED_PARAGRAPH,
       VOICE_RAW,

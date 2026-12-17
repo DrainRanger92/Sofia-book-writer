@@ -15,6 +15,10 @@ import type { AudioFileRepository } from "../../src/ports/repositories.js";
 import type { MessagingPort } from "../../src/ports/messaging.js";
 import { createAudioService, type AudioService } from "../../src/services/audio.js";
 import { createDictationService, type DictationService } from "../../src/services/dictation.js";
+import {
+  createDictationTextService,
+  type DictationTextService,
+} from "../../src/services/dictation-texts.js";
 import { createIntakeService, type IntakeService } from "../../src/services/intake.js";
 import { createMemoryAudioStorage } from "./audio.js";
 import type { TestServices } from "./services.js";
@@ -98,6 +102,8 @@ export interface TestDictationOptions {
 
 export interface TestDictation {
   service: DictationService;
+  /** Сервис не подтверждённых голосовых текстов и черновиков (007). */
+  dictationTexts: DictationTextService;
   intake: IntakeService;
   asr: AsrPort;
   llm: LlmPort;
@@ -127,12 +133,19 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
     // который проверяет тест.
     ...(options.clockMs === undefined ? {} : { clockMs: options.clockMs }),
   });
+  const dictationTexts = createDictationTextService({
+    texts: options.app.repositories.dictationTexts,
+    chapters: options.app.chapters,
+    logger: options.logger,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
   const service = createDictationService({
     intake,
     audio,
     asr,
     llm,
     chapters: options.app.chapters,
+    dictationTexts,
     fragments: options.app.repositories.fragments,
     runs: options.app.repositories.dictationRuns,
     pending: options.app.repositories.pendingDictations,
@@ -142,5 +155,5 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
     clockMs: options.clockMs ?? (() => 0),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  return { service, intake, asr, llm, storage };
+  return { service, dictationTexts, intake, asr, llm, storage };
 }

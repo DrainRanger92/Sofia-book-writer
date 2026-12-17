@@ -1329,3 +1329,55 @@ read-only недоступен) — 10 пунктов, все закрыты ф�
 `session-e10dd07d…`, факт `104`. Адресат — T-005…T-009 спеки 007 (очередь и
 повторный `confirm` при переключении диктовки на ASR-only и экраны
 «Диктовка»/«Черновики»).
+
+## Цикл 9 (007 T-005, ASR-only диктовка и экран «Диктовка»): 10 неблокирующих
+
+Ревью `session-50647737…`: `APPROVE` + 10, 4,02M / 55 шагов / 63 инструмента
+(только `bash`: 12 `git diff 6a7f883`, 11 `cat`/`sed`, 37 `grep`/python, 1
+`git status`, 0 `read`/`grep`/`glob`, 0 `web_fetch`; `npm run lint` зелёный,
+`SOFIA_TEST_BUILD=1 vitest` — `EACCES` read-only песочницы; дифф 21 файл `app/`
+/ +1 991/−395; факт `106`). Замечания:
+
+1. `app/src/services/dictation.ts`: `runRecognitionPipeline` дублирует ~50
+   строк `runAudioPipeline` (доступность аудио, ASR, `dictation_runs`, логи) —
+   вынести общий `recognizeAudio`, иначе метрики/логи разъедутся (повтор темы
+   «дублирование кода»).
+2. Границы: помимо 8 файлов из критерия изменены `app/src/index.ts`,
+   `app/src/db/repositories/dictation.ts`, `app/src/metrics/latency.ts` —
+   минимально необходимы (проброс `dictationTexts`, статус `recognized` в
+   белых списках), но формально выход за список (тема «границы буквальным
+   списком»).
+3. `resolveRecognizedTarget`: любая ошибка кроме `NotFoundError`
+   пробрасывается **после** создания записи в `dictation_texts` → `500`,
+   `Idempotency-Key` освобождается, повтор создаёт второй текст; достаточно
+   залогировать и вернуть `null`.
+4. `app/src/services/router.ts:165`: `switch (result.kind)` без ветки
+   `recognized` и без `default`/`assertNever` — сейчас недостижимо, но упадёт
+   в никуда при переиспользовании.
+5. `DictationScreen.tsx`: `UNAVAILABLE_HINT` про разрешение микрофона
+   показывается и при отсутствии `MediaRecorder`, где основной текст говорит
+   «приложение не умеет записывать голос» — подсказка противоречит сообщению и
+   дублирует вкладку «Текст».
+6. `DictationScreen.tsx`: при ошибке опроса `GET /api/dictation/texts/:id`
+   таймер перезапускается бесконечно и без сообщения пользователю — вечный
+   фоновый поллинг без обратной связи.
+7. Устаревший комментарий в `web/src/api/session.ts` («Экрану диктовки нужно
+   только имя бота…») и мёртвые `useSessionApi`/`queryKeys.session`; лишняя
+   пустая строка после `handleAudio` в `services/dictation.ts`.
+8. Критерий «отсутствие `initData` в DOM/консоли» закрыт наполовину: в тестах
+   только DOM (`DictationScreen.test.tsx:172`), явной проверки консоли нет
+   (гигиена ловит только `console.error`, `console.log` не проверяется).
+9. `app/web/src/api/dictation.test.ts` (237 строк) остался untracked (`??`) —
+   в `git diff --stat` его нет, нужен `git add` оркестратором (повтор факта
+   `008`, тема «untracked/diffstat»).
+10. Верификация: `npm run lint` зелёный, полный `SOFIA_TEST_BUILD=1 npm test`
+    и `npm run build` ревьюером не запускались из-за read-only `EACCES`
+    (`node_modules/.vite-temp`, `/tmp`) — статический `APPROVE` (процессный
+    повтор).
+
+Счётчик серии: **248 замечаний / 42 APPROVE-цикла** (было 238/41 после цикла
+007; цикл 9 — +10 на первом раунде, фикса не было). Источник —
+`session-50647737…`, факт `106`. Адресат — T-006…T-009 спеки 007: дубль
+пайплайнов ASR, идемпотентность при ошибке после создания текста, поллинг
+статуса форматирования и непокрытая консоль `initData`; долги цикла 007
+остаются (двойной `wake()` очереди, повторный `confirm` при tombstone).

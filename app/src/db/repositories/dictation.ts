@@ -54,6 +54,7 @@ const DICTATION_STATUSES: ReadonlySet<string> = new Set([
   "llm-error",
   "no-active-chapter",
   "empty-result",
+  "recognized",
 ]);
 
 function toSource(value: string): FragmentSource {

@@ -1,11 +1,12 @@
 /**
- * e2e TMA (T-020): диктовка в мини-приложении.
+ * e2e TMA (T-020, 007/T-005): диктовка в мини-приложении.
  *
  * Проверяется сквозной путь голоса и текста через настоящий HTTP API: фейковая
- * запись уходит в `/api/dictation/audio`, текст — в `/api/dictation/text`;
- * повтор с тем же `Idempotency-Key` не добавляет текст и не создаёт второй
- * прогон, а отложенная расшифровка из голосового бота применяется в TMA один
- * раз после выбора главы.
+ * запись уходит в `/api/dictation/audio` и возвращает только ASR-текст без
+ * изменения главы, подтверждение «Записать в главу» пишет выбранный вариант,
+ * текст — в `/api/dictation/text`; повтор с тем же `Idempotency-Key` не
+ * добавляет текст и не создаёт второй прогон, а отложенная расшифровка из
+ * голосового бота применяется в TMA один раз после выбора главы.
  */
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -210,7 +211,7 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     expect(await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id)).toBeNull();
   });
 
-  it("квота LLM: голос и текст сохраняются без форматирования с 200, повтор по ключу не дублирует", async () => {
+  it("голос TMA не пишет в главу и не вызывает LLM, а текст при квоте сохраняется с 200 и не дублируется", async () => {
     const f = fixture();
     const user = userEvent.setup();
     const { chapterId } = await seedBookWithChapter(
@@ -235,24 +236,39 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
     await user.click(await screen.findByRole("button", { name: "Остановить" }));
 
-    expect(await screen.findByText(DICTATION_QUOTA_NOTICE)).toBeInTheDocument();
+    // Голос TMA — только ASR: текст сохранён как не подтверждённый, квота LLM
+    // не влияет (LLM не вызывался), глава осталась пустой.
+    expect(
+      await screen.findByRole("heading", { name: "Распознанный текст" }),
+    ).toBeInTheDocument();
     expect(await screen.findByText(rawVoice)).toBeInTheDocument();
-    expect(screen.getByText("Текст в главе «Глава квоты»")).toBeInTheDocument();
-    expect(screen.getByText("Объём главы: 3 слова")).toBeInTheDocument();
+    expect(screen.queryByText(DICTATION_QUOTA_NOTICE)).toBeNull();
+    expect(screen.queryByText("Текст в главе «Глава квоты»")).toBeNull();
     expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
     expect(
       await screen.findByRole("button", { name: "Начать запись" }),
     ).toBeEnabled();
-    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
-      rawVoice,
-    );
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe("");
+    expect(f.llm.formatted).not.toContain(rawVoice);
     const runRows = await f.app.database.pool.query<{ status: string }>(
       "select status from dictation_runs where author_id = $1",
       [author.id],
     );
-    expect(runRows.rows.map((row) => row.status)).toEqual(["unformatted"]);
+    expect(runRows.rows.map((row) => row.status)).toEqual(["recognized"]);
+    expect(
+      await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
+    ).toBeNull();
 
-    // Текст при квоте — тоже 200 с `formatted:false`; повтор с тем же ключом
+    // Только явное подтверждение «Записать в главу» переносит сырой текст.
+    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+    expect(
+      await screen.findByText("Текст в главе «Глава квоты»"),
+    ).toBeInTheDocument();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      rawVoice,
+    );
+
+    // Текст при квоте — 200 с `formatted:false`; повтор с тем же ключом
     // возвращает сохранённый ответ и не добавляет текст второй раз.
     const key = "4b1f0d3c-5d7e-4f6a-8b9c-0d1e2f3a4b5c";
     const first = await dictateTextViaApi(f.aliceClient, rawText, key);

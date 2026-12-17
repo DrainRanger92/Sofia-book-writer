@@ -476,6 +476,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
   const server = await startTestServer({
     app,
     dictation: dictation.service,
+    dictationTexts: dictation.dictationTexts,
     edits: edits.service,
     exporter,
     config: testConfig({ AUDIO_DIR: audioDir, EXPORT_DIR: exportDir }),

@@ -495,4 +495,54 @@ describe("сценарий диктовки (T-009)", () => {
     );
     expect(await fragmentsOf(firstChapter.id)).toHaveLength(1);
   });
+
+  it("голос TMA: handleAudio сохраняет ASR-текст без LLM и не меняет главу", async () => {
+    const { author, book, chapter } = await seed(930_109, "Исходный текст.");
+    const asr = createFakeAsr(async () => ({
+      text: "распознанная речь",
+      model: "fake-asr",
+    }));
+    const llm = createFakeLlm(async () => {
+      throw new Error("LLM не должен вызываться для голоса TMA");
+    });
+    const { dictation } = buildRouter(asr, llm);
+
+    const result = await dictation.handleAudio(author, {
+      data: new Uint8Array([1, 2, 3]),
+      mimeType: "audio/webm",
+      durationSec: 15,
+      uploadMs: 7,
+    });
+
+    expect(result.kind).toBe("recognized");
+    if (result.kind !== "recognized") {
+      throw new Error("ожидался recognized");
+    }
+    expect(result.text.rawText).toBe("распознанная речь");
+    expect(result.text.state).toBe("unconfirmed");
+    expect(result.text.formatStatus).toBe("idle");
+    expect(result.text.targetBookId).toBe(book.id);
+    expect(result.text.targetChapterId).toBe(chapter.id);
+    expect(result.target).toMatchObject({
+      bookId: book.id,
+      chapterId: chapter.id,
+      chapterTitle: "Глава 1",
+    });
+    // LLM не вызывался, глава и журнал фрагментов не тронуты, pending пуст.
+    expect(llm.formatted).toEqual([]);
+    expect(await chapterText(author.id)).toBe("Исходный текст.");
+    expect(await fragmentsOf(chapter.id)).toHaveLength(0);
+    const pendingRows = await app.database.pool.query<{ n: number }>(
+      "select count(*)::int as n from pending_dictations where author_id = $1",
+      [author.id],
+    );
+    expect(pendingRows.rows[0]?.n).toBe(0);
+
+    const runs = await runsOf(author.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.status).toBe("recognized");
+    expect(runs[0]?.asr_ms).not.toBeNull();
+    expect(runs[0]?.llm_ms).toBeNull();
+    expect(Number(runs[0]?.download_ms)).toBe(7);
+  });
 });
