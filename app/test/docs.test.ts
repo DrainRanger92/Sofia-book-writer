@@ -1,5 +1,5 @@
 /**
- * Документация запуска, TMA и гейтов (T-017, T-018, T-022).
+ * Документация запуска, TMA и гейтов (T-017, T-018, T-022, 007/T-009).
  *
  * Тест проверяет не формулировки README, а контракт документации:
  * - каждый `npm run <script>` в документах существует в `package.json`;
@@ -18,11 +18,19 @@
  *   `window.__SOFIA_NATIVE__`, оболочка Android/iOS без React Native),
  *   пилотный чек-лист US-1…US-7 на двух последних мажорных версиях Android/iOS,
  *   откат на бота и на предыдущую версию, ADR-034…036 и индекс `MEMORY.md`;
+ * - T-009 спеки 007 добавила контракт голосовой диктовки и черновиков:
+ *   ASR-текст в `dictation_texts` (бессрочно, без TTL), маршруты
+ *   `/api/dictation/texts*`, экран `/drafts`, статусы/этапы, фоновую очередь,
+ *   подтверждение `raw`/`formatted`, `draft_saved` при удалённой целевой главе,
+ *   неизменность `pending_dictations`, TTL аудио 24 ч и retention, отсутствие
+ *   обработки голосовых ботом, ADR-029/ADR-057 и неизменность ручного
+ *   чек-листа владельца с чекбоксами;
  * - в документацию не попали значения секретов и строк подключения.
  *
  * Поэтому текст README можно переписывать, не ломая тест: проверяются ключи,
  * пути, скрипты и наличие разделов, а не их формулировки.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +51,12 @@ const PHONE_README = readText("deploy/phone/README.md");
 const PHONE_ENV_EXAMPLE = readText("deploy/phone/.env.example");
 const PHONE_STAND = readText("deploy/phone/stand.sh");
 const MEMORY = readText("memory/MEMORY.md");
+const ADR_029 = readText(
+  "memory/decisions/029-bot-entry-only-and-safe-legacy.md",
+);
+const ADR_057 = readText(
+  "memory/decisions/057-dictation-confirmation-drafts-and-queue.md",
+);
 const ADR_DOCS = [
   {
     name: "memory/decisions/034-tma-channel-initdata-and-origin.md",
@@ -70,6 +84,11 @@ const DOCS: ReadonlyArray<{ name: string; text: string }> = [
   { name: "deploy/phone/README.md", text: PHONE_README },
   { name: "deploy/phone/.env.example", text: PHONE_ENV_EXAMPLE },
   ...ADR_DOCS,
+  { name: "memory/decisions/029-bot-entry-only-and-safe-legacy.md", text: ADR_029 },
+  {
+    name: "memory/decisions/057-dictation-confirmation-drafts-and-queue.md",
+    text: ADR_057,
+  },
 ];
 
 /** Признаки настоящих секретов и строк подключения, которым не место в docs. */
@@ -107,6 +126,56 @@ function docPathExists(path: string): boolean {
     existsSync(resolve(APP_ROOT, "web", "src", path))
   );
 }
+
+/** Пункты ручного чек-листа владельца: строки `- [ ]` и их продолжения. */
+function checkboxBlock(text: string): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let inCheckbox = false;
+  for (const line of lines) {
+    if (/^- \[ \]/.test(line)) {
+      inCheckbox = true;
+      kept.push(line);
+      continue;
+    }
+    if (inCheckbox && /^ {6}\S/.test(line)) {
+      kept.push(line);
+      continue;
+    }
+    inCheckbox = false;
+  }
+  return kept.join("\n");
+}
+
+/** Документация без пунктов ручного чек-листа (он заморожен отдельно). */
+function withoutCheckboxItems(text: string): string {
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let inCheckbox = false;
+  for (const line of lines) {
+    if (/^- \[ \]/.test(line)) {
+      inCheckbox = true;
+      continue;
+    }
+    if (inCheckbox && /^ {6}\S/.test(line)) {
+      continue;
+    }
+    inCheckbox = false;
+    kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Ручной чек-лист владельца (US-1…US-7 и откат) заморожен: T-009 спеки 007
+ * его не меняет. Хеш обновляется только осознанным решением владельца.
+ */
+const OWNER_CHECKLIST_SHA256 =
+  "0b93ca12703acb4dceb42a829e721ebb2c264766b05bfad8067c0a3130f58ef7";
 
 describe("package.json: скрипты сборки, тестов и типов", () => {
   it("build собирает backend и UI, build:web — только vite build", () => {
@@ -236,7 +305,7 @@ describe("README: запуск, лимиты и данные", () => {
     expect(README).toContain("EXPORT_DIR");
   });
 
-  it("описывает бюджет p95, состояния интерфейса и голосовой fallback", () => {
+  it("описывает бюджет p95 и состояния интерфейса диктовки и черновиков", () => {
     expect(README).toContain("npm run latency");
     expect(README).toMatch(/p95/u);
     expect(README).toMatch(/60 с/u);
@@ -245,12 +314,22 @@ describe("README: запуск, лимиты и данные", () => {
       "Готовлю правку…",
       "Файл отправлен в чат бота",
       "Дождитесь окончания обработки.",
+      "Не подтверждено",
+      "В очереди на форматирование",
+      "Форматируется…",
+      "Готово: выберите вариант",
+      "Ошибка форматирования",
+      "Черновик",
+      "Отформатировать",
+      "Сохранить в черновик",
+      "Удалить/отклонить",
+      "Записать в главу",
     ]) {
       expect(README, marker).toContain(marker);
     }
-    // Резервный путь: голосовое в чат бота проходит тот же конвейер.
-    expect(README).toMatch(/резервн/u);
-    expect(README).toMatch(/голосов/u);
+    // Голосовые в чат бота больше не являются резервной диктовкой.
+    expect(README).toMatch(/игнорир\p{L}* голосов/iu);
+    expect(README).not.toMatch(/резервн\p{L}*\s+голосов\p{L}*\s+диктов/iu);
   });
 
   it("описывает локальный HTTPS-туннель и открытие TMA из бота", () => {
@@ -376,7 +455,6 @@ describe("README: пилотный чек-лист US-1…US-7 и откат", (
     for (const marker of [
       "TMA_PUBLIC_URL",
       "tma_unavailable",
-      "голосов",
       "pg_dump",
       "docker compose",
       "/health",
@@ -798,6 +876,159 @@ describe("ADR-034…036 и индекс памяти", () => {
     for (const adr of ADR_DOCS) {
       expect(MEMORY).toContain(adr.name.replace("memory/", ""));
     }
+  });
+});
+
+describe("голосовая диктовка, черновики и роль бота (007/T-009)", () => {
+  it("README и AGENTS описывают новые маршруты, статусы и экран /drafts", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "/api/dictation/texts",
+        "/api/dictation/texts/:textId",
+        "/api/dictation/texts/:textId/format",
+        "/api/dictation/texts/:textId/draft",
+        "/api/dictation/texts/:textId/confirm",
+        "DELETE /api/dictation/texts/:textId",
+        "/drafts",
+        "DraftsScreen",
+        "dictation_texts",
+        "pending_dictations",
+        "unconfirmed",
+        "draft",
+        "idle",
+        "queued",
+        "running",
+        "ready",
+        "failed",
+        "raw",
+        "formatted",
+        "format_not_ready",
+        "chapter_busy",
+        "empty_result",
+        "draft_saved",
+        "appended",
+        "dictationAudioResponseSchema",
+        "dictationTextsListResponseSchema",
+        "dictationTextDetailResponseSchema",
+        "dictationTextFormatResponseSchema",
+        "dictationTextDraftResponseSchema",
+        "dictationTextConfirmRequestSchema",
+        "dictationTextConfirmResponseSchema",
+        "005_dictation_texts.sql",
+        "Форматируется…",
+        "Готово: выберите вариант",
+        "Ошибка форматирования",
+        "Не подтверждено",
+        "Черновик",
+        "Отформатировать",
+        "Сохранить в черновик",
+        "Удалить/отклонить",
+        "Записать в главу",
+        "ADR-055",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+    }
+  });
+
+  it("README описывает хранение, очередь, TTL/retention, идемпотентность и бота", () => {
+    expect(README).toMatch(/бессрочн/u);
+    expect(README).toMatch(/фонов\p{L}+ очеред/iu);
+    expect(README).toMatch(/24 ч/u);
+    expect(README).toContain("retention");
+    expect(README).toContain("Idempotency-Key");
+    expect(README).toContain("Черновиков пока нет");
+    expect(README).toContain("refetchInterval");
+    expect(README).toMatch(/игнорир\p{L}* голосов/iu);
+    expect(README).not.toMatch(/резервн\p{L}*\s+голосов\p{L}*\s+диктов/iu);
+  });
+
+  it("AGENTS фиксирует новые модули структуры src/ и web/src/", () => {
+    for (const marker of [
+      "domain/dictation-texts.ts",
+      "services/dictation-texts.ts",
+      "services/formatting-queue.ts",
+      "handlers/dictation-texts.ts",
+      "db/repositories/",
+      "dictation-texts",
+      "web/src/api/dictation-texts.ts",
+      "web/src/screens/DraftsScreen.tsx",
+      "web/src/screens/DraftsScreen.test.tsx",
+      "test/api-dictation-texts.test.ts",
+      "test/formatting-queue.test.ts",
+      "test/formatting-queue-restart.test.ts",
+      "web/src/test/e2e-drafts.test.tsx",
+      "web/src/test/ui-gates.test.tsx",
+      "семь экранов",
+    ]) {
+      expect(AGENTS, marker).toContain(marker);
+    }
+  });
+
+  it("в документации нет обещаний обработки голосовых ботом и автозаписи голоса", () => {
+    for (const doc of [README, AGENTS, ADR_029, ADR_057]) {
+      const prose = withoutCheckboxItems(doc);
+      expect(prose).not.toMatch(/резервн\p{L}*\s+голосов/iu);
+      expect(prose).not.toMatch(/голосов\p{L}*\s+в\s+чат\s+бота/iu);
+      expect(prose).not.toMatch(/скачива\p{L}*\s+голосов\p{L}*\s+бот/iu);
+      expect(prose).not.toMatch(/автоматическ\p{L}*\s+запис\p{L}*\s+голос/iu);
+    }
+    for (const doc of [README, AGENTS, ADR_029, ADR_057]) {
+      expect(doc).toMatch(
+        /игнорир\p{L}* голосов|голосов\p{L}* игнорир/iu,
+      );
+    }
+  });
+});
+
+describe("ADR-029, ADR-057 и индекс памяти (007/T-009)", () => {
+  it("ADR-029 обновлён: бот игнорирует голосовые, резервной диктовки нет", () => {
+    expect(ADR_029).toContain("ADR-055");
+    expect(ADR_029).toContain("ADR-057");
+    expect(ADR_029).toMatch(/игнорир\p{L}+ голосов/iu);
+    expect(ADR_029).toContain("dictation_texts");
+    expect(ADR_029).toContain("pending_dictations");
+    expect(ADR_029).toContain("callback-data.ts");
+    expect(ADR_029).toContain("keyboards.ts");
+    expect(ADR_029).not.toMatch(/резервн\p{L}*\s+голосов\p{L}*\s+диктов/iu);
+  });
+
+  it("ADR-057 описывает хранение, очередь, подтверждение и удалённую главу", () => {
+    for (const marker of [
+      "dictation_texts",
+      "бессрочн",
+      "FormattingQueue",
+      "raw",
+      "formatted",
+      "draft_saved",
+      "on delete set null",
+      "pending_dictations",
+      "retention",
+      "chapter_busy",
+      "appendToChapter",
+      "ADR-052",
+      "ADR-055",
+      "24 ч",
+    ]) {
+      expect(ADR_057, marker).toContain(marker);
+    }
+  });
+
+  it("индекс MEMORY.md ссылается на обновлённый ADR-029 и новый ADR-057", () => {
+    expect(MEMORY).toContain("decisions/029-bot-entry-only-and-safe-legacy.md");
+    expect(MEMORY).toContain(
+      "decisions/057-dictation-confirmation-drafts-and-queue.md",
+    );
+    expect(MEMORY).toContain("ADR-057");
+  });
+});
+
+describe("ручной чек-лист владельца с чекбоксами", () => {
+  it("сохранён без изменений (US-1…US-7 и откат)", () => {
+    expect(README).toContain("## Пилотный чек-лист US-1…US-7");
+    expect(README).toMatch(/^## .*Откат/mu);
+    expect(sha256(checkboxBlock(README))).toBe(OWNER_CHECKLIST_SHA256);
+    expect((README.match(/^- \[ \]/gmu) ?? []).length).toBeGreaterThanOrEqual(40);
   });
 });
 

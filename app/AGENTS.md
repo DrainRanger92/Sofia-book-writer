@@ -2,10 +2,11 @@
 
 Стек зафиксирован в `specs/002-mvp/plan.md` (§2–§3). В приложении есть
 Postgres-схема, книги, главы и диктовка. Бот спеки 002 начинался с команд книг и
-глав (T-001…T-005), но по T-017 спеки 003 оставлен только вход в TMA и
-голосовой fallback; книги, главы, диктовка текстом, правки с подтверждением
-(T-006…T-011, T-018, T-019) и экспорт Markdown/DOCX в чат (T-012, T-013, T-014)
-живут в экранах мини-приложения. Аудит изоляции по владельцу выполнен (T-015);
+глав (T-001…T-005), но по T-017 спеки 003 и T-007 спеки 007 оставлен только вход
+в TMA; голосовые обновления бот игнорирует (ADR-029, ADR-055). Книги, главы,
+голосовая и текстовая диктовка, правки с подтверждением (T-006…T-011, T-018,
+T-019) и экспорт Markdown/DOCX в чат (T-012, T-013, T-014) живут в экранах
+мини-приложения. Аудит изоляции по владельцу выполнен (T-015);
 сквозной сценарий MVP на моках и отчёт p50/p95 по метрикам диктовок — T-016. Разбор
 наблюдаемой формы ответа Gemini (`steps[].content[].text`) и одна резервная форма
 `generateContent` для ASR — T-020. Финальная документация запуска, переменных
@@ -44,14 +45,23 @@ Postgres-схема, книги, главы и диктовка. Бот спек
 диктовка, результат в главе и отложенный текст с выбором главы — T-014.
 Экран «Правка главы» с инструкцией голосом или текстом, предпросмотр `summary`
 и фрагмента «до/после», решение и отмена последней правки на экране «Глава» —
-T-015. Сквозной e2e TMA на моках Telegram WebApp и API (T-020): шесть экранов,
-US-1…US-7, второй автор, бот и экспорт проходят в jsdom через настоящий
+T-015. Сквозной e2e TMA на моках Telegram WebApp и API (T-020; с 007 — семь
+экранов и черновики): US-1…US-7, второй автор, бот и экспорт проходят в jsdom через настоящий
 HTTP-сервер на `pg-mem` с фейковыми ASR/LLM/Telegram, микрофоном и загрузчиком.
 Деплой одного сервера на Compose + Caddy и runbook — `deploy/` (T-021).
 Документация TMA (T-022): `README.md` описывает запуск TMA локально через
 HTTPS-туннель, сборку UI, переменные, лимиты и состояния, портируемость на
 тонкую оболочку Android/iOS, пилотный чек-лист US-1…US-7 и откат; ADR-034…036 и
 индекс — `memory/`.
+Спека 007 (T-001…T-009): голос TMA проходит только ASR и сохраняется в бессрочной
+`dictation_texts` (`unconfirmed`/`draft`, `format_status`
+`idle/queued/running/ready/failed`), фоновая очередь `FormattingQueue`
+форматирует в процессе, подтверждение `raw`/`formatted` идёт через CAS
+`appendToChapter`, а удалённая/отсутствующая целевая глава даёт `draft_saved` и
+черновик; `pending_dictations` и его TTL не изменились (только текстовая
+диктовка). Экран «Черновики» (`/drafts`) показывает список, статусы, полный
+текст и действия; бот голосовые игнорирует (ADR-052…ADR-057). Документация и
+`test/docs.test.ts` обновлены в T-009.
 
 ## Правила и границы
 
@@ -130,7 +140,8 @@ HTTPS-туннель, сборку UI, переменные, лимиты и с�
 
 ```
 src/
-  index.ts            # composition root: .env, конфиг, миграции, HTTP-сервер, бот, retention
+  index.ts            # composition root: .env, конфиг, миграции, HTTP-сервер, бот,
+                      # DictationTextService, FormattingQueue, retention
   config.ts           # env → типизированный Config через zod, без вывода секретов
   env-file.ts         # чтение app/.env, если файл есть
   logging.ts          # структурные JSON-логи без секретов; describeError маскирует URL
@@ -155,23 +166,29 @@ src/
   http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
   http/api/handlers/chapters.ts # структура, создание, переименование, move/activate
                       # глав и полный текст главы (T-005)
-  http/api/handlers/dictation.ts # голос/текст диктовки, pending: состояние и
-                      # однократное применение (T-010)
+  http/api/handlers/dictation.ts # голос (только ASR → dictation_texts), текст
+                      # диктовки, pending: состояние и однократное применение (T-010, 007)
+  http/api/handlers/dictation-texts.ts # /api/dictation/texts: список, детали,
+                      # format/draft/confirm/DELETE (007/T-004)
   http/api/handlers/edits.ts # правки: предпросмотр (T-011), apply/reject/undo
                       # с блокировкой главы и CAS (T-012)
   http/api/handlers/export.ts # POST /api/export: ExportService → файл в чат автора (T-013)
   http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
   api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки,
-                      # правок и экспорта, общие для API и UI
+                      # текстов/черновиков (dictationTextsList/Detail/Format/
+                      # Draft/Confirm…, dictationAudioResponseSchema), правок и
+                      # экспорта, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
-  db/migrations/*.sql # схема: один файл = одна версия (003 — api_requests)
+  db/migrations/*.sql # схема: один файл = одна версия (003 — api_requests,
+                      # 004 — позиции глав, 005_dictation_texts.sql — тексты/черновики)
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
   db/transaction.ts   # createTransactionRunner: begin/commit/rollback на соединении
   db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
                       # (+ retention), dictation (fragments, runs), edits,
-                      # pending-dictations, api-requests, index
+                      # pending-dictations, dictation-texts (очередь и CAS),
+                      # api-requests, index
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, ChapterBusyError, TranscriptionError,
                       # PlanningError, ExportDeliveryError без чужих данных
@@ -181,7 +198,11 @@ src/
   domain/edit-preview.ts # предпросмотр правки: детерминированный затронутый абзац
                       # (shorten_paragraph, move_block, delete_last, replace_text)
   domain/idempotency.ts# ключ UUID, TTL 24 ч, зависание 120 с, санитайзер ответа
-  domain/dictation.ts # склейка фрагментов, статусы прогонов, pending, TTL, downloadMs
+  domain/dictation.ts # склейка фрагментов, статусы прогонов (включая recognized),
+                      # pending, TTL, downloadMs
+  domain/dictation-texts.ts # DictationText, state unconfirmed/draft,
+                      # formatStatus idle/queued/running/ready/failed, переходы,
+                      # DRAFT_SAVED_MESSAGE и доменные ошибки
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
   domain/word-count.ts# объём главы в словах, итог по книге
   domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
@@ -200,10 +221,16 @@ src/
   services/chapters.ts# главы, перестановка, активная глава, структура с объёмом,
                       # контекст экрана «Глава» (getChapterContext)
   services/audio.ts   # доступность аудио по TTL для ASR (T-007)
-  services/retention.ts # часовая очистка аудио и api_requests по TTL: cleanup и планировщик
-  services/intake.ts  # вход голоса, загрузки TMA и текста: лимиты, MIME, запись, TTL
-  services/dictation.ts # сквозной сценарий: голос/загрузка TMA/текст → ASR/LLM →
-                      # конец активной главы, pending, метрики
+  services/retention.ts # часовая очистка аудио и api_requests по TTL: cleanup и
+                      # планировщик; dictation_texts и pending_dictations не трогает
+  services/intake.ts  # вход загрузки TMA и текста: лимиты, MIME, запись, TTL;
+                      # голосового bot-only пути нет (007/T-007)
+  services/dictation.ts # голос TMA — только ASR → dictation_texts; текстовая
+                      # диктовка → LLM → активная глава/pending, метрики
+  services/dictation-texts.ts # список/детали/черновик/format/confirm/remove,
+                      # владелец первым аргументом, подтверждение через CAS
+  services/formatting-queue.ts # фоновая очередь в процессе: queued → running,
+                      # LLM formatTranscript → ready/failed, аренда и рестарт
   services/edits.ts   # правки: инструкция (в TMA), TTL режима, план, подтверждение,
                       # отказ, undo — общий для HTTP API
   services/export.ts  # экспорт книги/главы в Markdown/DOCX: формат проверяется
@@ -211,7 +238,7 @@ src/
   services/idempotency.ts # резервирование ключа, повтор, busy, освобождение
   services/session.ts # TMA-сессия: ensureAuthor + активные книга/глава, публичные данные
   services/router.ts  # тонкий bot-router: /start и /help, подсказки на старые
-                      # callback/текст, голосовой fallback → MessagingPort
+                      # callback/текст; голосовые — немедленный no-op (ADR-055)
   startup.ts          # planStartup: bot (токен + DATABASE_URL) или health-only
   adapters/audio/
     store.ts          # AUDIO_DIR, имена UUID, файлы 0600, каталог 0700
@@ -236,7 +263,7 @@ src/
     update.ts         # update grammY → IncomingEvent, без сети
     messaging.ts      # MessagingPort поверх Bot API: send/callback/file,
                       # web_app-кнопки и меню-кнопка TMA; sendDocument — multipart
-    texts.ts          # короткие русские тексты входа в TMA и голосового fallback
+    texts.ts          # короткие русские тексты входа в TMA (без голосового fallback)
 scripts/
   migrate.ts          # npm run migrate
   latency.ts          # npm run latency: p50/p95 по dictation_runs или фикстуре
@@ -265,21 +292,26 @@ web/
     telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
     api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
     api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
-                        # useDictationApi/useSessionApi/useEditsApi/useExportApi
+                        # useDictationApi/useDictationTextsApi/useSessionApi/
+                        # useEditsApi/useExportApi
     api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
     api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
-    api/dictation.ts    # текстовая диктовка, отложенный текст и его применение
+    api/dictation.ts    # голос ASR, текстовая диктовка, pending, пути текстов
+    api/dictation-texts.ts # GET/POST /api/dictation/texts*: список, детали,
+                        # format/draft/confirm (Idempotency-Key), DELETE; ключи кэша
     api/edits.ts        # инструкция текстом, предпросмотр, apply/reject/undo
                         # правки и обязательный Idempotency-Key инструкции
     api/export.ts       # POST /api/export: цель и формат, обязательный
                         # Idempotency-Key, квитанция sent/empty-book (T-016)
-    api/session.ts      # GET /api/session: имя бота для голосового fallback
+    api/session.ts      # GET /api/session: публичные данные и botUsername;
+                        # экран «Диктовка» ссылку на бота не использует
     api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
     components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
     screens/            # books (T-007), chapters (T-008), chapter (T-009),
-                        # dictation (T-014), edit (T-015), edit-preview (T-015),
-                        # export (T-016), open-from-bot
+                        # dictation (T-014, 007/T-005), drafts (007/T-006),
+                        # edit (T-015), edit-preview (T-015), export (T-016),
+                        # open-from-bot
     styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
                         # components.css (.chapter-view__text — pre-wrap, без обрезки;
                         # .edit-preview__fragment-text — прокрутка без обрезки)
@@ -307,8 +339,8 @@ web/
     test/hygiene.ts      # обёртки таймеров/XHR/MediaRecorder, сброс QueryClient,
                          # фейковые часы до useRealTimers и провал на console.error
                          # (+ stderr и возврат оригинала) (T-018)
-    test/ui-gates.test.tsx    # шесть экранов, их it-тесты состояний и initData
-                              # не в DOM/консоли (T-018)
+    test/ui-gates.test.tsx    # семь экранов (включая «Черновики»), их it-тесты
+                              # состояний и initData не в DOM/консоли (T-018, 007)
     test/hygiene.test.ts # проверка самой гигиены тестов (T-018)
     test/e2e-harness.tsx # in-process e2e: живой HTTP-сервер на pg-mem, loopback
                          # fetch с Origin, фейковые ASR/LLM/Telegram, запись и
@@ -321,8 +353,13 @@ web/
     test/e2e-edits.test.tsx     # голосовая и текстовая правка, stale, повтор,
                                 # «Отменить» и /undo (T-020)
     test/e2e-isolation.test.tsx # второй автор, поддельные id → «Не найдено.» (T-020)
-    test/e2e-bot.test.tsx       # /start, голосовой fallback и старый callback
-                                # не дублируют и не меняют данные TMA (T-020)
+    test/e2e-bot.test.tsx       # /start, голос бота — no-op, старый callback
+                                # не дублируют и не меняют данные TMA (T-020, 007)
+    test/e2e-drafts.test.tsx    # ASR → черновики, форматирование с задержкой,
+                                # подтверждение raw/formatted, кэш (007/T-008)
+    test/e2e-drafts-edge.test.tsx # удалённая цель → черновик, 409 chapter_busy,
+                                # повтор Idempotency-Key (007/T-008)
+    screens/DraftsScreen.test.tsx # «Черновики»: статусы, опрос, действия, 16 it
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -336,12 +373,12 @@ web/
 (`SOFIA_TEST_BUILD=1`); `npm run test:build` запускает только этот гейт.
 
 UI-гейты (T-018). `npm test` запускает проекты `node` и `web`; компонентные
-тесты покрывают шесть экранов («Книги», «Главы», «Глава», «Диктовка»,
-«Правка» с предпросмотром, «Экспорт») и состояния loading/empty/error/pending
-с русскими текстами. `web/src/test/ui-gates.test.tsx` проверяет шесть экранов,
-их компонентные тесты, названия `it` для состояний (тело теста с `expect`, без
-`it.skip`/`it.todo`/`describe.skip`) и то, что `initData` не попадает в DOM и
-консоль. Запрет `innerHTML`/`dangerouslySetInnerHTML`,
+тесты покрывают семь экранов («Книги», «Главы», «Глава», «Диктовка»,
+«Черновики», «Правка» с предпросмотром, «Экспорт») и состояния
+loading/empty/error/pending с русскими текстами. `web/src/test/ui-gates.test.tsx`
+проверяет семь экранов, их компонентные тесты, названия `it` для состояний (тело
+теста с `expect`, без `it.skip`/`it.todo`/`describe.skip`) и то, что `initData`
+не попадает в DOM и консоль. Запрет `innerHTML`/`dangerouslySetInnerHTML`,
 Telegram SDK только в `web/src/telegram/` и единственный читатель
 `window.Telegram.WebApp` (`telegram/adapter.ts`) — один источник истины
 `test/web-build.test.ts`, без дубля в UI-гейте.
@@ -372,9 +409,11 @@ LLM, Telegram и таймеры фейковые; фикстура закрыв�
 `test/docs.test.ts` проверяет скрипты, пути, env-ключи, контрактные
 идентификаторы и разделы-контракты T-017 (команды запуска, long polling и
 health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чекбоксы
-пилота, DOCX в LibreOffice Writer) без привязки к точным фразам README, а
-`test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и в сборке
-(`npm test` собирает `vite build`).
+пилота, DOCX в LibreOffice Writer), а также контракт T-009 спеки 007: новые
+маршруты `/api/dictation/texts*`, экран `/drafts`, статусы, ADR-029/ADR-057,
+отсутствие обещаний обработки голосовых ботом и неизменность ручного чек-листа
+владельца; `test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и
+в сборке (`npm test` собирает `vite build`).
 
 Экран «Книги» (T-007) берёт `ApiClient` из `ApiClientProvider`, поэтому
 компонентные тесты и будущая оболочка подменяют клиент целиком: `fetchImpl`
@@ -441,33 +480,55 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 ссылкой и back-кнопкой (управляемый адаптер `fakeTelegramWithBack` из
 `test/fakes.ts`) — без сети и токенов.
 
-Экран «Диктовка» (T-014, `web/src/screens/DictationScreen.tsx`) открывается по
-`/chapters/:chapterId/dictate` и после чтения главы (`GET /api/chapters/:id`)
-делает её активной через `POST /api/chapters/:chapterId/activate`: диктовка
-попадает именно в главу из URL. Если книга главы не активна, сначала вызывается
-`POST /api/books/:bookId/activate` — `DictationService` пишет в активную главу
-активной книги, поэтому одной активации главы мало. Запись — `MediaRecorder` за портом
-`media/recorder.ts`: MIME выбирается по поддержке (`audio/webm;codecs=opus` →
+Экран «Диктовка» (T-014, спека 007 T-005, `web/src/screens/DictationScreen.tsx`)
+открывается по `/chapters/:chapterId/dictate` и после чтения главы
+(`GET /api/chapters/:id`) делает её активной через
+`POST /api/chapters/:chapterId/activate`; если книга главы не активна, сначала
+вызывается `POST /api/books/:bookId/activate`. Запись — `MediaRecorder` за
+портом `media/recorder.ts`: MIME по поддержке (`audio/webm;codecs=opus` →
 `audio/webm` → `audio/mp4`), битрейт 32 кбит/с, `channelCount: 1`; таймер
-показывает `мм:сс`, на 570 с появляется предупреждение, на 600 с запись
-останавливается автоматически и сразу отправляется с сообщением о лимите 10
-минут. «Отменить» до отправки очищает Blob и не вызывает API, «Отменить» во
-время загрузки вызывает `abort()` XHR (сервер не создаёт `audio_files`), а
-повторная отправка во время обработки заблокирована. Пока идёт запрос,
-показаны прогресс загрузки и «Расшифровываю…»; ответ кладёт обновлённую главу в
-`["chapter", id]` и объём в `["structure", bookId]`, поэтому добавленный текст
-и новый объём видны без перезагрузки. Текстовая диктовка идёт через
-`POST /api/dictation/text` под тем же `Idempotency-Key` на попытку: ошибка
-сохраняет введённый текст и ключ, повтор не дублирует текст, `409 busy`
-показывает «Дождитесь окончания обработки.». Недоступные `MediaRecorder` и
-микрофон объясняются по-русски, а ссылка «Открыть бота в Telegram» появляется
-только когда `GET /api/session` вернул `botUsername`. Отложенный текст
-(`GET /api/dictation/pending`) показывается с выбором главы и применяется через
-`pending/apply` один раз. Проверки — `web/src/screens/DictationScreen.test.tsx`,
-`web/src/screens/DictationScreen.text.test.tsx` (фейковые `MediaRecorder`,
-`AudioUploader` и сервер диктовки, без сети) и `web/src/media/recorder.test.ts`
-(MIME, битрейт, моно, отмена, пустая запись); CSS таймера, прогресса и
-результата — `styles/components.css`.
+`мм:сс`, предупреждение на 570 с, автостоп и отправка на 600 с. «Отменить» до
+отправки очищает Blob и не вызывает API, «Отменить» во время загрузки вызывает
+`abort()` XHR; повторная отправка во время обработки заблокирована. Пока идёт
+запрос, показаны прогресс и «Расшифровываю…»; ответ `200
+{ status: "recognized", text }` содержит только ASR-текст и не меняет главу.
+Экран показывает полный текст (прокрутка без обрезки) и действия «Записать в
+главу» (`confirm` `raw`), «Отформатировать» (фоновая очередь: `queued` →
+`running` → `ready`/`failed`), «Сохранить в черновик», «Удалить/отклонить»;
+после `ready` доступен выбор варианта `raw`/`formatted` и подтверждение.
+`appended` кладёт обновлённую главу в `["chapter", id]` и объём в
+`["structure", bookId]`, `draft_saved` показывает сообщение о черновике,
+`409 format_not_ready`/`chapter_busy` — русские тексты без потери записи.
+Ошибка форматирования показывает русское сообщение и действия повтора, записи
+сырого текста, черновика и удаления; новая диктовка не блокируется предыдущими
+не подтверждёнными текстами. Текстовая вкладка (`POST /api/dictation/text`) и
+`pending_dictations` (`GET /api/dictation/pending`, `pending/apply` один раз)
+сохраняют прежнее поведение. Недоступные `MediaRecorder` и микрофон
+объясняются по-русски без ссылки на бота и без запроса `GET /api/session`;
+ссылка «Черновики» ведёт на `/drafts`. Проверки —
+`web/src/screens/DictationScreen.test.tsx`, `DictationScreen.text.test.tsx`,
+`web/src/media/recorder.test.ts`, `web/src/test/e2e-drafts.test.tsx` и
+`e2e-drafts-edge.test.tsx`; CSS — `styles/components.css`.
+
+Экран «Черновики» (спека 007 T-006, `web/src/screens/DraftsScreen.tsx`)
+открывается по `/drafts`, читает `GET /api/dictation/texts` через
+`web/src/api/dictation-texts.ts` и показывает единый список не подтверждённых
+текстов и черновиков владельца: подписи статусов/этапов («Не подтверждено»,
+«В очереди на форматирование», «Форматируется…», «Готово: выберите вариант»,
+«Ошибка форматирования», «Черновик»), цель «Целевая глава: …» или признак
+черновика, превью и полный текст в `<details>` через
+`GET /api/dictation/texts/:textId` (прокрутка без обрезки). Действия:
+«Отформатировать»/«Повторить форматирование», «Записать в главу» (в целевую
+или выбранную книгу/главу), «Сохранить в черновик», «Удалить»; мутирующие POST
+идут под `Idempotency-Key` на попытку (сброс при смене действия и после
+успеха), кнопки элемента блокируются, ответ точечно обновляет только свою
+запись. Пока есть `queued`/`running`, TanStack Query опрашивает список
+(`refetchInterval` 1000 мс, `DRAFTS_POLL_INTERVAL_MS`) и останавливается без
+активных задач. Состояния: загрузка, «Черновиков пока нет», ошибка с
+«Повторить», чужая/несуществующая запись — «Не найдено.» без названий, текста
+и id. Тесты — `web/src/screens/DraftsScreen.test.tsx` (16 `it`),
+`web/src/test/ui-gates.test.tsx` (семь экранов), `web/src/routes.test.tsx`,
+`web/src/styles/tokens.test.ts` и e2e `e2e-drafts*`.
 
 Экран «Правка главы» (T-015, `web/src/screens/EditScreen.tsx`) открывается по
 `/chapters/:chapterId/edit` и после чтения главы делает её активной: сначала
@@ -566,27 +627,36 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
 - Long polling запускается, только когда заданы и `TELEGRAM_BOT_TOKEN`, и
   `DATABASE_URL` (миграции применяются до старта HTTP-сервера). При одном
   токене или одной базе приложение остаётся health-only и пишет предупреждение.
-- Бот (T-017 спеки 003) — только вход в TMA и голосовой fallback. `/start`
-  показывает короткий русский текст и inline-кнопку `web_app` «Открыть TMA» с
-  `TMA_PUBLIC_URL`; без переменной кнопка не показывается, а текст объясняет,
-  что TMA не настроена. При старте long polling best-effort ставится меню-кнопка
-  с той же ссылкой (`MessagingPort.setMenuButton`), ошибка Bot API логируется и
-  не мешает polling. `/help` не показывает меню действий, неизвестная команда и
-  обычный текст отвечают подсказкой открыть TMA.
+- Бот (T-017 спеки 003, T-007 спеки 007) — только вход в TMA; голосовые
+  обновления он игнорирует (ADR-029, ADR-055). `/start` показывает короткий
+  русский текст и inline-кнопку `web_app` «Открыть TMA» с `TMA_PUBLIC_URL`; без
+  переменной кнопка не показывается, а текст объясняет, что TMA не настроена.
+  При старте long polling best-effort ставится меню-кнопка с той же ссылкой
+  (`MessagingPort.setMenuButton`), ошибка Bot API логируется и не мешает
+  polling. `/help` не показывает меню действий, неизвестная команда и обычный
+  текст отвечают подсказкой открыть TMA.
 - Команд и inline-кнопок для книг, глав, диктовки, правки, undo и экспорта в
-  боте нет: книги, главы, текстовая диктовка, правки и экспорт — экраны TMA
-  (T-007…T-016). Любой старый callback (`book:switch`, `ch:*`, `edit:*`, `exp:*`,
-  `menu:*`) получает ответ-подсказку, не заводит автора и не вызывает сервисы;
-  старый текст, включая название книги, не переключает книгу и не диктует.
-- Голосовое ≤ 600 с скачивается через `MessagingPort.downloadFile`, сохраняется
-  в `AUDIO_DIR` (по умолчанию `./data/audio`) с правами 0600 и регистрируется в
-  `audio_files` с `expires_at = получение + AUDIO_TTL_HOURS` (24 ч). Голосовое
-  601 с и больше, файл больше лимита Bot API (20 МБ), отсутствующий `file_id` и
-  ошибка/пустой ответ скачивания дают русское сообщение без файла и записи.
-  Дальше голос ведёт `services/dictation.ts`: ASR → LLM-форматирование →
-  конец активной главы активной книги владельца. Если активной главы нет,
-  отформатированный текст сохраняется в `pending_dictations` до выбора в TMA
-  (`PENDING_TTL_MINUTES`), а бот подсказывает открыть мини-приложение.
+  боте нет: книги, главы, голосовая и текстовая диктовка, правки и экспорт —
+  экраны TMA (T-007…T-016). Любой старый callback (`book:switch`, `ch:*`,
+  `edit:*`, `exp:*`, `menu:*`) получает ответ-подсказку, не заводит автора и не
+  вызывает сервисы; старый текст, включая название книги, не переключает книгу
+  и не диктует.
+- Голосовое обновление — немедленный no-op в `services/router.ts` до `try`,
+  `ensureAuthor`, `MessagingPort` и сервисов: нет скачивания файла (метод
+  `downloadFile` удалён), автора, аудио, ASR/LLM, записи в `dictation_texts`,
+  `pending_dictations` или главу и нет ответа (ни ошибки, ни подсказки).
+- Голос TMA (`POST /api/dictation/audio`) — только ASR: лимиты 600 с/20 МБ и
+  MIME, файл в `AUDIO_DIR` с TTL 24 ч (`AUDIO_TTL_HOURS`), запись в
+  `dictation_texts` (`unconfirmed`/`idle`, активные книга/глава на момент
+  диктовки), ответ `{ status: "recognized", text }`; LLM, глава, `fragments` и
+  `pending_dictations` не меняются. Форматирование — фоновая `FormattingQueue`
+  (`services/formatting-queue.ts`, один воркер в процессе, опрос 2 с, аренда
+  5 мин, константы кода без env), подтверждение `raw`/`formatted` — через CAS
+  `appendToChapter`, удалённая/отсутствующая целевая глава даёт `draft_saved`.
+- `dictation_texts` живёт бессрочно (без TTL/`expires_at`), retention удаляет
+  только аудио и `api_requests`; `pending_dictations` и его TTL 60 минут
+  остались только для текстовой диктовки TMA. Детали — ADR-052…ADR-055 и
+  ADR-057.
 - `APP_PORT` приоритетнее `PORT`; при отсутствии обоих используется 3000. Хост —
   `HOST` (`127.0.0.1` по умолчанию; в контейнере `0.0.0.0`).
 - По `SIGTERM`/`SIGINT` сервер закрывается, таймер очистки аудио снимается,
@@ -646,9 +716,10 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   логируются.
   `TMA_PUBLIC_URL` валидируется как origin без пути (в production только
   https, в development http — только localhost). Реализованы `/api/session`,
-  книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010),
-  предпросмотр правки (T-011) и решение по правке (T-012); механизм
-  идемпотентности создающих запросов — T-002, экспорт — T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
+  книги (T-003), главы (T-004), текст главы (T-005), диктовка (T-010; 007 —
+  голос только ASR и `/api/dictation/texts*`), предпросмотр правки (T-011) и
+  решение по правке (T-012); механизм идемпотентности создающих запросов —
+  T-002, экспорт — T-013. Аудио TMA читается `readAudioBody`: поток в `.part`-файл
   каталога `AUDIO_DIR/incoming`, лимит `TMA_AUDIO_MAX_BYTES`; файл удаляется до
   ответа при успехе, `413`, `408`, обрыве клиента и ошибке записи (дескриптор
   открыт заранее и закрыт раньше `unlink`, поэтому гонка «unlink раньше
@@ -733,35 +804,72 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   одинаковый `404` (байт-в-байт) на чужую/отсутствующую/невалидную главу,
   матрица двух авторов и access-лог без названия, текста и id; сеть, Telegram и
   токены не нужны.
-- Диктовка в API (T-010): `POST /api/dictation/audio` принимает сырое аудио
-  WebView (`Content-Type: audio/webm|audio/mp4|audio/ogg`, параметры `codecs`
-  отбрасываются) и `X-Audio-Duration-Sec` (1…600), `POST /api/dictation/text` —
-  `{ text }`; оба требуют `Idempotency-Key` и идут через тот же
-  `DictationService`, что голосовое бота. `IntakeService.handleAudioUpload`
-  проверяет длительность 1…600, MIME и размер 20 МБ до записи, сохраняет файл
-  тем же аудиослоем (0600, UUID-имя) и регистрирует `audio_files` с
-  `telegram_file_id = null`, `expires_at = now + AUDIO_TTL_HOURS`; `download_ms`
-  прогона равен `uploadMs` (времени приёма загрузки). `DictationService.handleAudio`
-  проходит тот же ASR → LLM и дописывает текст в активную главу или в pending.
-  Ответ — `{ status: "ok"|"pending", addedWords, chapter, pending }`: глава с
-  полным текстом и объёмом приходит одним ответом, аудио и путь не отдаются.
-  Ошибки: лимиты/ MIME/пустое тело — `400`/`413` без файла и записи, ошибка
-  ASR/LLM — `502` (`asr_failed`/`llm_failed`) без изменения главы, параллельная
-  диктовка — `409 busy`, повтор с тем же ключом — сохранённый ответ. Без
-  активной главы текст лежит в `pending_dictations`: `GET /api/dictation/pending`
-  отдаёт `{ kind, expiresAt }`, `POST /api/dictation/pending/apply` с
-  `{ chapterId }` применяет его один раз (`applied`/`expired`/`none`),
-  просроченный текст не применяется, чужая глава — `404 not_found`. Логи
-  TMA-загрузки содержат только длительность, размер, MIME, `uploadMs`, статус и
-  время — без аудио, пути, `initData` и ключа; голосовой путь бота логирует
-  прежние поля, включая `path`. Схемы — `dictationTextRequestSchema`,
-  `audioDurationHeaderSchema`, `dictationResponseSchema`,
-  `pendingDictationStateSchema`, `pendingApplyRequestSchema` и их типы в
-  `src/api/contracts.ts`. Тесты — `test/api-dictation.test.ts` (loopback,
-  `pg-mem`, фейковые ASR/LLM/часы, два автора, `busy`, идемпотентность,
-  `pending`, `502`, пустой каталог после `413`/`408`/обрыва),
-  `test/api-body.test.ts` (`readAudioBody`) и `test/audio-intake.test.ts`
-  (`handleAudioUpload`); сеть и токены не нужны.
+- Диктовка в API (T-010, спека 007 T-005): `POST /api/dictation/audio` (сырое
+  аудио WebView `audio/webm|audio/mp4|audio/ogg`, `X-Audio-Duration-Sec`
+  1…600, `Idempotency-Key`) проверяет лимиты/ MIME/20 МБ, сохраняет файл в
+  `AUDIO_DIR` (`audio_files`, `telegram_file_id = null`, TTL
+  `AUDIO_TTL_HOURS` 24 ч), выполняет **только ASR** и сохраняет текст через
+  `DictationTextService.createFromAsr` в `dictation_texts`
+  (`state=unconfirmed`, `formatStatus=idle`, целевые книга/глава на момент
+  диктовки); ответ `200 { status: "recognized", text: DictationTextDetail }`
+  (схема `dictationAudioResponseSchema`). LLM не вызывается, глава,
+  `fragments`, `pending_dictations` и их TTL не меняются; `dictation_runs`
+  получает статус `recognized` (`llm_ms = null`). Ошибки: аудио — `400`/`413`/
+  `408` без файла/записи, ASR — `502 asr_failed`, пустой результат — `422
+  empty_result` без пустой записи, одновременная активная диктовка — `409
+  busy`; повтор с тем же `Idempotency-Key` — сохранённый ответ.
+  `POST /api/dictation/text` не изменился: LLM-нормализация, ответ
+  `{ status: "ok"|"pending", addedWords, chapter, pending, formatted, notice }`,
+  без активной главы — `pending_dictations` (TTL `PENDING_TTL_MINUTES`),
+  квота — `200 formatted:false`/`notice`, ошибка LLM — `502 llm_failed`.
+  `GET /api/dictation/pending` отдаёт `{ kind, expiresAt }`,
+  `POST /api/dictation/pending/apply` с `{ chapterId }` применяет текст один
+  раз (`applied`/`expired`/`none`), чужая глава — `404 not_found`. Логи
+  загрузки содержат только длительность, размер, MIME, `uploadMs`, статус и
+  время — без аудио, пути, `initData`, ключа и текста. Схемы —
+  `dictationTextRequestSchema`, `audioDurationHeaderSchema`,
+  `dictationResponseSchema`, `pendingDictationStateSchema`,
+  `pendingApplyRequestSchema`, `dictationAudioResponseSchema` и их типы в
+  `src/api/contracts.ts`. Тесты — `test/api-dictation.test.ts`,
+  `test/api-dictation-texts.test.ts`, `test/api-body.test.ts`,
+  `test/audio-intake.test.ts`; сеть и токены не нужны.
+- Не подтверждённые тексты и черновики в API (спека 007 T-004):
+  `http/api/handlers/dictation-texts.ts` — тонкий слой над
+  `DictationTextService` и `FormattingQueue`: `GET /api/dictation/texts`
+  (`200 { items }`, превью 200 символов, `state`, `formatStatus`,
+  `hasFormatted`, `target` или `null`), `GET /api/dictation/texts/:textId`
+  (`200 { text }`, полный `rawText`/`formattedText`), `POST
+  /api/dictation/texts/:textId/format` (`202`, фоновая задача `queued`; повтор
+  для `queued`/`running` без второй задачи, после `failed`/`ready` снова
+  ставит), `POST /api/dictation/texts/:textId/draft` (`200`, `state=draft`),
+  `POST /api/dictation/texts/:textId/confirm` (`200 appended { textId,
+  chapter, addedWords }` или `draft_saved { textId, text, message }` при
+  отсутствующей/удалённой целевой главе; `409 format_not_ready` для
+  неготового `formatted`, `409 chapter_busy` при конфликте CAS, текст остаётся
+  активным; `404` на чужую/несуществующую запись или явную главу; повтор не
+  добавляет текст дважды) и `DELETE /api/dictation/texts/:textId` (`204`,
+  мягкое удаление с очисткой текста, повтор своего — `204`, чужой — `404`).
+  Мутирующие POST `format`/`draft`/`confirm` внесены в `IDEMPOTENT_ROUTES`,
+  владелец — только `context.author()`, DTO без `ownerId` (схемы
+  `dictationTextsListResponseSchema`, `dictationTextDetailResponseSchema`,
+  `dictationTextFormatResponseSchema`, `dictationTextDraftResponseSchema`,
+  `dictationTextConfirmRequestSchema`, `dictationTextConfirmResponseSchema`,
+  коды `validation_error`/`not_found`/`format_not_ready`/`chapter_busy`/
+  `empty_result`/`tma_unavailable`); без сервиса/базы — `503 tma_unavailable`.
+  Хранение — `dictation_texts` (миграция `005_dictation_texts.sql`, бессрочно
+  без TTL, retention её не трогает, tombstone после confirm/delete);
+  `DictationTextRepository` принимает `ownerId` первым аргументом, условные
+  update не дают двум тикам/запросам взять одну задачу или подтвердить дважды;
+  `FormattingQueue` — один воркер в процессе (опрос 2 с, аренда 5 мин,
+  параллелизм 1, константы кода без env), старт возвращает `running` в
+  `queued`, ошибка LLM → `failed` с сохранённым `raw_text`, поздний результат
+  удалённой/подтверждённой записи отбрасывается; очередь стартует в
+  `index.ts` после миграций и останавливается в `shutdown` до пула, health-only
+  её не создаёт. Тесты — `test/api-dictation-texts.test.ts`,
+  `test/dictation-texts.test.ts`, `test/dictation-texts-service.test.ts`,
+  `test/formatting-queue.test.ts`, `test/formatting-queue-restart.test.ts`,
+  матрица изоляции в `test/api-isolation-matrix.test.ts` и
+  `test/owner-isolation.test.ts`; сеть и токены не нужны.
 - Предпросмотр правки в API (T-011): `POST /api/edits/text` с `{ instruction }`
   и `POST /api/edits/audio` с сырым аудио (те же заголовки и лимиты, что у
   диктовки) строят план для активной главы тем же `EditService`, что и экраны TMA,
@@ -816,7 +924,8 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   сеть и токены не нужны.
 - Идемпотентность (T-002): `Idempotency-Key` (UUID) обязателен для `POST
   /api/books`, `/api/books/:bookId/chapters`, `/api/dictation/text|audio`,
-  `/api/edits/text|audio` и `/api/export`; без ключа или с невалидным UUID —
+  `/api/dictation/texts/:textId/format|draft|confirm`, `/api/edits/text|audio`
+  и `/api/export`; без ключа или с невалидным UUID —
   `400 validation_error` до резервирования и до создания автора. Список —
   `IDEMPOTENT_ROUTES` в `http/api/idempotency.ts`. `api_requests` хранит
   `(author_id, request_id)` с `route`, `status`, `response` и
@@ -838,9 +947,11 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   кнопкой `web_app`; роутер даже не заводит автора и не вызывает сервисы.
   `keyboards.ts` и `callback-data.ts` удалены, поэтому формат payload больше не
   разбирается — любой старый текст callback-данных безопасен. Владелец для
-  голосового всегда берётся из update (`IncomingEvent.author`), а старый текст
-  (включая название книги) не меняет активную книгу и не диктует. В логи не
-  попадают токен, текст сообщения и содержимое callback.
+  команд берётся из update (`IncomingEvent.author`), а старый текст (включая
+  название книги) не меняет активную книгу и не диктует. Голосовое обновление
+  после T-007 спеки 007 — немедленный no-op до `ensureAuthor`/`MessagingPort`/
+  сервисов: нет скачивания, ASR/LLM, записи и ответа; в логи не попадают
+  токен, текст сообщения и содержимое callback.
 - Правки (T-010): `edits` связывает главу и автора, хранит `instruction`,
   `plan` (jsonb), `before_text`, `base_hash` и статус. План создаёт
   `LlmPort.planEdit`, а `previewText`/`baseHash` пересчитывает сервис правок:
@@ -982,7 +1093,13 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   Origin, `TMA_PUBLIC_URL`, `TMA_STATIC_DIR`, лимиты JSON/аудио, статика с
   SPA-fallback и заголовки безопасности, локальный запуск через
   cloudflared/ngrok и раздел портируемости `TelegramContext` /
-  `window.__SOFIA_NATIVE__` (T-022).
+  `window.__SOFIA_NATIVE__` (T-022). Спека 007 (T-009): новая голосовая
+  диктовка TMA (ASR-текст, действия, выбор варианта, подтверждение, ошибка
+  форматирования), экран «Черновики» `/drafts`, статусы/этапы, маршруты
+  `/api/dictation/texts*`, идемпотентность, бессрочное хранение
+  `dictation_texts`, неизменность `pending_dictations`, TTL аудио 24 ч и
+  retention, бот без обработки голосовых; ручной чек-лист US-1…US-7 с
+  чекбоксами сохранён без изменений.
 - `deploy/README.md` — DNS, BotFather, HTTPS, Compose, проверка `/health` и
   `/ready`, логи, бэкап, обновление и откат TMA → бот.
 - `deploy/phone/README.md` — стенд на Linux-телефоне без контейнеров: требования
@@ -1002,6 +1119,10 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `specs/002-mvp/spec.md` — требования и критерии US-1…US-6.
   `specs/003-tma/plan.md` — авторизация и API TMA (§4), конфигурация (§9),
   деплой (§10) и гейты (§11); `specs/003-tma/spec.md` — US-1…US-7.
+  `specs/007-dictation-drafts/plan.md` — `dictation_texts`, сервис текстов,
+  очередь форматирования, HTTP-маршруты и UI (§3–§7), удаление голосового
+  fallback (§8), конфигурация и retention (§9); `specs/007-dictation-drafts/spec.md`
+  — FR-1…FR-7. Решения — ADR-052…ADR-057 в `memory/decisions/`.
 - `.env.example` содержит все переменные, которые читает `src/config.ts`, с
   пустыми значениями; полноту шаблона проверяет ровно один тест —
   `test/config.test.ts`, а `test/docs.test.ts` проверяет, что каждая переменная
@@ -1066,15 +1187,18 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   книгами, главами, текстом, применённой и предложенной правками, аудио,
   фрагментом, отложенной расшифровкой и метрикой и прогоняет чужие id через все
   точки входа, которые есть в продукте: сервисы API (книги, главы, текст,
-  диктовка, правка, отмена, экспорт), бот (старые команды, любой старый callback
-  и голосовое) и публичные методы репозиториев и сервисов. Старые callback
-  проверяются как безопасные: ответ-подсказка, автор не заводится, данные не
-  меняются. После каждого шага сверяется снимок всех строк владельца: ответ —
-  «не найдено» без названий, текста и id, данные не изменились, чужих файлов
-  нет, временный `EXPORT_DIR` пуст. `test/schema-isolation.test.ts` на настоящей
-  миграции проверяет `books.owner_id NOT NULL`, внешние ключи и каскады/`set
-  null`, а также что каскад одного автора не трогает данные другого. Оба теста
-  идут на `pg-mem`, без сети, токенов и живого Postgres.
+  диктовка, тексты/черновики, правка, отмена, экспорт), бот (старые команды,
+  любой старый callback и голосовое как no-op) и публичные методы репозиториев
+  и сервисов. Старые callback проверяются как безопасные: ответ-подсказка, автор
+  не заводится, данные не меняются. После каждого шага сверяется снимок всех
+  строк владельца: ответ — «не найдено» без названий, текста и id, данные не
+  изменились, чужих файлов нет, временный `EXPORT_DIR` пуст. Матрица изоляции
+  (`test/api-isolation-matrix.test.ts`, `test/api-dictation-texts.test.ts`)
+  покрывает `GET/POST/DELETE /api/dictation/texts*` в обоих направлениях.
+  `test/schema-isolation.test.ts` на настоящей миграции проверяет
+  `books.owner_id NOT NULL`, внешние ключи и каскады/`set null`, а также что
+  каскад одного автора не трогает данные другого. Оба теста идут на `pg-mem`,
+  без сети, токенов и живого Postgres.
 - Активные книга/глава хранятся в `author_settings.active_book_id` /
   `book_settings.active_chapter_id`, а не в памяти процесса: выбор переживает
   перезапуск, а `on delete set null` сбрасывает его при удалении.
@@ -1083,12 +1207,13 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   а не исключение. `NotFoundError` — только для чужого/неизвестного id.
 - Объём главы — `domain/word-count.ts`: слово = разделённый пробелами токен с
   буквой или цифрой; структура книги считает слова по `chapters.text`.
-- Вход диктовки: лимиты (600 с и 20 МБ Bot API) проверяются до скачивания;
-  файл и запись `audio_files` появляются вместе — при сбое записи на диск,
-  `chmod` или регистрации сохранённый файл удаляется. Существующий `AUDIO_DIR`
-  приводится к 0700, а не только создаваемый. В логи приёма идут только
-  длительность, размер, статус и путь, без содержимого аудио/текста; аудио
-  автору не отправляется.
+- Вход диктовки: лимиты (600 с и 20 МБ) и MIME проверяются до записи;
+  `IntakeService.handleAudioUpload` сохраняет файл и запись `audio_files` вместе —
+  при сбое записи на диск, `chmod` или регистрации сохранённый файл удаляется.
+  Существующий `AUDIO_DIR` приводится к 0700, а не только создаваемый. В логи
+  приёма идут только длительность, размер, статус и `uploadMs`, без содержимого
+  аудио/текста; аудио автору не отправляется. Bot-only `handleVoice` и
+  `MessagingPort.downloadFile` удалены (ADR-055).
 - Аудио доступно для ASR только до `expires_at`: `services/dictation.ts`
   перед вызовом ASR проверяет файл через `services/audio.ts`
   (`getForTranscription`), поэтому истёкшая или помеченная `deleted_at` запись
@@ -1131,51 +1256,68 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   статус, длительность и размер, но не аудио, не текст, не ключ и не тело ответа.
   Контракт проверяют `test/asr-adapter.test.ts` (фикстура `steps`, резервный
   `generateContent`, один повтор на операцию, таймаут и 4xx) на фейковом `fetch`.
-- Диктовка (`services/dictation.ts`): голос проходит `AsrPort.transcribe` и
-  `LlmPort.formatTranscript`, текст — только форматирование; результат
-  дописывается в конец активной главы через пустую строку (`domain/dictation.ts`),
-  создаётся `fragments` с `source: "voice"|"text"`, моделью ASR и `audio_file_id`
-  (у текста — `null`). После сохранения бот отвечает названием главы и числом
-  добавленных слов; объём в структуре считается по `chapters.text`.
-- `dictation_runs` фиксирует `download_ms`, `asr_ms`, `llm_ms`, `total_ms` и статус
-  (`ok`, `unformatted`, `asr-error`, `llm-error`, `no-active-chapter`,
-  `empty-result`). `unformatted` — текст сохранён без форматирования, потому что
-  исчерпана дневная квота LLM (T-034): в главу или `pending_dictations` попала
-  сырая расшифровка ASR либо исходный текст. `LlmAdapter` различает квоту по
-  `429` с маркером `generate_content_free_tier_requests` в теле или по
+- Диктовка (`services/dictation.ts`, спека 007 T-005): голос TMA проходит
+  только `AsrPort.transcribe` и сохраняется через `DictationTextService` в
+  `dictation_texts` (`unconfirmed`/`idle`, активные книга/глава на момент
+  диктовки), без LLM и без записи в главу; ответ `recognized`, `dictation_runs`
+  — статус `recognized` (`asr_ms`/`download_ms`, `llm_ms = null`). Текстовая
+  диктовка проходит `LlmPort.formatTranscript` и дописывается в конец активной
+  главы через пустую строку (`domain/dictation.ts`) или в `pending_dictations`;
+  создаётся `fragments` с `source: "text"`, моделью и `audio_file_id = null`.
+  Объём в структуре считается по `chapters.text`. Подтверждение голоса и
+  черновика (`DictationTextService.confirm`) пишет `raw` или `formatted` через
+  CAS `appendToChapter` (ADR-044), при удалённой/отсутствующей целевой главе
+  возвращает `draft_saved` и переводит запись в `draft`; фоновая
+  `FormattingQueue` (`services/formatting-queue.ts`) вызывает
+  `LlmPort.formatTranscript(raw_text)` и сохраняет `formatted_text` +
+  `ready`/`failed`, не меняя главу. Очередь стартует после миграций, слушает
+  `wake()`, опрашивает раз в 2 с, арендует `running` на 5 мин, при старте
+  возвращает зависшие `running` в `queued`, останавливается в `shutdown` до
+  пула и не создаётся в health-only.
+- `dictation_runs` фиксирует `download_ms`, `asr_ms`, `llm_ms`, `total_ms` и
+  статус (`recognized`, `ok`, `unformatted`, `asr-error`, `llm-error`,
+  `no-active-chapter`, `empty-result`). `recognized` — голос TMA (только ASR,
+  `llm_ms = null`). `unformatted` — текстовая диктовка сохранена без
+  форматирования из-за дневной квоты LLM (T-034): в главу или
+  `pending_dictations` попала сырая расшифровка либо исходный текст. Голос TMA
+  при квоте на фоновом форматировании не пишет в главу: запись получает
+  `format_status = failed`, `raw_text` сохраняется. `LlmAdapter` различает квоту
+  по `429` с маркером `generate_content_free_tier_requests` в теле или по
   повторному `429` после единственного разрешённого повтора и отдаёт
   `PlanningError` с причиной `quota-exhausted`; `RESOURCE_EXHAUSTED` сам по себе
-  не считается признаком квоты. Сервис диктовки при `quota-exhausted` сохраняет
-  сырой текст в активную главу (CAS-дописывание T-032) или в
-  `pending_dictations`, а результат помечает `formatted: false` и причиной
-  `quota-exhausted`.
-  `download_ms` — время скачивания из Telegram, отдельно от ASR/LLM (миграция
-  `002_dictation_download_ms.sql`); у текста и ошибки до скачивания он `null`.
-  Ошибка ASR/LLM даёт русское сообщение, не меняет главу и фрагменты; аудио
-  остаётся до TTL. Исключение — исчерпанная квота: текст сохраняется без
-  форматирования, а автор видит русское предупреждение. В логах только статус,
-  размеры, объём и время — без текста рукописи, расшифровки и аудио.
-- Отложенная расшифровка (T-019): если активной книги или главы нет,
-  отформатированный текст пишется в `pending_dictations` с
-  `expires_at = now + PENDING_TTL_MINUTES`; бот показывает книги (когда активной
-  нет) или главы активной книги. Вторая диктовка до выбора дописывается к
-  ожидающей записи через пустую строку и продлевает TTL, поэтому двух
-  неприменённых записей у автора не появляется. Выбор книги/главы применяет
-  текст один раз: `consume` атомарно ставит `consumed_at` только при
-  `consumed_at is null` и `expires_at > now`, затем текст дописывается в главу и
-  создаётся фрагмент; повторный выбор ничего не дублирует. Если запись в главу
-  не удалась, `release` снимает только что поставленную отметку и текст снова
-  ждёт выбора (компенсация вместо транзакции; сбой журнала фрагментов после
-  успешной записи pending не возвращает, иначе текст задвоился бы). Просроченный
-  текст не применяется, бот один раз сообщает об истечении, а `deleteExpired`
-  закрывает запись, поэтому уведомление не повторяется. Выбор ограничен
-  `owner_id`/`author_id`: чужой callback или id даёт одинаковое «не найдено» без
-  названий и id.
-- На автора — одна обрабатываемая диктовка: блокировка в памяти процесса
-  (MVP — один процесс) отвечает второму сообщению «дождитесь окончания» и не
-  создаёт фрагментов, поэтому текст не перемешивается. Активная глава всегда
-  определяется по `authorId` из update: чужая или неактивная книга текст не
-  принимает.
+  не считается признаком квоты. Сервис текстовой диктовки при
+  `quota-exhausted` сохраняет сырой текст в активную главу (CAS-дописывание
+  T-032) или в `pending_dictations`, а результат помечает `formatted: false` и
+  причиной `quota-exhausted`.
+  `download_ms` — время приёма/скачивания, отдельно от ASR/LLM (миграция
+  `002_dictation_download_ms.sql`); у текста и ошибки до загрузки он `null`.
+  Ошибка ASR даёт `502 asr_failed` без пустой записи, не меняет главу и
+  фрагменты; уже сохранённые `dictation_texts` не теряются, аудио остаётся до
+  TTL. Ошибка фонового форматирования сохраняет `raw_text` и статус `failed`.
+  В логах только статус, размеры, объём и время — без текста рукописи,
+  расшифровки, `raw_text`/`formatted_text` и аудио.
+- Отложенная расшифровка (T-019, только текстовая диктовка): если активной
+  книги или главы нет, отформатированный текст пишется в `pending_dictations`
+  с `expires_at = now + PENDING_TTL_MINUTES` (60 мин). Вторая текстовая диктовка
+  до выбора дописывается к ожидающей записи через пустую строку и продлевает
+  TTL, поэтому двух неприменённых записей у автора не появляется. Выбор
+  книги/главы в TMA применяет текст один раз: `consume` атомарно ставит
+  `consumed_at` только при `consumed_at is null` и `expires_at > now`, затем
+  текст дописывается в главу и создаётся фрагмент; повторный выбор ничего не
+  дублирует. Если запись в главу не удалась, `release` снимает только что
+  поставленную отметку и текст снова ждёт выбора (компенсация вместо
+  транзакции). Просроченный текст не применяется, `deleteExpired` закрывает
+  запись. Голос TMA и черновики в `pending_dictations` не попадают: они живут в
+  `dictation_texts` бессрочно и подтверждаются на `/drafts` или «Диктовке»;
+  `services/retention.ts` `pending_dictations` и `dictation_texts` не трогает.
+  Выбор ограничен `owner_id`/`author_id`: чужая глава даёт одинаковое «не
+  найдено» без названий и id.
+- На автора — одна обрабатываемая активная диктовка: блокировка в памяти
+  процесса (MVP — один процесс) отвечает второму одновременному ASR/текстовому
+  запросу `409 busy` и не создаёт дублей, поэтому текст не перемешивается.
+  Фоновая очередь форматирования (`FormattingQueue`) этой блокировки не
+  использует и не мешает новой диктовке; актуальная книга/глава всегда
+  определяется по `authorId`.
 - LLM: `LlmPort.formatTranscript(rawText)` возвращает русский текст с пунктуацией
   и абзацами (смысл сохранён, слова-заполнители убраны, факты не добавлены), а
   `LlmPort.planEdit({instruction, chapterText})` — `EditPlan` с `summary`,
@@ -1204,17 +1346,20 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   расшифровки, инструкции и данных автора — только статусы, количество и
   миллисекунды. `test/latency.test.ts` проверяет расчёт на фикстуре и запускает
   `npm run latency -- --fixture` в дочернем процессе без базы и сети.
-- Сквозной e2e (T-016): `test/e2e.test.ts` на `pg-mem`, фейковых
-  Telegram/ASR/LLM и временных каталогах проходит путь автора `/start` → TMA
-  (книга → главы) → 600 с звука в трёх голосовых и один текст → текст в активной
-  главе → правка с подтверждением → правка с отменой → экспорт Markdown и DOCX
-  через те же сервисы и `ExportService`, что у HTTP API. Второй автор с
-  собственной книгой не видит чужую книгу, главу, правки и экспорт: старые
-  callback получают подсказку, прямые вызовы сервисов дают «не найдено», данные
-  первого не меняются, файлов ему не отправлено. Тест проверяет метрики
-  `dictation_runs`, отчёт p50/p95 и отсутствие маркеров рукописи и данных автора
-  в логах; своих пул и временные каталоги закрывает. Живой пилот (10 диктовок
-  1–10 минут, `npm run latency`, действие при превышении) описан в
-  `app/README.md`.
+- Сквозной e2e (T-016, спека 007 T-008): `test/e2e.test.ts` и
+  `web/src/test/e2e-drafts*.test.tsx` на `pg-mem`, фейковых Telegram/ASR/LLM и
+  временных каталогах проходят путь автора `/start` → TMA (книга → главы) →
+  голос (ASR → `dictation_texts`, глава не меняется) → фоновая очередь с
+  задержкой → подтверждение `raw`/`formatted` ровно один раз, удалённая
+  целевая глава → черновик, `409 chapter_busy`, повтор `Idempotency-Key` →
+  текстовая диктовка/`pending_dictations` → правка с подтверждением и отменой →
+  экспорт Markdown/DOCX через те же сервисы и `ExportService`, что у HTTP API.
+  Второй автор с собственной книгой не видит чужую книгу, главу, тексты,
+  черновики, правки и экспорт: старые callback получают подсказку, голосовые
+  бота — no-op без `MessagingPort`, прямые вызовы сервисов дают «не найдено»,
+  данные первого не меняются. Тест проверяет метрики `dictation_runs`, отчёт
+  p50/p95 и отсутствие маркеров рукописи, расшифровки и данных автора в логах;
+  своих пул и временные каталоги закрывает. Живой пилот (10 диктовок 1–10 минут,
+  `npm run latency`, действие при превышении) описан в `app/README.md`.
 - Статусы задач в `specs/*/tasks.md` меняет только оркестратор.
 - Коммиты делает оркестратор, не агенты.
