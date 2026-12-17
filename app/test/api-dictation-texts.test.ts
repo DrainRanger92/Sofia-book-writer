@@ -741,6 +741,70 @@ describe("HTTP API не подтверждённых текстов и черн�
     expect(bobList.items.map((item) => item.id)).toEqual([bobText.id]);
   });
 
+  it("ownerId/telegramId/userId в query и теле не подменяют владельца новых маршрутов", async () => {
+    const alice = await seedAuthor(ALICE, { bookTitle: "Книга Алисы" });
+    const bob = await seedAuthor(BOB, {
+      bookTitle: "СЕКРЕТНАЯ КНИГА БОБА",
+      chapterTitle: "СЕКРЕТНАЯ ГЛАВА БОБА",
+    });
+    const bobSecret = "СЕКРЕТНЫЙ ТЕКСТ ДИКТОВКИ БОБА";
+    const texts = service();
+    const aliceText = await texts.createFromAsr(alice.authorId, RAW_SECRET);
+    const bobText = await texts.createFromAsr(bob.authorId, bobSecret);
+    await start({ dictationTexts: texts });
+
+    const query = new URLSearchParams({
+      ownerId: bob.authorId,
+      telegramId: String(BOB),
+      userId: String(BOB),
+    });
+    const list = await call(`/api/dictation/texts?${query.toString()}`);
+    expect(list.status).toBe(200);
+    const listJson = dictationTextsListResponseSchema.parse(await jsonOf(list));
+    expect(listJson.items.map((item) => item.id)).toEqual([aliceText.id]);
+    expect(JSON.stringify(listJson)).not.toContain(bobSecret);
+
+    const spoofBody = {
+      ownerId: bob.authorId,
+      telegramId: BOB,
+      userId: BOB,
+    };
+    const draft = await call(`/api/dictation/texts/${aliceText.id}/draft`, {
+      method: "POST",
+      key: randomUUID(),
+      body: spoofBody,
+    });
+    expect(draft.status).toBe(200);
+    expect(
+      dictationTextDetailResponseSchema.parse(await jsonOf(draft)).text.state,
+    ).toBe("draft");
+
+    const confirm = await call(
+      `/api/dictation/texts/${aliceText.id}/confirm`,
+      {
+        method: "POST",
+        key: randomUUID(),
+        body: { variant: "raw", ...spoofBody },
+      },
+    );
+    expect(confirm.status).toBe(200);
+    const confirmBody = await jsonOf(confirm);
+    expect(confirmBody["kind"]).toBe("appended");
+    expect(JSON.stringify(confirmBody)).not.toContain(bob.authorId);
+    expect(JSON.stringify(confirmBody)).not.toContain(bobSecret);
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe(RAW_SECRET);
+    expect(await chapterText(bob.authorId, bob.chapterId)).toBe("");
+    const bobRow = await app.repositories.dictationTexts.findById(
+      bob.authorId,
+      bobText.id,
+    );
+    expect(bobRow).toMatchObject({
+      rawText: bobSecret,
+      state: "unconfirmed",
+      formatStatus: "idle",
+    });
+  });
+
   it("невалидные UUID и вариант — 400 validation_error с русским текстом", async () => {
     const alice = await seedAuthor(ALICE);
     const created = await service().createFromAsr(alice.authorId, RAW_SECRET);

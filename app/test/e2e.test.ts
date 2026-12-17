@@ -44,6 +44,7 @@ import { createDictationService } from "../src/services/dictation.js";
 import { createDictationTextService } from "../src/services/dictation-texts.js";
 import { createEditService } from "../src/services/edits.js";
 import { createExportService } from "../src/services/export.js";
+import { createFormattingQueue } from "../src/services/formatting-queue.js";
 import { createIntakeService } from "../src/services/intake.js";
 import { createRouter, type Router } from "../src/services/router.js";
 import { createFakeAsr, createFakeLlm } from "./helpers/dictation.js";
@@ -110,6 +111,8 @@ interface Fixture {
   exporter: ReturnType<typeof createExportService>;
   editor: ReturnType<typeof createEditService>;
   dictation: ReturnType<typeof createDictationService>;
+  dictationTexts: ReturnType<typeof createDictationTextService>;
+  formattingQueue: ReturnType<typeof createFormattingQueue>;
   llm: ReturnType<typeof createFakeLlm>;
   audioDirectory: string;
   exportDirectory: string;
@@ -250,6 +253,13 @@ async function createFixture(): Promise<Fixture> {
     logger,
     now: () => FIXED_NOW,
   });
+  const formattingQueue = createFormattingQueue({
+    texts: app.repositories.dictationTexts,
+    queue: app.repositories.dictationTextQueue,
+    llm,
+    logger,
+    now: () => FIXED_NOW,
+  });
   const dictation = createDictationService({
     intake,
     audio,
@@ -300,6 +310,8 @@ async function createFixture(): Promise<Fixture> {
     exporter,
     editor: edits,
     dictation,
+    dictationTexts,
+    formattingQueue,
     llm,
     audioDirectory,
     exportDirectory,
@@ -682,5 +694,128 @@ describe("e2e на моках: путь автора и изоляция пос�
     // отдаются.
     expect(await readdir(audioDirectory)).toHaveLength(AUDIO_DURATIONS.length);
     expect(messaging.documents.every((entry) => entry.chatId === CHAT_FIRST)).toBe(true);
+  });
+
+  it("голос TMA: ASR-текст ждёт подтверждения, форматирование идёт фоном, подтверждение вариантов пишет в главу один раз (007/T-008)", async () => {
+    if (fixture === undefined) {
+      throw new Error("фикстура не создана");
+    }
+    const {
+      app,
+      dictation,
+      dictationTexts,
+      formattingQueue,
+      llm,
+      logger,
+      audioDirectory,
+    } = fixture;
+    const author = await app.authors.ensureAuthor({
+      telegramId: 981_101,
+      username: "voice_e2e",
+      firstName: "Вера",
+    });
+    const initialText = "Начальный текст главы.";
+    const book = await app.books.createBook(author.id, BOOK_TITLE);
+    const added = await app.chapters.addChapter(author.id, {
+      title: CHAPTER_TITLES[0],
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+    await app.chapters.appendToChapter(author.id, added.chapter.id, initialText);
+
+    // Голосовая загрузка: только ASR-текст в dictation_texts, глава и объём
+    // не изменились, LLM ещё не вызывался.
+    const recognized = await dictation.handleAudio(author, {
+      data: new TextEncoder().encode("OggS e2e 007"),
+      mimeType: "audio/ogg",
+      durationSec: 12,
+      uploadMs: UPLOAD_MS,
+    });
+    if (recognized.kind !== "recognized") {
+      throw new Error(`ожидался recognized: ${recognized.kind}`);
+    }
+    expect(recognized.text.rawText).toBe(RAW_FIRST);
+    expect(recognized.text.formatStatus).toBe("idle");
+    expect(recognized.text.targetChapterId).toBe(added.chapter.id);
+    expect(await activeChapterText(app, author.id)).toBe(initialText);
+    const structureBefore = await app.chapters.getStructure(author.id);
+    expect(structureBefore?.chapters[0]?.wordCount).toBe(countWords(initialText));
+    expect(llm.formatted).toEqual([]);
+
+    // Фоновая очередь форматирует запись, не меняя главу.
+    await dictationTexts.requestFormat(author.id, recognized.text.id);
+    await expect(formattingQueue.processNext()).resolves.toMatchObject({
+      kind: "ready",
+      textId: recognized.text.id,
+    });
+    const ready = await dictationTexts.get(author.id, recognized.text.id);
+    expect(ready).toMatchObject({
+      rawText: RAW_FIRST,
+      formattedText: FORMATTED_FIRST,
+      formatStatus: "ready",
+      state: "unconfirmed",
+    });
+    expect(await activeChapterText(app, author.id)).toBe(initialText);
+    expect(llm.formatted).toEqual([RAW_FIRST]);
+
+    // Явное подтверждение formatted дописывает выбранный вариант один раз.
+    const confirmed = await dictationTexts.confirm(
+      author.id,
+      recognized.text.id,
+      { variant: "formatted" },
+    );
+    expect(confirmed.kind).toBe("appended");
+    if (confirmed.kind !== "appended") {
+      throw new Error("ожидался appended");
+    }
+    expect(confirmed.chapter.id).toBe(added.chapter.id);
+    const afterFormatted = `${initialText}\n\n${FORMATTED_FIRST}`;
+    expect(confirmed.chapter.text).toBe(afterFormatted);
+    expect(
+      (await dictationTexts.confirm(author.id, recognized.text.id, {
+        variant: "formatted",
+      })).kind,
+    ).toBe("appended");
+    expect(await activeChapterText(app, author.id)).toBe(afterFormatted);
+
+    // Вторая диктовка: confirmation raw пишет сырой вариант и не дублирует.
+    const second = await dictation.handleAudio(author, {
+      data: new TextEncoder().encode("OggS e2e 007 second"),
+      mimeType: "audio/ogg",
+      durationSec: 9,
+      uploadMs: UPLOAD_MS,
+    });
+    if (second.kind !== "recognized") {
+      throw new Error(`ожидался recognized: ${second.kind}`);
+    }
+    expect(second.text.rawText).toBe(RAW_SECOND);
+    const rawConfirmed = await dictationTexts.confirm(
+      author.id,
+      second.text.id,
+      { variant: "raw" },
+    );
+    expect(rawConfirmed.kind).toBe("appended");
+    const finalText = `${afterFormatted}\n\n${RAW_SECOND}`;
+    expect(await activeChapterText(app, author.id)).toBe(finalText);
+    expect(await dictationTexts.listActive(author.id)).toEqual([]);
+    const structureAfter = await app.chapters.getStructure(author.id);
+    expect(structureAfter?.chapters[0]?.wordCount).toBe(countWords(finalText));
+    expect(structureAfter?.totalWords).toBe(countWords(finalText));
+
+    // Временные файлы аудио на месте, логам текст рукописи не достаётся.
+    expect(await readdir(audioDirectory)).toHaveLength(2);
+    const logText = JSON.stringify(logger.entries);
+    for (const marker of [
+      RAW_FIRST,
+      RAW_SECOND,
+      FORMATTED_FIRST,
+      initialText,
+      author.username ?? "",
+      author.firstName ?? "",
+      String(author.telegramId),
+    ]) {
+      expect(logText).not.toContain(marker);
+    }
   });
 });

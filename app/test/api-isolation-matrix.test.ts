@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ALICE,
   ALICE_CHAPTER_TITLE,
+  ALICE_DICTATION_RAW,
   ALICE_TITLE,
   BOB,
   BOB_TEXT,
@@ -91,7 +92,10 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
   }
 
   /** Маршруты матрицы: id объекта «чужого» автора подставляется в путь/тело. */
-  function matrixRoutes(foreign: SeededAuthor): MatrixRoute[] {
+  function matrixRoutes(
+    foreign: SeededAuthor,
+    actor: SeededAuthor,
+  ): MatrixRoute[] {
     return [
       {
         name: "активация чужой книги",
@@ -148,6 +152,54 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
         uuidOnly: true,
       },
       {
+        name: "детали чужого текста",
+        method: "GET",
+        path: (id) => `/api/dictation/texts/${id}`,
+        foreignId: foreign.dictationTextId,
+        uuidOnly: true,
+      },
+      {
+        name: "форматирование чужого текста",
+        method: "POST",
+        path: (id) => `/api/dictation/texts/${id}/format`,
+        foreignId: foreign.dictationTextId,
+        key: true,
+        uuidOnly: true,
+      },
+      {
+        name: "черновик чужого текста",
+        method: "POST",
+        path: (id) => `/api/dictation/texts/${id}/draft`,
+        foreignId: foreign.dictationTextId,
+        key: true,
+        uuidOnly: true,
+      },
+      {
+        name: "подтверждение чужого текста",
+        method: "POST",
+        path: (id) => `/api/dictation/texts/${id}/confirm`,
+        foreignId: foreign.dictationTextId,
+        body: () => ({ variant: "raw" }),
+        key: true,
+        uuidOnly: true,
+      },
+      {
+        name: "подтверждение своего текста в чужую главу",
+        method: "POST",
+        path: () => `/api/dictation/texts/${actor.dictationTextId}/confirm`,
+        foreignId: foreign.activeChapterId,
+        body: (id) => ({ variant: "raw", chapterId: id }),
+        key: true,
+        uuidOnly: true,
+      },
+      {
+        name: "удаление чужого текста",
+        method: "DELETE",
+        path: (id) => `/api/dictation/texts/${id}`,
+        foreignId: foreign.dictationTextId,
+        uuidOnly: true,
+      },
+      {
         name: "предпросмотр чужой правки",
         method: "GET",
         path: (id) => `/api/edits/${id}`,
@@ -191,9 +243,10 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
    */
   async function expectForeignMatrix(
     current: IsolationHarness,
-    actorTelegramId: number,
+    actor: SeededAuthor,
     foreign: SeededAuthor,
   ): Promise<void> {
+    const actorTelegramId = actor.author.telegramId;
     const markers = markersOf(foreign);
     const initial = await snapshot(app);
     const documentsBefore = current.messaging.documents.length;
@@ -202,7 +255,7 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     const executed = EXECUTED_PASSES.get(direction) ?? new Set<string>();
     EXECUTED_PASSES.set(direction, executed);
 
-    for (const route of matrixRoutes(foreign)) {
+    for (const route of matrixRoutes(foreign, actor)) {
       executed.add(route.name);
       const variants = route.uuidOnly
         ? [route.foreignId, randomUUID()]
@@ -232,12 +285,12 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
 
   it("матрица: все чужие и несуществующие объекты дают одинаковый 404 без данных (первый автор)", async () => {
     const current = await start();
-    await expectForeignMatrix(current, ALICE, bob);
+    await expectForeignMatrix(current, alice, bob);
   });
 
   it("матрица: те же маршруты от имени второго автора не открывают данные первого", async () => {
     const current = await start();
-    await expectForeignMatrix(current, BOB, alice);
+    await expectForeignMatrix(current, bob, alice);
   });
 
   it("матрица: покрытие — оба направления и все маршруты исполнены (T-027)", () => {
@@ -246,7 +299,7 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     // маршруты в каждом. Удаление второго прохода или маршрута краснит эту
     // проверку, а не проходит молча.
     const directions = [`${ALICE}→${BOB}`, `${BOB}→${ALICE}`];
-    const routeNames = matrixRoutes(bob)
+    const routeNames = matrixRoutes(bob, alice)
       .map((route) => route.name)
       .sort();
     expect([...EXECUTED_PASSES.keys()].sort()).toEqual([...directions].sort());
@@ -299,6 +352,20 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
       );
       // Состояние отдаёт только TTL, а не сам отложенный текст.
       expect(pendingText).not.toContain(own.pendingText);
+
+      const texts = await api(current.server, "/api/dictation/texts", {
+        telegramId,
+      });
+      expect(texts.status).toBe(200);
+      const textsJson = (await texts.json()) as {
+        items: { id: string; preview: string }[];
+      };
+      expect(textsJson.items.map((item) => item.id)).toEqual([
+        own.dictationTextId,
+      ]);
+      expect(textsJson.items[0]?.preview).toBe(own.dictationRawText);
+      const textsText = JSON.stringify(textsJson);
+      expectNoMarkers(textsText, markers);
     }
   });
 
@@ -527,6 +594,101 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
       [bob.activeChapterId],
     );
     expect(bobTextAfter.rows[0]?.text).toBe(bobTextBefore.rows[0]?.text);
+  });
+
+  it("новые маршруты текстов и черновиков берут владельца только из initData", async () => {
+    const current = await start();
+    const markers = markersOf(bob);
+    const bobTextBefore = await app.database.pool.query<{
+      raw_text: string;
+      state: string;
+      deleted_at: Date | string | null;
+    }>("select raw_text, state, deleted_at from dictation_texts where id = $1", [
+      bob.dictationTextId,
+    ]);
+    const bobChapterBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+
+    const query = new URLSearchParams({
+      ownerId: bob.author.id,
+      telegramId: String(BOB),
+      userId: String(BOB),
+    });
+    const list = await api(
+      current.server,
+      `/api/dictation/texts?${query.toString()}`,
+      { telegramId: ALICE },
+    );
+    expect(list.status).toBe(200);
+    const listText = await list.text();
+    expectNoMarkers(listText, markers);
+    expect(
+      (JSON.parse(listText) as { items: { id: string }[] }).items.map(
+        (item) => item.id,
+      ),
+    ).toEqual([alice.dictationTextId]);
+
+    const spoofBody = {
+      ownerId: bob.author.id,
+      telegramId: BOB,
+      userId: BOB,
+    };
+    const draft = await api(
+      current.server,
+      `/api/dictation/texts/${alice.dictationTextId}/draft`,
+      {
+        method: "POST",
+        telegramId: ALICE,
+        key: randomUUID(),
+        json: spoofBody,
+      },
+    );
+    expect(draft.status).toBe(200);
+    expectNoMarkers(await draft.text(), markers);
+    const aliceDraft = await app.database.pool.query<{ state: string }>(
+      "select state from dictation_texts where id = $1",
+      [alice.dictationTextId],
+    );
+    expect(aliceDraft.rows[0]?.state).toBe("draft");
+
+    const confirm = await api(
+      current.server,
+      `/api/dictation/texts/${alice.dictationTextId}/confirm`,
+      {
+        method: "POST",
+        telegramId: ALICE,
+        key: randomUUID(),
+        json: { variant: "raw", ...spoofBody },
+      },
+    );
+    expect(confirm.status).toBe(200);
+    const confirmText = await confirm.text();
+    expectNoMarkers(confirmText, markers);
+    expect(JSON.parse(confirmText)).toEqual(
+      expect.objectContaining({ kind: "appended" }),
+    );
+    expect(confirmText).not.toContain(bob.author.id);
+
+    const aliceChapter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [alice.activeChapterId],
+    );
+    expect(aliceChapter.rows[0]?.text).toContain(ALICE_DICTATION_RAW);
+    const bobChapterAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    expect(bobChapterAfter.rows[0]?.text).toBe(bobChapterBefore.rows[0]?.text);
+    const bobTextAfter = await app.database.pool.query<{
+      raw_text: string;
+      state: string;
+      deleted_at: Date | string | null;
+    }>("select raw_text, state, deleted_at from dictation_texts where id = $1", [
+      bob.dictationTextId,
+    ]);
+    expect(bobTextAfter.rows[0]).toEqual(bobTextBefore.rows[0]);
   });
 
   it("экспорт с поддельным ownerId отправляет только своё в чат автора", async () => {

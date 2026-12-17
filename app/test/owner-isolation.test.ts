@@ -28,6 +28,7 @@ import {
   textNotDictatedText,
 } from "../src/adapters/telegram/texts.js";
 import { buildEditPlan } from "../src/domain/edit-plan.js";
+import { DictationTextNotFoundError } from "../src/domain/dictation-texts.js";
 import { NotFoundError } from "../src/domain/errors.js";
 import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
 import type { ExportFormat } from "../src/adapters/export/renderers.js";
@@ -73,6 +74,8 @@ interface SeededAuthor {
   proposedEditId: string;
   audioFileId: string;
   pendingId: string;
+  dictationTextId: string;
+  dictationRawText: string;
 }
 
 type Rows = Record<string, unknown>[];
@@ -158,6 +161,7 @@ describe("аудит изоляции данных по владельцу (T-01
   let exporter: ExportService;
   let audioService: AudioService;
   let dictation: ReturnType<typeof createTestDictation>["service"];
+  let dictationTexts: ReturnType<typeof createTestDictation>["dictationTexts"];
   let editor: ReturnType<typeof createTestEditService>["service"];
   let owner: SeededAuthor;
   let stranger: SeededAuthor;
@@ -209,6 +213,13 @@ describe("аудит изоляции данных по владельцу (T-01
         "select id, status, total_ms from dictation_runs where author_id = $1 order by id",
         [authorId],
       ),
+      dictationTexts: await rows(
+        `select id, state, format_status, raw_text, formatted_text,
+                target_book_id, target_chapter_id, confirmed_at,
+                confirmed_variant, confirmed_added_words, deleted_at
+           from dictation_texts where owner_id = $1 order by id`,
+        [authorId],
+      ),
       authorSettings: await rows(
         "select active_book_id from author_settings where author_id = $1",
         [authorId],
@@ -232,6 +243,8 @@ describe("аудит изоляции данных по владельцу (T-01
       owner.proposedEditId,
       owner.audioFileId,
       owner.pendingId,
+      owner.dictationTextId,
+      owner.dictationRawText,
     ];
   }
 
@@ -346,6 +359,11 @@ describe("аудит изоляции данных по владельцу (T-01
       totalMs: 30,
       status: "ok",
     });
+    const dictationRawText = `Текст диктовки ${label}.`;
+    const dictationText = await dictationTexts.createFromAsr(
+      author.id,
+      dictationRawText,
+    );
 
     return {
       author,
@@ -356,6 +374,8 @@ describe("аудит изоляции данных по владельцу (T-01
       proposedEditId: proposed.editId,
       audioFileId: audioFile.id,
       pendingId: pending.id,
+      dictationTextId: dictationText.id,
+      dictationRawText,
     };
   }
 
@@ -378,14 +398,16 @@ describe("аудит изоляции данных по владельцу (T-01
         }),
     );
 
-    dictation = createTestDictation({
+    const dictationBundle = createTestDictation({
       app,
       logger,
       asr,
       llm,
       storage: createMemoryAudioStorage(),
       now: () => NOW,
-    }).service;
+    });
+    dictation = dictationBundle.service;
+    dictationTexts = dictationBundle.dictationTexts;
     editor = createTestEditService({ app, logger, asr, llm, now: () => NOW })
       .service;
     exporter = createExportService({
@@ -862,11 +884,67 @@ describe("аудит изоляции данных по владельцу (T-01
 
       expect(await snapshotOf(owner.author.id)).toEqual(before);
     });
+
+    it("тексты диктовки и черновики не читаются и не меняются по чужому ownerId", async () => {
+      const before = await snapshotOf(owner.author.id);
+      const strangerId = stranger.author.id;
+      const texts = app.repositories.dictationTexts;
+      const ownerTextId = owner.dictationTextId;
+
+      expect(await texts.findById(strangerId, ownerTextId)).toBeNull();
+      expect(
+        (await texts.listActive(strangerId)).map((text) => text.id),
+      ).toEqual([stranger.dictationTextId]);
+      expect(await texts.markDraft(strangerId, ownerTextId, NOW)).toBeNull();
+      expect(await texts.requestFormat(strangerId, ownerTextId, NOW)).toBeNull();
+      expect(
+        await texts.claimFormatTask(strangerId, ownerTextId, NOW),
+      ).toBeNull();
+      expect(
+        await texts.finishFormatReady(strangerId, ownerTextId, "Взлом.", NOW),
+      ).toBeNull();
+      expect(
+        await texts.finishFormatFailed(strangerId, ownerTextId, NOW),
+      ).toBeNull();
+      expect(
+        await texts.requeueFormatTask(strangerId, ownerTextId, NOW),
+      ).toBeNull();
+      expect(
+        await texts.claimConfirmation(strangerId, ownerTextId, NOW),
+      ).toBeNull();
+      expect(
+        await texts.releaseConfirmation(strangerId, ownerTextId, NOW, NOW),
+      ).toBe(false);
+      expect(
+        await texts.completeConfirmation(strangerId, ownerTextId, NOW, {
+          chapterId: stranger.chapterIds[1],
+          variant: "raw",
+          addedWords: 1,
+          confirmedAt: NOW,
+        }),
+      ).toBeNull();
+      expect(await texts.softDelete(strangerId, ownerTextId, NOW)).toBe(false);
+
+      // Позитивный контроль: владелец читает свою запись, чужая не раскрыта.
+      const own = await dictationTexts.get(owner.author.id, ownerTextId);
+      expect(own).toMatchObject({
+        id: ownerTextId,
+        rawText: owner.dictationRawText,
+        state: "unconfirmed",
+      });
+      expect(
+        (await dictationTexts.listActive(owner.author.id)).map(
+          (text) => text.id,
+        ),
+      ).toEqual([ownerTextId]);
+      expect(await snapshotOf(owner.author.id)).toEqual(before);
+    });
   });
 
   describe("сервисы", () => {
     it("сервисы от имени гостя получают NotFound на чужие id и не меняют данные", async () => {
       const before = await snapshotOf(owner.author.id);
+      const strangerBefore = await snapshotOf(stranger.author.id);
       const strangerId = stranger.author.id;
       const bookId = owner.bookId;
       const chapterId = owner.chapterIds[1];
@@ -904,7 +982,32 @@ describe("аудит изоляции данных по владельцу (T-01
         kind: "not-found",
       });
 
+      // Тексты диктовки: чужая запись и чужая явная глава не найдены, данные
+      // владельца не меняются; своя запись подтверждается только владельцем.
+      expect(await dictationTexts.get(strangerId, owner.dictationTextId)).toBeNull();
+      expect(
+        await dictationTexts.saveDraft(strangerId, owner.dictationTextId),
+      ).toBeNull();
+      expect(
+        await dictationTexts.requestFormat(strangerId, owner.dictationTextId),
+      ).toBeNull();
+      await expect(
+        dictationTexts.confirm(strangerId, owner.dictationTextId, {
+          variant: "raw",
+        }),
+      ).rejects.toBeInstanceOf(DictationTextNotFoundError);
+      expect(
+        await dictationTexts.remove(strangerId, owner.dictationTextId),
+      ).toBe(false);
+      await expect(
+        dictationTexts.confirm(owner.author.id, owner.dictationTextId, {
+          variant: "raw",
+          chapterId: stranger.chapterIds[1],
+        }),
+      ).rejects.toBeInstanceOf(NotFoundError);
+
       expect(await snapshotOf(owner.author.id)).toEqual(before);
+      expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
     });
   });
 

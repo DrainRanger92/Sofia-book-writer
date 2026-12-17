@@ -42,6 +42,7 @@ export const ALICE_TEXT = "Первый абзац АЛИСА-ТЕКСТ-СЕК�
 export const ALICE_PENDING = "АЛИСА-ОТЛОЖЕННЫЙ-ТЕКСТ";
 export const ALICE_EDIT_SUMMARY = "АЛИСА-СВОДКА-ПРАВКИ";
 export const ALICE_AUDIO_PATH = "/memory/audio/alice-secret.webm";
+export const ALICE_DICTATION_RAW = "АЛИСА-ТЕКСТ-ДИКТОВКИ-СЕКРЕТ";
 
 export const BOB_TITLE = "БОБ-КНИГА-СЕКРЕТ";
 export const BOB_CHAPTER_TITLE = "БОБ-ГЛАВА-СЕКРЕТ";
@@ -49,6 +50,7 @@ export const BOB_TEXT = "Первый абзац БОБ-ТЕКСТ-СЕКРЕТ.
 export const BOB_PENDING = "БОБ-ОТЛОЖЕННЫЙ-ТЕКСТ";
 export const BOB_EDIT_SUMMARY = "БОБ-СВОДКА-ПРАВКИ";
 export const BOB_AUDIO_PATH = "/memory/audio/bob-secret.webm";
+export const BOB_DICTATION_RAW = "БОБ-ТЕКСТ-ДИКТОВКИ-СЕКРЕТ";
 
 export const AUDIO_BYTES = new TextEncoder().encode("АУДИО-СЕКРЕТ-БАЙТЫ");
 
@@ -87,6 +89,7 @@ const SNAPSHOT_TABLES = [
   "pending_dictations",
   "dictation_runs",
   "api_requests",
+  "dictation_texts",
 ] as const;
 
 export interface SeededAuthor {
@@ -102,6 +105,9 @@ export interface SeededAuthor {
   pendingText: string;
   editSummary: string;
   audioPath: string;
+  /** Не подтверждённый голосовой текст владельца (007/T-008). */
+  dictationTextId: string;
+  dictationRawText: string;
 }
 
 export interface IsolationHarness {
@@ -266,6 +272,8 @@ export async function seedAuthor(
   const pendingText = label === "alice" ? ALICE_PENDING : BOB_PENDING;
   const summary = label === "alice" ? ALICE_EDIT_SUMMARY : BOB_EDIT_SUMMARY;
   const audioPath = label === "alice" ? ALICE_AUDIO_PATH : BOB_AUDIO_PATH;
+  const dictationRawText =
+    label === "alice" ? ALICE_DICTATION_RAW : BOB_DICTATION_RAW;
 
   const author = await createAuthor(app, telegramId, label);
   const book = await app.books.createBook(author.id, title);
@@ -357,6 +365,12 @@ export async function seedAuthor(
     createdAt: FIXED_NOW,
     expiresAt: new Date(NOW_MS + 86_400_000),
   });
+  const dictationText = await app.repositories.dictationTexts.create(author.id, {
+    rawText: dictationRawText,
+    targetBookId: book.id,
+    targetChapterId: first.chapter.id,
+    createdAt: FIXED_NOW,
+  });
 
   return {
     author,
@@ -374,6 +388,8 @@ export async function seedAuthor(
     pendingText,
     editSummary: summary,
     audioPath,
+    dictationTextId: dictationText.id,
+    dictationRawText,
   };
 }
 
@@ -394,6 +410,8 @@ export function markersOf(seeded: SeededAuthor): string[] {
     seeded.pendingText,
     seeded.editSummary,
     seeded.audioPath,
+    seeded.dictationTextId,
+    seeded.dictationRawText,
   ];
 }
 
@@ -473,6 +491,7 @@ export async function startIsolationHarness(options: {
   const server = await startTestServer({
     app,
     dictation: dictation.service,
+    dictationTexts: dictation.dictationTexts,
     edits: edits.service,
     exporter,
     uploadTmpDir: dirs.uploadDir,

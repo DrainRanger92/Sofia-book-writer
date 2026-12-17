@@ -185,11 +185,9 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - Обновлены тесты и фейки, затронутые удалением: `app/test/audio-intake.test.ts`, `dictation.test.ts`, `pending-dictation.test.ts`, `dictation-quota.test.ts`, `telegram-messaging.test.ts`, `e2e.test.ts`, `web/src/test/e2e-bot.test.tsx`, `test/helpers/*`; тесты проверяют, что голосовое в боте не создаёт автора/аудио/записей и не вызывает ответа, а текстовая диктовка TMA и остальные сценарии не регрессируют
 - В логах бота нет текста, `file_id`, `initData` и секретов; `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/src/services/router.ts`, `app/src/services/intake.ts`, `app/src/services/dictation.ts`, `app/src/services/edits.ts`, `app/src/adapters/telegram/{texts,messaging}.ts`, `app/src/ports/messaging.ts`, `app/src/index.ts`, `app/src/http/server.ts` (при необходимости типов) и тестами; защищённые пути не тронуты
 
-## Бэклог
-
 ### T-008: Сквозные e2e, изоляция и регрессии нового сценария диктовки и черновиков
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-005, T-006, T-007
 - размер: M
 
@@ -209,6 +207,8 @@ LLM, не меняя главу/фрагменты/`pending_dictations` и не 
 - E2E бота подтверждает: голосовое обновление не вызывает `MessagingPort`, не создаёт автора/аудио/запись и не меняет главу; `/start`, `/help`, старый callback/текст работают как no-op; текстовая диктовка TMA (`POST /api/dictation/text`) даёт прежние результаты, включая `pending_dictations` с TTL и деградацию при квоте LLM
 - Регрессионные проверки книг, глав, правок с подтверждением/отменой и экспорта Markdown/DOCX проходят; логи сервера/сервисов/e2e не содержат текста рукописи, расшифровки, имени, `username`, `telegram_id`, `initData` и секретов; живых сети, токенов и `.env` нет
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены тестами/фейками `app/test/` и `app/web/src/test/` (при необходимости тестовыми helper-ами); код приложения меняется только для исправления найденных дефектов в рамках критериев T-001…T-007 и без новых функций
+
+## Бэклог
 
 ### T-009: Документация, ADR и обновление docs-гейта
 - тип: app

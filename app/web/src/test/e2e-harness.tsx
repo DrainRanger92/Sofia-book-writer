@@ -42,6 +42,10 @@ import type { PlanEditInput } from "../../../src/ports/llm.js";
 import { createFileAudioStorage } from "../../../src/adapters/audio/store.js";
 import { createFileExportStorage } from "../../../src/adapters/export/store.js";
 import { createExportService } from "../../../src/services/export.js";
+import {
+  createFormattingQueue,
+  type FormattingQueue,
+} from "../../../src/services/formatting-queue.js";
 import { createRouter, type Router } from "../../../src/services/router.js";
 import { createTestApp, type TestApp } from "../../../test/helpers/services.js";
 import { startTestServer, testConfig, type TestServer } from "../../../test/helpers/http.js";
@@ -124,6 +128,8 @@ export interface TmaE2EFixture {
   asr: FakeAsr;
   llm: FakeLlm;
   dictation: TestDictation;
+  /** Фоновая очередь форматирования: запущена на время теста. */
+  formattingQueue: FormattingQueue;
   edits: TestEdits;
   audioDir: string;
   exportDir: string;
@@ -447,6 +453,12 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
   );
 
   const storage = createFileAudioStorage(audioDir);
+  const formattingQueue = createFormattingQueue({
+    texts: app.repositories.dictationTexts,
+    queue: app.repositories.dictationTextQueue,
+    llm,
+    logger: logs,
+  });
   const dictation = createTestDictation({
     app,
     logger: logs,
@@ -454,6 +466,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
     asr,
     llm,
     pendingTtlMinutes: 60,
+    onFormatRequested: () => formattingQueue.wake(),
   });
   const edits = createTestEditService({
     app,
@@ -475,6 +488,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
     app,
     dictation: dictation.service,
     dictationTexts: dictation.dictationTexts,
+    formattingQueue,
     edits: edits.service,
     exporter,
     config: testConfig({ AUDIO_DIR: audioDir, EXPORT_DIR: exportDir }),
@@ -501,6 +515,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
       () => initData,
     );
   const uploader = uploaderFor(aliceInitData);
+  await formattingQueue.start();
 
   return {
     app,
@@ -512,6 +527,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
     asr,
     llm,
     dictation,
+    formattingQueue,
     edits,
     audioDir,
     exportDir,
@@ -521,6 +537,7 @@ export async function createTmaE2EFixture(): Promise<TmaE2EFixture> {
     aliceInitData,
     aliceClient: createAuthorClient({ server }, aliceInitData),
     close: async () => {
+      await formattingQueue.stop();
       await server.close();
       await app.close();
       await rm(audioDir, { recursive: true, force: true });
@@ -564,6 +581,8 @@ function e2eRoutes(
 export interface TmaView {
   router: ReturnType<typeof createMemoryRouter>;
   telegram: TelegramContext;
+  /** Кэш TanStack Query: проверки обновления главы и структуры из ответа. */
+  queryClient: ReturnType<typeof createAppQueryClient>;
   unmount(): void;
 }
 
@@ -629,7 +648,7 @@ export function openTma(options: {
       router={router}
     />,
   );
-  return { router, telegram, unmount: view.unmount };
+  return { router, telegram, queryClient, unmount: view.unmount };
 }
 
 /** Профиль автора для события бота (`IncomingEvent.author`). */

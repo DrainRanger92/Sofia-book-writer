@@ -96,6 +96,8 @@ export interface TestDictationOptions {
   pendingTtlMinutes?: number;
   /** Общая блокировка «одна диктовка на автора» между вызовами TMA. */
   inFlight?: Set<string>;
+  /** Уведомление фоновой очереди форматирования о новой задаче. */
+  onFormatRequested?: () => void;
 }
 
 export interface TestDictation {
@@ -132,6 +134,9 @@ export function createTestDictation(options: TestDictationOptions): TestDictatio
     chapters: options.app.chapters,
     logger: options.logger,
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.onFormatRequested === undefined
+      ? {}
+      : { onFormatRequested: options.onFormatRequested }),
   });
   const service = createDictationService({
     intake,

@@ -10,15 +10,22 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import type {
+  PendingApplyResponse,
+  PendingDictationState,
+} from "@contracts";
 import {
   CALLBACK_HINT,
   callbackText,
   textNotDictatedText,
 } from "../../../src/adapters/telegram/texts.js";
+import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
+import { PlanningError } from "../../../src/domain/errors.js";
 import { PATHS } from "../paths";
 import {
   chapterText,
   createBookViaApi,
+  dictateTextViaApi,
   occurrences,
   seedBookWithChapter,
 } from "./e2e-helpers";
@@ -169,8 +176,12 @@ describe("e2e TMA: бот и мини-приложение", () => {
     // Голосовое в боте игнорируется: нет автора, аудио, ASR, записей и ответа.
     f.script.transcripts.push(VOICE_RAW);
     const beforeVoice = await counts(alice.id);
-    const sentBeforeVoice = f.messaging.sent.length;
-    const answeredBeforeVoice = f.messaging.answered.length;
+    const messagingBeforeVoice = {
+      sent: f.messaging.sent.length,
+      answered: f.messaging.answered.length,
+      documents: f.messaging.documents.length,
+      menuButtons: f.messaging.menuButtons.length,
+    };
     const asrBeforeVoice = f.asr.calls.length;
     const chapterBeforeVoice = (await chapterText(f.aliceClient, chapterId))
       .chapter.text;
@@ -180,8 +191,12 @@ describe("e2e TMA: бот и мини-приложение", () => {
     await f.bot.handle(
       voiceEvent(UNKNOWN_PROFILE, UNKNOWN_TELEGRAM_ID, 30, "voice-bot-unknown"),
     );
-    expect(f.messaging.sent).toHaveLength(sentBeforeVoice);
-    expect(f.messaging.answered).toHaveLength(answeredBeforeVoice);
+    expect({
+      sent: f.messaging.sent.length,
+      answered: f.messaging.answered.length,
+      documents: f.messaging.documents.length,
+      menuButtons: f.messaging.menuButtons.length,
+    }).toEqual(messagingBeforeVoice);
     expect(await counts(alice.id)).toEqual(beforeVoice);
     expect(f.asr.calls).toHaveLength(asrBeforeVoice);
     expect(
@@ -261,6 +276,130 @@ describe("e2e TMA: бот и мини-приложение", () => {
       VOICE_RAW,
       BOOK_TITLE,
       CHAPTER_TITLE,
+      ALICE_FIRST_NAME,
+      ALICE_USERNAME,
+      String(ALICE_TELEGRAM_ID),
+      f.aliceInitData,
+    ]) {
+      expect(logText).not.toContain(marker);
+    }
+  });
+
+  it("текст TMA после команд бота даёт прежние результаты: глава, pending с TTL и квота LLM", async () => {
+    const f = fixture();
+    const { chapterId } = await seedBookWithChapter(
+      f.aliceClient,
+      "Книга текста",
+      "Глава текста",
+    );
+    const alice = await f.app.repositories.authors.findByTelegramId(
+      ALICE_TELEGRAM_ID,
+    );
+    if (alice === null) {
+      throw new Error("e2e: автор не создан");
+    }
+
+    // /help — только подсказка про TMA, данные не меняются.
+    const beforeHelp = await counts(alice.id);
+    await f.bot.handle(textEvent(ALICE_PROFILE, ALICE_TELEGRAM_ID, "/help"));
+    expect(lastBotText(f.messaging)).toContain("мини-приложении");
+    expect((f.messaging.lastMessage()?.keyboard ?? []).flat()).toEqual([
+      { text: "Открыть TMA", webAppUrl: "https://tma.example.test" },
+    ]);
+    expect(await counts(alice.id)).toEqual(beforeHelp);
+
+    // Текстовая диктовка TMA: нормализация LLM и запись в активную главу.
+    const rawOk = "Текст TMA для главы";
+    const formattedOk = "Текст TMA в главе.";
+    f.script.formats.set(rawOk, formattedOk);
+    const saved = await dictateTextViaApi(f.aliceClient, rawOk);
+    expect(saved).toMatchObject({
+      status: "ok",
+      formatted: true,
+      notice: null,
+      addedWords: formattedOk.trim().split(/\s+/u).length,
+    });
+    expect(saved.chapter?.text).toBe(formattedOk);
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      formattedOk,
+    );
+
+    // Пустая активная книга — активной главы нет: при квоте LLM текст уходит
+    // в pending_dictations с TTL 60 минут, `200 formatted:false`.
+    await createBookViaApi(f.aliceClient, "Книга без глав");
+    const rawPending = "Отложить текст по квоте";
+    const originalFormat = f.llm.formatTranscript.bind(f.llm);
+    f.llm.formatTranscript = async (rawText) => {
+      if (rawText === rawPending) {
+        throw new PlanningError("quota-exhausted");
+      }
+      return originalFormat(rawText);
+    };
+    const pending = await dictateTextViaApi(f.aliceClient, rawPending);
+    expect(pending).toMatchObject({
+      status: "pending",
+      formatted: false,
+      notice: DICTATION_QUOTA_NOTICE,
+      chapter: null,
+    });
+    expect(pending.pending?.words).toBe(
+      rawPending.trim().split(/\s+/u).length,
+    );
+    expect(pending.pending?.expiresAt).toBeTruthy();
+
+    const state = await f.aliceClient.get<PendingDictationState>(
+      "/api/dictation/pending",
+    );
+    expect(state).toEqual({
+      kind: "active",
+      expiresAt: pending.pending?.expiresAt,
+    });
+    const rows = await f.app.database.pool.query<{
+      text: string;
+      created_at: Date | string;
+      expires_at: Date | string;
+      consumed_at: Date | string | null;
+    }>(
+      `select text, created_at, expires_at, consumed_at
+         from pending_dictations
+        where author_id = $1
+        order by created_at desc
+        limit 1`,
+      [alice.id],
+    );
+    expect(rows.rows[0]?.text).toBe(rawPending);
+    expect(rows.rows[0]?.consumed_at).toBeNull();
+    expect(
+      new Date(rows.rows[0]?.expires_at ?? 0).getTime() -
+        new Date(rows.rows[0]?.created_at ?? 0).getTime(),
+    ).toBe(60 * 60 * 1000);
+
+    // Отложенный текст применяется к выбранной главе один раз.
+    const applied = await f.aliceClient.post<PendingApplyResponse>(
+      "/api/dictation/pending/apply",
+      { chapterId },
+    );
+    expect(applied.kind).toBe("applied");
+    const afterPending = `${formattedOk}\n\n${rawPending}`;
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      afterPending,
+    );
+    const again = await f.aliceClient.post<PendingApplyResponse>(
+      "/api/dictation/pending/apply",
+      { chapterId },
+    );
+    expect(again.kind).toBe("none");
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      afterPending,
+    );
+    expect(occurrences(afterPending, rawPending)).toBe(1);
+
+    // Логи бота, сервисов и access-лог без текста, имени и telegram id.
+    const logText = JSON.stringify([...f.logs.entries, ...f.server.logs]);
+    for (const marker of [
+      rawOk,
+      formattedOk,
+      rawPending,
       ALICE_FIRST_NAME,
       ALICE_USERNAME,
       String(ALICE_TELEGRAM_ID),

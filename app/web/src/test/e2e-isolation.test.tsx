@@ -26,8 +26,10 @@ import {
   dictateTextViaApi,
   expectApiFailure,
   idempotencyHeaders,
+  listDictationTexts,
   proposeEditViaApi,
   seedBookWithChapter,
+  uploadAudioViaApi,
 } from "./e2e-helpers";
 import {
   ALICE_FIRST_NAME,
@@ -53,6 +55,7 @@ const BOB_PROFILE = authorProfile(BOB_TELEGRAM_ID, BOB_FIRST_NAME, BOB_USERNAME)
 
 const ALICE_TEXT = "Текст Анны.";
 const ALICE_SHORTENED = "Текст Анны сокращён.";
+const ALICE_VOICE_RAW = "голосовая расшифровка Анны";
 const PENDING_RAW = "расшифровка для Анны";
 const PENDING_TEXT = "Отложенный текст Анны.";
 
@@ -79,6 +82,10 @@ describe("e2e TMA: второй автор", () => {
         chapterText: input.chapterText,
       });
     const aliceEdit = await proposeEditViaApi(f.aliceClient, "Сократи абзац");
+    // Не подтверждённый голосовой текст Анны: его id тоже чужой для Бориса.
+    f.script.transcripts.push(ALICE_VOICE_RAW);
+    const aliceVoice = await uploadAudioViaApi(f.uploader);
+    expect(aliceVoice.text.rawText).toBe(ALICE_VOICE_RAW);
 
     // Вторая книга без глав делает активную главу отсутствующей: текстовый
     // запрос TMA первого автора уходит в pending.
@@ -207,6 +214,45 @@ describe("e2e TMA: второй автор", () => {
       404,
       "not_found",
     );
+    // Новые маршруты текстов и черновиков: чужой id — тот же 404 без данных.
+    await expectApiFailure(
+      bobClient.get(`/api/dictation/texts/${aliceVoice.text.id}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(
+        `/api/dictation/texts/${aliceVoice.text.id}/format`,
+        {},
+        { headers: idempotencyHeaders() },
+      ),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(
+        `/api/dictation/texts/${aliceVoice.text.id}/draft`,
+        {},
+        { headers: idempotencyHeaders() },
+      ),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.post(
+        `/api/dictation/texts/${aliceVoice.text.id}/confirm`,
+        { variant: "raw", chapterId: bobChapterId },
+        { headers: idempotencyHeaders() },
+      ),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete(`/api/dictation/texts/${aliceVoice.text.id}`),
+      404,
+      "not_found",
+    );
+    expect((await listDictationTexts(bobClient)).items).toEqual([]);
 
     // Pending первого автора второму не виден: у Бориса применять нечего.
     const bobPending = await bobClient.get<PendingDictationState>(
@@ -247,6 +293,12 @@ describe("e2e TMA: второй автор", () => {
       ),
     ).toBeInTheDocument();
 
+    await bobView.router.navigate("/drafts");
+    expect(
+      await screen.findByText("Черновиков пока нет"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(ALICE_VOICE_RAW)).toBeNull();
+
     // --- Данные первого автора не изменились.
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
       ALICE_TEXT,
@@ -266,6 +318,12 @@ describe("e2e TMA: второй автор", () => {
       "Книга Анны",
       "Книга без глав",
     ]);
+    // Голосовой текст Анны не удалён и не подтверждён чужими запросами.
+    const aliceTexts = await listDictationTexts(f.aliceClient);
+    expect(aliceTexts.items.map((item) => item.id)).toEqual([
+      aliceVoice.text.id,
+    ]);
+    expect(aliceTexts.items[0]?.preview).toBe(ALICE_VOICE_RAW);
     // Файл ушёл только в чат Анны и только один раз.
     expect(f.messaging.documents).toHaveLength(1);
     expect(f.messaging.documents[0]?.chatId).toBe(ALICE_TELEGRAM_ID);

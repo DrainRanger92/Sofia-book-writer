@@ -12,11 +12,19 @@ import type {
   ChapterCreatedResponse,
   ChapterStructure,
   ChapterTextResponse,
+  DictationAudioResponse,
   DictationResponse,
+  DictationTextConfirmRequest,
+  DictationTextConfirmResponse,
+  DictationTextDetailResponse,
+  DictationTextDraftResponse,
+  DictationTextFormatResponse,
+  DictationTextsListResponse,
   EditApplyResponse,
   EditPreviewResponse,
 } from "@contracts";
 import { ApiError, type ApiClient } from "../api/client";
+import type { AudioUploader } from "../api/upload";
 
 export function idempotencyHeaders(): Record<string, string> {
   return { "Idempotency-Key": randomUUID() };
@@ -47,6 +55,89 @@ export async function createChapterViaApi(
     { headers: idempotencyHeaders() },
   );
   return response.structure;
+}
+
+/**
+ * Голосовая загрузка через тот же `AudioUploader`, что у экрана: сырое аудио
+ * уходит в настоящий `POST /api/dictation/audio`, ответ — только ASR-текст.
+ */
+export async function uploadAudioViaApi(
+  uploader: AudioUploader,
+  options: {
+    durationSec?: number;
+    contentType?: string;
+    idempotencyKey?: string;
+    bytes?: string;
+  } = {},
+): Promise<DictationAudioResponse> {
+  const contentType = options.contentType ?? "audio/webm";
+  const handle = uploader.upload<DictationAudioResponse>({
+    audio: new Blob([options.bytes ?? "OggS e2e"], { type: contentType }),
+    contentType,
+    durationSec: options.durationSec ?? 3,
+    idempotencyKey: options.idempotencyKey ?? randomUUID(),
+  });
+  return handle.promise;
+}
+
+/** `GET /api/dictation/texts`: активные записи владельца, новые первыми. */
+export async function listDictationTexts(
+  client: ApiClient,
+): Promise<DictationTextsListResponse> {
+  return client.get<DictationTextsListResponse>("/api/dictation/texts");
+}
+
+/** `GET /api/dictation/texts/:textId`: детали записи владельца. */
+export async function dictationTextDetail(
+  client: ApiClient,
+  textId: string,
+): Promise<DictationTextDetailResponse> {
+  return client.get<DictationTextDetailResponse>(
+    `/api/dictation/texts/${textId}`,
+  );
+}
+
+/** `POST /api/dictation/texts/:textId/format`: постановка форматирования. */
+export async function formatDictationTextViaApi(
+  client: ApiClient,
+  textId: string,
+  key: string = randomUUID(),
+): Promise<DictationTextFormatResponse> {
+  return client.post<DictationTextFormatResponse>(
+    `/api/dictation/texts/${textId}/format`,
+    {},
+    { headers: { "Idempotency-Key": key } },
+  );
+}
+
+/** `POST /api/dictation/texts/:textId/draft`: перевод в черновик. */
+export async function saveDictationDraftViaApi(
+  client: ApiClient,
+  textId: string,
+  key: string = randomUUID(),
+): Promise<DictationTextDraftResponse> {
+  return client.post<DictationTextDraftResponse>(
+    `/api/dictation/texts/${textId}/draft`,
+    {},
+    { headers: { "Idempotency-Key": key } },
+  );
+}
+
+/** `POST /api/dictation/texts/:textId/confirm`: запись выбранного варианта. */
+export async function confirmDictationTextViaApi(
+  client: ApiClient,
+  textId: string,
+  input: DictationTextConfirmRequest,
+  key: string = randomUUID(),
+): Promise<DictationTextConfirmResponse> {
+  return client.post<DictationTextConfirmResponse>(
+    `/api/dictation/texts/${textId}/confirm`,
+    {
+      variant: input.variant,
+      ...(input.chapterId === undefined ? {} : { chapterId: input.chapterId }),
+    },
+    { headers: { "Idempotency-Key": key } },
+  );
 }
 
 /** `POST /api/dictation/text` под новым ключом идемпотентности. */
