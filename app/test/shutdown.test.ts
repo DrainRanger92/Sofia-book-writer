@@ -206,6 +206,35 @@ describe("shutdown", () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  it("останавливает очередь форматирования до закрытия пула", async () => {
+    const exits: number[] = [];
+    const order: string[] = [];
+    const stop = vi.fn(async () => {
+      order.push("queue");
+    });
+
+    shutdown(
+      { server: {} as Server, pool: {} as Pool, formattingQueue: { stop } },
+      fakeLogger(),
+      "SIGTERM",
+      {
+        exit: (code) => exits.push(code),
+        closeServer: async () => {
+          order.push("server");
+        },
+        closePool: async () => {
+          order.push("pool");
+        },
+      },
+    );
+
+    await vi.waitFor(() => {
+      expect(exits).toEqual([0]);
+    });
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(order.indexOf("queue")).toBeLessThan(order.indexOf("pool"));
+  });
+
   it("ошибка закрытия пула даёт код 1", async () => {
     const exits: number[] = [];
     const logger = fakeLogger();

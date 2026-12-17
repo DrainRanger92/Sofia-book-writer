@@ -508,3 +508,212 @@ export const exportResponseSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type ExportResponse = z.output<typeof exportResponseSchema>;
+
+/**
+ * Не подтверждённые голосовые тексты и черновики (specs/007-dictation-drafts/
+ * plan.md §6.2).
+ *
+ * Список отдаёт только превью (первые 200 символов), состояние, этап
+ * форматирования и цель; полный `rawText`/`formattedText` доступен лишь в
+ * деталях владельца. Владелец в схемах отсутствует: он берётся из проверенной
+ * подписи `initData` на HTTP-границе, а не из тела или query.
+ */
+export const DICTATION_TEXT_PREVIEW_LENGTH = 200;
+export const DICTATION_TEXT_ID_MESSAGE = "Некорректный идентификатор текста.";
+export const DICTATION_TEXT_CHAPTER_ID_MESSAGE =
+  "Некорректный идентификатор главы.";
+export const DICTATION_TEXT_VARIANT_MESSAGE =
+  "Выберите вариант текста: исходный или отформатированный.";
+export const DICTATION_FORMAT_NOT_READY_MESSAGE =
+  "Отформатированный текст ещё не готов.";
+
+/** Состояние записи: не подтверждённый текст или черновик. */
+export const dictationTextStateSchema = z.enum(["unconfirmed", "draft"]);
+
+export type ApiDictationTextState = z.output<typeof dictationTextStateSchema>;
+
+/** Этап фонового форматирования записи. */
+export const dictationFormatStatusSchema = z.enum([
+  "idle",
+  "queued",
+  "running",
+  "ready",
+  "failed",
+]);
+
+export type ApiDictationFormatStatus = z.output<
+  typeof dictationFormatStatusSchema
+>;
+
+/** Вариант текста, который автор подтверждает к записи в главу. */
+export const dictationTextVariantSchema = z.enum(["raw", "formatted"], {
+  error: DICTATION_TEXT_VARIANT_MESSAGE,
+});
+
+export type ApiDictationTextVariant = z.output<
+  typeof dictationTextVariantSchema
+>;
+
+/** Параметр пути `:textId`: невалидный UUID — `400 validation_error`. */
+export const dictationTextIdParamSchema = z
+  .string({ error: DICTATION_TEXT_ID_MESSAGE })
+  .uuid(DICTATION_TEXT_ID_MESSAGE);
+
+/**
+ * Целевая книга и глава записи (на момент диктовки). `null` — цели нет или
+ * глава/книга удалена: подтверждение без явной главы сохранит текст черновиком.
+ */
+export const dictationTextTargetSchema = z.object({
+  bookId: z.string().uuid(),
+  bookTitle: z.string().min(1),
+  chapterId: z.string().uuid(),
+  chapterTitle: z.string().min(1),
+});
+
+export type DictationTextTarget = z.output<typeof dictationTextTargetSchema>;
+
+/** Элемент списка: превью вместо полного текста, без `ownerId` и служебных полей. */
+export const dictationTextListItemSchema = z.object({
+  id: z.string().uuid(),
+  state: dictationTextStateSchema,
+  formatStatus: dictationFormatStatusSchema,
+  preview: z.string(),
+  hasFormatted: z.boolean(),
+  target: dictationTextTargetSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type DictationTextListItem = z.output<typeof dictationTextListItemSchema>;
+
+/** Детали записи владельца: полный сырой и, если готов, отформатированный текст. */
+export const dictationTextDetailSchema = z.object({
+  id: z.string().uuid(),
+  state: dictationTextStateSchema,
+  formatStatus: dictationFormatStatusSchema,
+  rawText: z.string(),
+  formattedText: z.string().nullable(),
+  target: dictationTextTargetSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export type DictationTextDetail = z.output<typeof dictationTextDetailSchema>;
+
+/** `GET /api/dictation/texts`: активные записи владельца, новые первыми. */
+export const dictationTextsListResponseSchema = z.object({
+  items: z.array(dictationTextListItemSchema),
+});
+
+export type DictationTextsListResponse = z.output<
+  typeof dictationTextsListResponseSchema
+>;
+
+/** `GET /api/dictation/texts/:textId` и ответы действий с одним текстом. */
+export const dictationTextDetailResponseSchema = z.object({
+  text: dictationTextDetailSchema,
+});
+
+export type DictationTextDetailResponse = z.output<
+  typeof dictationTextDetailResponseSchema
+>;
+
+/**
+ * `POST /api/dictation/texts/:textId/format`: тела нет, запрос пустой.
+ * Повтор после `failed`/`ready` снова ставит задачу, `queued`/`running`
+ * возвращается без второй задачи.
+ */
+export const dictationTextFormatRequestSchema = z.object(
+  {},
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type DictationTextFormatRequest = z.output<
+  typeof dictationTextFormatRequestSchema
+>;
+
+/** Ответ постановки форматирования: `202 { text }`. */
+export const dictationTextFormatResponseSchema = dictationTextDetailResponseSchema;
+
+export type DictationTextFormatResponse = DictationTextDetailResponse;
+
+/** `POST /api/dictation/texts/:textId/draft`: `200 { text }` с `state = draft`. */
+export const dictationTextDraftResponseSchema = dictationTextDetailResponseSchema;
+
+export type DictationTextDraftResponse = DictationTextDetailResponse;
+
+/** `POST /api/dictation/texts/:textId/confirm`: вариант и необязательная глава. */
+export const dictationTextConfirmRequestSchema = z.object(
+  {
+    variant: dictationTextVariantSchema,
+    chapterId: z
+      .string({ error: DICTATION_TEXT_CHAPTER_ID_MESSAGE })
+      .uuid(DICTATION_TEXT_CHAPTER_ID_MESSAGE)
+      .optional(),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type DictationTextConfirmRequest = z.output<
+  typeof dictationTextConfirmRequestSchema
+>;
+
+/** Подтверждение дописало выбранный вариант в главу владельца. */
+export const dictationTextConfirmAppendedResponseSchema = z.object({
+  kind: z.literal("appended"),
+  textId: z.string().uuid(),
+  chapter: apiChapterTextSchema,
+  addedWords: z.number().int().nonnegative(),
+});
+
+export type DictationTextConfirmAppendedResponse = z.output<
+  typeof dictationTextConfirmAppendedResponseSchema
+>;
+
+/** Целевой главы нет или она удалена: текст сохранён черновиком. */
+export const dictationTextConfirmDraftSavedResponseSchema = z.object({
+  kind: z.literal("draft_saved"),
+  textId: z.string().uuid(),
+  text: dictationTextDetailSchema,
+  message: z.string().min(1),
+});
+
+export type DictationTextConfirmDraftSavedResponse = z.output<
+  typeof dictationTextConfirmDraftSavedResponseSchema
+>;
+
+/** Ответ подтверждения: `appended` или `draft_saved`. */
+export const dictationTextConfirmResponseSchema = z.discriminatedUnion("kind", [
+  dictationTextConfirmAppendedResponseSchema,
+  dictationTextConfirmDraftSavedResponseSchema,
+]);
+
+export type DictationTextConfirmResponse = z.output<
+  typeof dictationTextConfirmResponseSchema
+>;
+
+/** Машинные коды ошибок новых маршрутов (текст — русский, без деталей). */
+export const dictationTextErrorCodeSchema = z.enum([
+  "validation_error",
+  "not_found",
+  "format_not_ready",
+  "chapter_busy",
+  "empty_result",
+  "tma_unavailable",
+]);
+
+export type DictationTextErrorCode = z.output<
+  typeof dictationTextErrorCodeSchema
+>;
+
+/** Единый конверт ошибки API для маршрутов текстов и черновиков. */
+export const dictationTextErrorResponseSchema = z.object({
+  error: z.object({
+    code: dictationTextErrorCodeSchema,
+    message: z.string().min(1),
+  }),
+});
+
+export type DictationTextErrorResponse = z.output<
+  typeof dictationTextErrorResponseSchema
+>;

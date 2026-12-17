@@ -16,8 +16,10 @@ import type { AuthorService } from "../../services/authors.js";
 import type { BookService } from "../../services/books.js";
 import type { ChapterService } from "../../services/chapters.js";
 import type { DictationService } from "../../services/dictation.js";
+import type { DictationTextService } from "../../services/dictation-texts.js";
 import type { EditService } from "../../services/edits.js";
 import type { ExportService } from "../../services/export.js";
+import type { FormattingQueue } from "../../services/formatting-queue.js";
 import { createIdempotencyService } from "../../services/idempotency.js";
 import type { SessionService } from "../../services/session.js";
 import {
@@ -52,6 +54,7 @@ import {
 import { createBookRoutes } from "./handlers/books.js";
 import { createChapterRoutes } from "./handlers/chapters.js";
 import { createDictationRoutes } from "./handlers/dictation.js";
+import { createDictationTextRoutes } from "./handlers/dictation-texts.js";
 import { createEditRoutes } from "./handlers/edits.js";
 import { createExportRoutes } from "./handlers/export.js";
 import { createSessionHandler } from "./handlers/session.js";
@@ -85,6 +88,10 @@ export interface ApiDependencies {
   chapters?: ChapterService;
   /** Диктовка (T-010); без неё маршруты диктовки отвечают 503. */
   dictation?: DictationService;
+  /** Не подтверждённые тексты и черновики (T-004 спеки 007). */
+  dictationTexts?: DictationTextService;
+  /** Фоновая очередь форматирования: будит воркер после постановки задачи. */
+  formattingQueue?: FormattingQueue;
   /** Правки (T-011); без сервиса маршруты правок отвечают 503. */
   edits?: EditService;
   /** Экспорт (T-013); без сервиса маршрут экспорта отвечает 503. */
@@ -155,7 +162,8 @@ type RouteMatch =
 
 /**
  * Роуты API: сессия (T-001), книги (T-003), главы (T-004, текст главы — T-005),
- * диктовка (T-010), предпросмотр правки (T-011) и экспорт (T-013).
+ * диктовка (T-010), не подтверждённые тексты и черновики (007/T-004),
+ * предпросмотр правки (T-011) и экспорт (T-013).
  * Тесты подменяют таблицу целиком через `deps.routes`, чтобы проверить механизм
  * идемпотентности независимо от обработчиков.
  */
@@ -172,6 +180,13 @@ function createRoutes(deps: ApiDependencies): ApiRoute[] {
     ...createBookRoutes({ books: deps.books }),
     ...createChapterRoutes({ chapters: deps.chapters, books: deps.books }),
     ...createDictationRoutes({ dictation: deps.dictation }),
+    ...createDictationTextRoutes({
+      dictationTexts: deps.dictationTexts,
+      ...(deps.chapters === undefined ? {} : { chapters: deps.chapters }),
+      ...(deps.formattingQueue === undefined
+        ? {}
+        : { formattingQueue: deps.formattingQueue }),
+    }),
     ...createEditRoutes({ edits: deps.edits }),
     ...createExportRoutes({ exporter: deps.exporter, logger: deps.logger }),
   ];
@@ -226,6 +241,16 @@ export async function handleApiRequest(
     });
 
     const result = await dispatchRoute(deps, match.route, match.params, request, url, identity, now);
+    if (result.status === 204) {
+      // `204` отдаётся без тела и без `content-type`: JSON-конверт не нужен.
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      response.writeHead(204, { "cache-control": "no-store" });
+      response.end();
+      return;
+    }
     sendJson(response, result.status, result.body);
     return;
   } catch (error) {

@@ -2,7 +2,8 @@
  * HTTP-механизм идемпотентности (specs/003-tma/plan.md §4.4).
  *
  * `Idempotency-Key` обязателен для создающих операций: книги, главы, текстовой
- * и голосовой диктовки, предложения правки и экспорта — список ниже. Ключ
+ * и голосовой диктовки, действий с не подтверждёнными текстами (форматирование,
+ * черновик, подтверждение), предложения правки и экспорта — список ниже. Ключ
  * проверяется до резервирования и до создания автора: отсутствующий или
  * невалидный UUID даёт `400 validation_error` без side-effect.
  *
@@ -54,6 +55,9 @@ export const IDEMPOTENT_ROUTES: readonly IdempotentRoute[] = [
   { method: "POST", pattern: "/api/books/:bookId/chapters" },
   { method: "POST", pattern: "/api/dictation/text" },
   { method: "POST", pattern: "/api/dictation/audio" },
+  { method: "POST", pattern: "/api/dictation/texts/:textId/format" },
+  { method: "POST", pattern: "/api/dictation/texts/:textId/draft" },
+  { method: "POST", pattern: "/api/dictation/texts/:textId/confirm" },
   { method: "POST", pattern: "/api/edits/text" },
   { method: "POST", pattern: "/api/edits/audio" },
   { method: "POST", pattern: "/api/export" },

@@ -23,8 +23,10 @@ import { createAudioService } from "./services/audio.js";
 import { createBookService } from "./services/books.js";
 import { createChapterService } from "./services/chapters.js";
 import { createDictationService } from "./services/dictation.js";
+import { createDictationTextService } from "./services/dictation-texts.js";
 import { createEditService } from "./services/edits.js";
 import { createExportService } from "./services/export.js";
+import { createFormattingQueue } from "./services/formatting-queue.js";
 import { createIntakeService } from "./services/intake.js";
 import {
   createRetentionService,
@@ -183,6 +185,29 @@ export async function main(): Promise<void> {
           transactions,
           logger,
         });
+  // Не подтверждённые тексты и черновики (T-002…T-004 спеки 007): очередь
+  // форматирования и сервис поверх тех же репозиториев и LLM. В health-only
+  // репозиториев нет — ни очередь, ни сервис не создаются.
+  const formattingQueue =
+    repositories === undefined || chapters === undefined
+      ? undefined
+      : createFormattingQueue({
+          texts: repositories.dictationTexts,
+          queue: repositories.dictationTextQueue,
+          llm,
+          logger,
+        });
+  const apiDictationTexts =
+    repositories === undefined || chapters === undefined
+      ? undefined
+      : createDictationTextService({
+          texts: repositories.dictationTexts,
+          chapters,
+          logger,
+          ...(formattingQueue === undefined
+            ? {}
+            : { onFormatRequested: () => formattingQueue.wake() }),
+        });
   const readiness =
     pool === undefined ? createUnavailableReadiness() : createDatabaseReadiness(pool);
   // Экспорт TMA (T-013): отдельный `ExportService` с доставкой в личный чат
@@ -213,6 +238,10 @@ export async function main(): Promise<void> {
       ...(books === undefined ? {} : { books }),
       ...(chapters === undefined ? {} : { chapters }),
       ...(apiDictation === undefined ? {} : { dictation: apiDictation }),
+      ...(apiDictationTexts === undefined
+        ? {}
+        : { dictationTexts: apiDictationTexts }),
+      ...(formattingQueue === undefined ? {} : { formattingQueue }),
       ...(apiEdits === undefined ? {} : { edits: apiEdits }),
       ...(apiExporter === undefined ? {} : { exporter: apiExporter }),
       ...(repositories === undefined ? {} : { apiRequests: repositories.apiRequests }),
@@ -242,6 +271,12 @@ export async function main(): Promise<void> {
       }),
       logger,
     });
+  }
+
+  // Очередь форматирования запускается после миграций и HTTP-сервера; её
+  // `stop()` входит в `shutdown` до закрытия пула.
+  if (formattingQueue !== undefined) {
+    await formattingQueue.start();
   }
 
   // Long polling запускается только когда есть и токен, и база с применёнными
@@ -310,6 +345,7 @@ export async function main(): Promise<void> {
     pool,
     ...(bot === undefined ? {} : { bot }),
     ...(retention === undefined ? {} : { retention }),
+    ...(formattingQueue === undefined ? {} : { formattingQueue }),
   };
 
   process.once("SIGTERM", () => shutdown(target, logger, "SIGTERM"));

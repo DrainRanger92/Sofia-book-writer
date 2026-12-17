@@ -20,6 +20,7 @@ const TABLES = [
   "books",
   "chapters",
   "dictation_runs",
+  "dictation_texts",
   "edits",
   "fragments",
   "pending_dictations",
@@ -32,6 +33,7 @@ const MIGRATION_VERSIONS = [
   "002_dictation_download_ms",
   "003_api_requests",
   "004_chapter_positions",
+  "005_dictation_texts",
 ];
 
 /** Миграции, предшествующие отчёту по дублям позиций глав (T-033). */
@@ -112,6 +114,27 @@ const COLUMNS: Record<(typeof TABLES)[number], string[]> = {
     "total_ms",
     "status",
     "created_at",
+  ],
+  dictation_texts: [
+    "id",
+    "owner_id",
+    "target_book_id",
+    "target_chapter_id",
+    "raw_text",
+    "formatted_text",
+    "state",
+    "format_status",
+    "format_attempts",
+    "format_requested_at",
+    "format_started_at",
+    "format_finished_at",
+    "created_at",
+    "updated_at",
+    "confirmed_at",
+    "confirmed_chapter_id",
+    "confirmed_variant",
+    "confirmed_added_words",
+    "deleted_at",
   ],
   schema_migrations: ["version", "applied_at"],
 };
@@ -547,7 +570,7 @@ describe("миграции", () => {
     const second = await insertChapter(pool, bookId, 1);
 
     const applied = await runMigrations(pool);
-    expect(applied.applied).toEqual(["004_chapter_positions"]);
+    expect(applied.applied).toEqual(["004_chapter_positions", "005_dictation_texts"]);
 
     const kept = await pool.query<{ id: string; position: number }>(
       "select id, position from chapters where book_id = $1 order by position",
@@ -559,6 +582,273 @@ describe("миграции", () => {
     ]);
     await expect(insertChapter(pool, bookId, 0)).rejects.toThrow();
     await expect(insertChapter(pool, bookId, 2)).resolves.toEqual(expect.any(String));
+  });
+
+  async function migrateBeforeDictationTexts(
+    pool: TestDatabase["pool"],
+  ): Promise<string[]> {
+    const dir = await mkdtemp(join(tmpdir(), "sofia-pre-dictation-texts-"));
+    tempDirs.push(dir);
+    for (const filename of [
+      "001_init.sql",
+      "002_dictation_download_ms.sql",
+      "003_api_requests.sql",
+      "004_chapter_positions.sql",
+    ]) {
+      await copyFile(join(defaultMigrationsDir(), filename), join(dir, filename));
+    }
+    const result = await runMigrations(pool, { migrationsDir: dir });
+    expect(result.applied).toEqual([
+      "001_init",
+      "002_dictation_download_ms",
+      "003_api_requests",
+      "004_chapter_positions",
+    ]);
+    return result.applied;
+  }
+
+  it("dictation_texts: поля, значения по умолчанию, CHECK и индексы без партиальности", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 810_000_001);
+
+    const columns = await pool.query<{ column_name: string }>(
+      "select column_name from information_schema.columns where table_name = $1",
+      ["dictation_texts"],
+    );
+    const names = columns.rows.map((row) => row.column_name);
+    expect(names).not.toContain("expires_at");
+    expect(names.sort()).toEqual([...COLUMNS.dictation_texts].sort());
+
+    const inserted = await pool.query<{
+      state: string;
+      format_status: string;
+      format_attempts: number;
+    }>(
+      `insert into dictation_texts (id, owner_id, raw_text)
+       values ($1, $2, $3)
+       returning state, format_status, format_attempts`,
+      [randomUUID(), ownerId, "сырой текст"],
+    );
+    expect(inserted.rows[0]).toEqual({
+      state: "unconfirmed",
+      format_status: "idle",
+      format_attempts: 0,
+    });
+
+    for (const sql of [
+      `insert into dictation_texts (id, owner_id, raw_text, state)
+       values ($1, $2, 'т', 'confirmed')`,
+      `insert into dictation_texts (id, owner_id, raw_text, format_status)
+       values ($1, $2, 'т', 'done')`,
+      `insert into dictation_texts (id, owner_id, raw_text, confirmed_variant)
+       values ($1, $2, 'т', 'other')`,
+    ]) {
+      await expect(pool.query(sql, [randomUUID(), ownerId])).rejects.toThrow();
+    }
+    for (const [variant, state, status] of [
+      ["raw", "draft", "queued"],
+      ["formatted", "unconfirmed", "ready"],
+    ] as const) {
+      await expect(
+        pool.query(
+          `insert into dictation_texts
+             (id, owner_id, raw_text, confirmed_variant, state, format_status)
+           values ($1, $2, 'т', $3, $4, $5)`,
+          [randomUUID(), ownerId, variant, state, status],
+        ),
+      ).resolves.toBeDefined();
+    }
+
+    const indices = database!.db.public.getTable("dictation_texts").listIndices();
+    expect(indices).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "dictation_texts_owner_created_idx",
+          expressions: ["owner_id", "created_at"],
+          unique: false,
+        }),
+        expect.objectContaining({
+          name: "dictation_texts_format_status_idx",
+          expressions: ["format_status", "format_requested_at"],
+          unique: false,
+        }),
+      ]),
+    );
+
+    const migration = (await loadMigrations(defaultMigrationsDir())).find(
+      (entry) => entry.version === "005_dictation_texts",
+    );
+    expect(migration).toBeDefined();
+    const indexStatements = migration!.sql.match(/create index[\s\S]*?;/gi) ?? [];
+    expect(indexStatements).toHaveLength(2);
+    for (const statement of indexStatements) {
+      // Партиальные индексы (`where ...`) не поддерживаются одинаково в pg-mem.
+      expect(statement).not.toMatch(/\bwhere\b/i);
+    }
+    expect(migration!.sql).toMatch(
+      /create index if not exists dictation_texts_owner_created_idx\s+on dictation_texts \(owner_id, created_at desc\)/,
+    );
+    expect(migration!.sql).toMatch(
+      /create index if not exists dictation_texts_format_status_idx\s+on dictation_texts \(format_status, format_requested_at\)/,
+    );
+  });
+
+  it("dictation_texts: owner каскадно удаляется, цель книги/главы сбрасывается в null", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 810_000_002);
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+    const textId = randomUUID();
+
+    await pool.query(
+      `insert into dictation_texts
+         (id, owner_id, target_book_id, target_chapter_id, raw_text)
+       values ($1, $2, $3, $4, $5)`,
+      [textId, ownerId, bookId, chapterId, "текст"],
+    );
+
+    await pool.query("delete from chapters where id = $1", [chapterId]);
+    let row = await pool.query<{
+      target_book_id: string | null;
+      target_chapter_id: string | null;
+      deleted_at: Date | string | null;
+    }>(
+      "select target_book_id, target_chapter_id, deleted_at from dictation_texts where id = $1",
+      [textId],
+    );
+    expect(row.rows[0]?.target_book_id).toBe(bookId);
+    expect(row.rows[0]?.target_chapter_id).toBeNull();
+    expect(row.rows[0]?.deleted_at).toBeNull();
+
+    await pool.query("delete from books where id = $1", [bookId]);
+    row = await pool.query(
+      "select target_book_id, target_chapter_id, deleted_at from dictation_texts where id = $1",
+      [textId],
+    );
+    expect(row.rows[0]?.target_book_id).toBeNull();
+    expect(row.rows[0]?.target_chapter_id).toBeNull();
+
+    await pool.query("delete from authors where id = $1", [ownerId]);
+    const remaining = await pool.query<{ n: number }>(
+      "select count(*)::int as n from dictation_texts where id = $1",
+      [textId],
+    );
+    expect(remaining.rows[0]?.n).toBe(0);
+
+    await expect(
+      pool.query(
+        "insert into dictation_texts (id, owner_id, raw_text) values ($1, $2, 'т')",
+        [randomUUID(), randomUUID()],
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("миграция 005 идемпотентна при повторном применении и не теряет данные", async () => {
+    const pool = database!.pool;
+    await runMigrations(pool);
+    const ownerId = await insertAuthor(pool, 810_000_003);
+    const textId = randomUUID();
+    await pool.query(
+      "insert into dictation_texts (id, owner_id, raw_text) values ($1, $2, $3)",
+      [textId, ownerId, "сохранённый текст"],
+    );
+
+    const migration = (await loadMigrations(defaultMigrationsDir())).find(
+      (entry) => entry.version === "005_dictation_texts",
+    );
+    expect(migration).toBeDefined();
+    await expect(pool.query(migration!.sql)).resolves.toBeDefined();
+
+    const rows = await pool.query<{ raw_text: string }>(
+      "select raw_text from dictation_texts where id = $1",
+      [textId],
+    );
+    expect(rows.rows.map((row) => row.raw_text)).toEqual(["сохранённый текст"]);
+    const indices = database!.db.public.getTable("dictation_texts").listIndices();
+    expect(indices.map((index) => index.name)).toEqual(
+      expect.arrayContaining([
+        "dictation_texts_owner_created_idx",
+        "dictation_texts_format_status_idx",
+      ]),
+    );
+  });
+
+  it("миграция 005 аддитивна и не меняет старые таблицы и их данные", async () => {
+    const pool = database!.pool;
+    const preVersions = await migrateBeforeDictationTexts(pool);
+    const ownerId = await insertAuthor(pool, 810_000_004);
+    const bookId = await insertBook(pool, ownerId);
+    const chapterId = await insertChapter(pool, bookId);
+    await pool.query(
+      `insert into audio_files (id, author_id, path, duration_sec, expires_at)
+       values ($1, $2, 'data/audio/old.ogg', 30, now() + interval '24 hours')`,
+      [randomUUID(), ownerId],
+    );
+    await pool.query(
+      "insert into fragments (id, chapter_id, source, text) values ($1, $2, 'voice', $3)",
+      [randomUUID(), chapterId, "старый фрагмент"],
+    );
+    await pool.query(
+      `insert into pending_dictations (id, author_id, text, expires_at)
+       values ($1, $2, $3, now() + interval '1 hour')`,
+      [randomUUID(), ownerId, "старый pending"],
+    );
+    await pool.query(
+      `insert into dictation_runs (id, author_id, total_ms, status)
+       values ($1, $2, 10, 'ok')`,
+      [randomUUID(), ownerId],
+    );
+
+    const oldTables = TABLES.filter((table) => table !== "dictation_texts");
+    const dataTables = oldTables.filter((table) => table !== "schema_migrations");
+    const columnsBefore = new Map<string, string[]>();
+    for (const table of oldTables) {
+      const result = await pool.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_name = $1",
+        [table],
+      );
+      columnsBefore.set(
+        table,
+        result.rows.map((row) => row.column_name).sort(),
+      );
+    }
+    const countsBefore = new Map<string, number>();
+    for (const table of dataTables) {
+      const result = await pool.query<{ n: number }>(
+        `select count(*)::int as n from ${table}`,
+      );
+      countsBefore.set(table, result.rows[0]?.n ?? 0);
+    }
+
+    const applied = await runMigrations(pool);
+    expect(applied.applied).toEqual(["005_dictation_texts"]);
+    expect(applied.skipped).toEqual(preVersions);
+
+    for (const table of oldTables) {
+      const columns = await pool.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_name = $1",
+        [table],
+      );
+      expect(
+        columns.rows.map((row) => row.column_name).sort(),
+        `колонки ${table} не изменились`,
+      ).toEqual(columnsBefore.get(table));
+    }
+    for (const table of dataTables) {
+      const count = await pool.query<{ n: number }>(
+        `select count(*)::int as n from ${table}`,
+      );
+      expect(count.rows[0]?.n, `данные ${table} не изменились`).toBe(
+        countsBefore.get(table),
+      );
+    }
+    const fragment = await pool.query<{ text: string }>(
+      "select text from fragments where chapter_id = $1",
+      [chapterId],
+    );
+    expect(fragment.rows[0]?.text).toBe("старый фрагмент");
   });
 
   it("падающая миграция не записывает версию", async () => {

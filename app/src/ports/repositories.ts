@@ -20,6 +20,11 @@ import type {
   NewPendingDictation,
   PendingDictation,
 } from "../domain/dictation.js";
+import type {
+  DictationText,
+  DictationTextConfirmation,
+  NewDictationText,
+} from "../domain/dictation-texts.js";
 import type { Author, AuthorProfile, Book, Chapter, Edit, EditPlan } from "../domain/types.js";
 import type { SqlExecutor } from "./transaction.js";
 
@@ -429,4 +434,140 @@ export interface PendingDictationRepository {
    * выбора, и повторять уведомление не нужно.
    */
   deleteExpired(ownerId: string, now: Date): Promise<number>;
+}
+
+/**
+ * Не подтверждённые голосовые тексты и черновики (`dictation_texts`).
+ * Владелец — `ownerId` первым аргументом каждого метода: чужая запись не
+ * читается и не изменяется, а чтения «по одному id» без владельца в контракте
+ * нет. Подтверждённые и удалённые записи остаются tombstone-строками, но в
+ * `listActive` не попадают.
+ *
+ * Условные `update ... where` не дают двум параллельным запросам дважды
+ * захватить задачу форматирования (`queued -> running`) или подтверждение
+ * (`confirmed_at is null`), а завершение форматирования не перезаписывает
+ * удалённую или подтверждённую запись.
+ */
+export interface DictationTextRepository {
+  /** Создаёт не подтверждённый текст в состоянии `unconfirmed`/`idle`. */
+  create(ownerId: string, input: NewDictationText): Promise<DictationText>;
+  /** Активные (не подтверждённые и не удалённые) записи владельца, новые первыми. */
+  listActive(ownerId: string): Promise<DictationText[]>;
+  /**
+   * Запись владельца, включая подтверждённые и удалённые tombstone-строки.
+   * `null` — записи нет или она чужая, без раскрытия деталей.
+   */
+  findById(ownerId: string, textId: string): Promise<DictationText | null>;
+  /**
+   * Переводит активную запись в `draft`, не сбрасывая `formatted_text` и этап
+   * форматирования. `null` — записи нет, она чужая, подтверждена или удалена.
+   */
+  markDraft(
+    ownerId: string,
+    textId: string,
+    updatedAt: Date,
+  ): Promise<DictationText | null>;
+  /**
+   * Идемпотентно ставит форматирование: `idle|failed|ready -> queued`.
+   * Повтор для `queued`/`running` возвращает текущую запись без второй задачи;
+   * `null` — запись не активна или чужая. `raw_text` не меняется.
+   */
+  requestFormat(
+    ownerId: string,
+    textId: string,
+    requestedAt: Date,
+  ): Promise<DictationText | null>;
+  /**
+   * Захватывает задачу форматирования `queued -> running` с увеличением
+   * `format_attempts` и записью `format_started_at`. `null` — задача уже
+   * захвачена другим тиком/вызовом, запись не активна или чужая.
+   */
+  claimFormatTask(
+    ownerId: string,
+    textId: string,
+    startedAt: Date,
+  ): Promise<DictationText | null>;
+  /** Завершает захваченную задачу `running -> ready`, сохраняя `formatted_text`. */
+  finishFormatReady(
+    ownerId: string,
+    textId: string,
+    formattedText: string,
+    finishedAt: Date,
+  ): Promise<DictationText | null>;
+  /** Завершает захваченную задачу `running -> failed`; сырой текст сохраняется. */
+  finishFormatFailed(
+    ownerId: string,
+    textId: string,
+    finishedAt: Date,
+  ): Promise<DictationText | null>;
+  /**
+   * Возвращает захваченную, но не завершённую задачу `running -> queued`
+   * (например, после перезапуска или истечения аренды). `null` — запись не
+   * была в `running` или уже не активна.
+   */
+  requeueFormatTask(
+    ownerId: string,
+    textId: string,
+    updatedAt: Date,
+  ): Promise<DictationText | null>;
+  /**
+   * Атомарно захватывает активную запись для подтверждения (`confirmed_at`
+   * становится отметкой захвата). `null` — запись чужая, удалена, уже
+   * подтверждена или захвачена параллельным запросом.
+   */
+  claimConfirmation(
+    ownerId: string,
+    textId: string,
+    claimedAt: Date,
+    executor?: SqlExecutor,
+  ): Promise<DictationText | null>;
+  /**
+   * Освобождает захват подтверждения после сбоя записи в главу (например,
+   * `ChapterBusyError`): текст и активность записи сохраняются, повтор возможен.
+   */
+  releaseConfirmation(
+    ownerId: string,
+    textId: string,
+    claimedAt: Date,
+    releasedAt: Date,
+  ): Promise<boolean>;
+  /**
+   * Фиксирует успешное подтверждение: сохраняет `confirmed_at`,
+   * `confirmed_chapter_id`, `confirmed_variant`, `confirmed_added_words` и
+   * очищает оба текста. Условие по `claimedAt` не даёт двум запросам записать
+   * результат дважды. `null` — захват потерян или запись удалена.
+   */
+  completeConfirmation(
+    ownerId: string,
+    textId: string,
+    claimedAt: Date,
+    result: DictationTextConfirmation,
+    executor?: SqlExecutor,
+  ): Promise<DictationText | null>;
+  /**
+   * Мягко удаляет запись владельца, очищая `raw_text` и `formatted_text`.
+   * `true` — своя запись удалена или уже была удалена (повтор безопасен);
+   * `false` — записи нет или она чужая.
+   */
+  softDelete(
+    ownerId: string,
+    textId: string,
+    deletedAt: Date,
+  ): Promise<boolean>;
+}
+
+/**
+ * Системная очередь форматирования. Как и retention-репозитории, работает без
+ * `ownerId`: воркер в процессе обслуживает задачи всех авторов сразу, а
+ * возврат `running` в `queued` нужен после перезапуска приложения.
+ */
+export interface DictationTextQueueRepository {
+  /** Задачи в статусе `queued` в порядке постановки (не больше `limit`). */
+  listQueued(limit?: number): Promise<DictationText[]>;
+  /**
+   * Возвращает зависшие задачи `running -> queued`. Без `staleBefore` —
+   * все активные `running` (старт приложения); с ним — только начатые не
+   * позже `staleBefore` (истёкшая аренда). Возвращает число строк.
+   */
+  requeueRunning(now: Date, staleBefore?: Date): Promise<number>;
 }

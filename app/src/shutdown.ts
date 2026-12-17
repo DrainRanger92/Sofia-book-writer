@@ -15,6 +15,8 @@ export interface ShutdownTarget {
   bot?: { stop(): Promise<void> };
   /** Часовая очистка аудио; без базы таймера нет. */
   retention?: { stop(): void };
+  /** Фоновая очередь форматирования; без базы/LLM очереди нет. */
+  formattingQueue?: { stop(): void | Promise<void> };
 }
 
 export interface ShutdownOptions {
@@ -60,13 +62,38 @@ export function shutdown(
   }, options.timeoutMs ?? SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
 
+  // Очередь форматирования останавливаем до закрытия пула: воркер может
+  // дописывать результат текущей задачи в базу, таймер опроса снимается сразу.
+  let stopFormatting: Promise<void> = Promise.resolve();
+  if (target.formattingQueue !== undefined) {
+    try {
+      stopFormatting = Promise.resolve(target.formattingQueue.stop()).catch(
+        (error: unknown) => {
+          logger.warn("не удалось остановить очередь форматирования", {
+            status: "formatting-queue-stop-failed",
+            reason: describeError(error),
+          });
+        },
+      );
+    } catch (error) {
+      logger.warn("не удалось остановить очередь форматирования", {
+        status: "formatting-queue-stop-failed",
+        reason: describeError(error),
+      });
+    }
+  }
+
+  const pool = target.pool;
   const closeDatabase =
-    target.pool === undefined ? Promise.resolve() : closePoolImpl(target.pool);
+    pool === undefined
+      ? Promise.resolve()
+      : stopFormatting.then(() => closePoolImpl(pool));
   const stopBot = target.bot === undefined ? Promise.resolve() : target.bot.stop();
   void Promise.allSettled([
     closeServerImpl(target.server),
     closeDatabase,
     stopBot,
+    stopFormatting,
   ]).then((results) => {
     clearTimeout(forceExit);
     const failure = results.find((result) => result.status === "rejected");

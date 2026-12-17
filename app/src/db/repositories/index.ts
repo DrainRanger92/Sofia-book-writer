@@ -6,6 +6,8 @@ import type {
   BookRepository,
   ChapterRepository,
   DictationRunRepository,
+  DictationTextQueueRepository,
+  DictationTextRepository,
   EditRepository,
   FragmentRepository,
   PendingDictationRepository,
@@ -28,6 +30,10 @@ import {
   createDictationRunRepository,
   createFragmentRepository,
 } from "./dictation.js";
+import {
+  createDictationTextQueueRepository,
+  createDictationTextRepository,
+} from "./dictation-texts.js";
 import { createPendingDictationRepository } from "./pending-dictations.js";
 
 export interface Repositories {
@@ -38,6 +44,8 @@ export interface Repositories {
   fragments: FragmentRepository;
   dictationRuns: DictationRunRepository;
   pendingDictations: PendingDictationRepository;
+  dictationTexts: DictationTextRepository;
+  dictationTextQueue: DictationTextQueueRepository;
   edits: EditRepository;
   retention: RetentionRepository;
   apiRequests: ApiRequestRepository;
@@ -54,6 +62,8 @@ export function createRepositories(db: Queryable): Repositories {
     fragments: createFragmentRepository(db),
     dictationRuns: createDictationRunRepository(db),
     pendingDictations: createPendingDictationRepository(db),
+    dictationTexts: createDictationTextRepository(db),
+    dictationTextQueue: createDictationTextQueueRepository(db),
     edits: createEditRepository(db),
     retention: createRetentionRepository(db),
     apiRequests: createApiRequestRepository(db),

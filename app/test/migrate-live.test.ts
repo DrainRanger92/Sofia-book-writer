@@ -14,6 +14,7 @@ const TABLE_NAMES = [
   "books",
   "chapters",
   "dictation_runs",
+  "dictation_texts",
   "edits",
   "fragments",
   "pending_dictations",

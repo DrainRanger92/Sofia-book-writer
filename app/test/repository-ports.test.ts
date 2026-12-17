@@ -74,6 +74,41 @@ describe("порты репозиториев", () => {
     }
   });
 
+  it("у текстов диктовки ownerId — первый аргумент каждого метода", () => {
+    const methods = interfaceMethods("DictationTextRepository");
+    expect(methods.length).toBeGreaterThan(0);
+    for (const { method, firstParameter } of methods) {
+      expect(
+        firstParameter,
+        `DictationTextRepository.${method}: первым аргументом должен быть ownerId`,
+      ).toMatch(/^ownerId: string/);
+    }
+    expect(methods.map((entry) => entry.method)).toEqual(
+      expect.arrayContaining([
+        "create",
+        "listActive",
+        "findById",
+        "markDraft",
+        "requestFormat",
+        "claimFormatTask",
+        "finishFormatReady",
+        "finishFormatFailed",
+        "requeueFormatTask",
+        "claimConfirmation",
+        "releaseConfirmation",
+        "completeConfirmation",
+        "softDelete",
+      ]),
+    );
+  });
+
+  it("системная очередь форматирования не требует владельца", () => {
+    const methods = interfaceMethods("DictationTextQueueRepository");
+    expect(methods.map((entry) => entry.method)).toEqual(
+      expect.arrayContaining(["listQueued", "requeueRunning"]),
+    );
+  });
+
   it("у ключей идемпотентности authorId — первый аргумент, чтения без владельца нет", () => {
     const methods = interfaceMethods("ApiRequestRepository");
     expect(methods.length).toBeGreaterThan(0);

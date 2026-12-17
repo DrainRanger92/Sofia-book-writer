@@ -249,6 +249,76 @@ describe("очистка аудио по TTL (T-018)", () => {
     expect(await app.repositories.apiRequests.find(author.id, actualKey)).not.toBeNull();
   });
 
+  it("не удаляет dictation_texts и не затрагивает pending, фрагменты и метрики", async () => {
+    const author = await createAuthor(app, 930_007);
+    const book = await app.books.createBook(author.id, "Роман");
+    const added = await app.chapters.addChapter(author.id, { title: "Глава" });
+    if (added.kind !== "created") {
+      throw new Error(`глава не создана: ${added.kind}`);
+    }
+    const longAgo = new Date(current.getTime() - 365 * 24 * 60 * 60 * 1000);
+
+    await addAudio(author.id, "EXPIRED-AUDIO", 30);
+    const expiredKey = await addApiRequest(
+      author.id,
+      new Date(current.getTime() - 60_000),
+    );
+    const text = await app.repositories.dictationTexts.create(author.id, {
+      rawText: "бессрочный черновик",
+      targetBookId: book.id,
+      targetChapterId: added.chapter.id,
+      createdAt: longAgo,
+    });
+    await app.repositories.dictationTexts.requestFormat(author.id, text.id, longAgo);
+    const pendingId = randomUUID();
+    await app.database.pool.query(
+      `insert into pending_dictations (id, author_id, text, expires_at)
+       values ($1, $2, $3, $4)`,
+      [pendingId, author.id, "просроченный pending", new Date(current.getTime() - 60_000)],
+    );
+    const fragmentId = randomUUID();
+    await app.database.pool.query(
+      "insert into fragments (id, chapter_id, source, text) values ($1, $2, 'voice', $3)",
+      [fragmentId, added.chapter.id, "старый фрагмент"],
+    );
+    const runId = randomUUID();
+    await app.database.pool.query(
+      "insert into dictation_runs (id, author_id, total_ms, status) values ($1, $2, 10, 'ok')",
+      [runId, author.id],
+    );
+
+    expect(await retentionService().cleanup()).toEqual({ deleted: 1, failed: 0 });
+
+    // Очистка api_requests и TTL аудио сработали, но dictation_texts осталась.
+    expect(await app.repositories.apiRequests.find(author.id, expiredKey)).toBeNull();
+    const stored = await app.repositories.dictationTexts.findById(author.id, text.id);
+    expect(stored).toMatchObject({
+      id: text.id,
+      rawText: "бессрочный черновик",
+      state: "unconfirmed",
+      formatStatus: "queued",
+      formatRequestedAt: longAgo,
+      deletedAt: null,
+    });
+    await expect(app.repositories.dictationTexts.listActive(author.id)).resolves.toEqual([
+      stored,
+    ]);
+
+    // Прежние таблицы retention-очистка не трогает.
+    for (const [table, id] of [
+      ["pending_dictations", pendingId],
+      ["fragments", fragmentId],
+      ["dictation_runs", runId],
+    ] as const) {
+      const result = await app.database.pool.query<{ n: number }>(
+        `select count(*)::int as n from ${table} where id = $1`,
+        [id],
+      );
+      expect(result.rows[0]?.n, table).toBe(1);
+    }
+    expect(JSON.stringify(logger.entries)).not.toContain("бессрочный черновик");
+  });
+
   it("ошибка удаления одного ключа не останавливает остальные и не логирует ключ", async () => {
     const author = await createAuthor(app, 930_006);
     const brokenKey = await addApiRequest(
