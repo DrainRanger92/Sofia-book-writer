@@ -60,7 +60,7 @@ export function Field({
   };
 
   return (
-    <div className="field">
+    <div className={error ? "field field--invalid" : "field"}>
       <label className="field__label" htmlFor={id}>
         {label}
       </label>

@@ -15,14 +15,14 @@ export function Toast({ message, tone = "info", onClose }: ToastProps): ReactNod
   }
   return (
     <div
-      className={tone === "error" ? "toast toast--error" : "toast"}
+      className={tone === "error" ? "toast toast--error" : "toast toast--info"}
       role={tone === "error" ? "alert" : "status"}
     >
-      <span>{message}</span>
+      <span className="toast__message">{message}</span>
       {onClose ? (
         <button
           type="button"
-          className="button button--ghost"
+          className="button button--ghost toast__close"
           onClick={onClose}
           aria-label="Закрыть уведомление"
         >

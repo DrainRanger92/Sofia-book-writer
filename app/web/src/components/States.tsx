@@ -10,7 +10,7 @@ export interface EmptyStateProps {
 /** Пустое состояние: это валидный результат, а не ошибка. */
 export function EmptyState({ title, description, action }: EmptyStateProps): ReactNode {
   return (
-    <div className="state">
+    <div className="state state--empty">
       <p className="state__title">{title}</p>
       {description ? <p className="state__text">{description}</p> : null}
       {action}
@@ -53,8 +53,12 @@ export interface LoadingProps {
 export function Loading({ label = "Загрузка…" }: LoadingProps): ReactNode {
   return (
     <div className="loading" role="status" aria-live="polite">
-      <span className="loading__dot" aria-hidden="true" />
-      <span>{label}</span>
+      <span className="loading__skeleton" aria-hidden="true">
+        <span className="loading__skeleton-line" />
+        <span className="loading__skeleton-line" />
+        <span className="loading__skeleton-line" />
+      </span>
+      <span className="loading__label">{label}</span>
     </div>
   );
 }

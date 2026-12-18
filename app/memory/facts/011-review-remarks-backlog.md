@@ -1599,3 +1599,26 @@ T-008 (специфичность CSS-правил действий, `saveDictat
 `--danger-soft`, `--success-soft`, `--font-weight-medium`) и уборка прежних
 долгов (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
 `authorIdOf`, voice-хелперы, слабые маркеры docs-гейта).
+
+## Цикл 17 (008 T-007, базовые компоненты TMA и стили): 0 неблокирующих
+
+Ревью `session-7b5d516f…`: `APPROVE` без замечаний, 0,48M / 12 шагов / 20
+инструментов / 40k (16 `bash`: `git diff ab3832a --stat`, дифф компонентов и
+`components.css`, `cat`/`sed`/`grep` по стилям и соседним компонентам,
+`npm run lint` зелёный, `SOFIA_TEST_BUILD=1 npm test` — `EACCES` read-only,
+попытка `npx vitest run --configLoader runner` — 3 failed/no tests, 0
+успешных прогонов; 2 `read`: `components.test.tsx`, `tasks.md`; 0
+`grep`/`glob`, 0 `web_fetch`, 0 проб среды; 6 файлов `app/` / +536/−89;
+факт `123`). Все пункты приёмки подтверждены по диффу и чтению: контракты
+`Button`/`Field`/`Header`, роли и `aria-*`, зона ≥44×44 у закрытия тоста,
+mobile-first/safe-area/`prefers-reduced-motion`, тесты расширены без
+ослабления; перенос `## Бэклог` в `tasks.md` — действие оркестратора;
+ограничение read-only снято как процессное.
+
+Счётчик серии: **268 замечаний / 50 APPROVE-циклов** (было 268/49 после цикла
+16; цикл 17 — +0 на первом раунде, фикса не было). Источник —
+`session-7b5d516f…`, факт `123`. Адресат — T-008/T-009 (экраны) при
+применении компонентов и `components.css`: `hr` 1px и длины/отступы в
+CSS-контракте (`tokens.test.ts` ловит только цвета/длительности), плюс
+прежние долги (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
+`authorIdOf`, voice-хелперы, слабые маркеры docs-гейта).

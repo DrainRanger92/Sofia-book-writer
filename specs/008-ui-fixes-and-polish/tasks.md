@@ -143,11 +143,9 @@ CSS-контракты и добавив проверки контраста.
 - Визуальные изменения не ломают существующие компонентные тесты и e2e; `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные
 - Изменения ограничены `app/web/src/styles/tokens.css`, `app/web/src/styles/global.css` и `app/web/src/styles/tokens.test.ts`; код экранов, сервер и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-007: Базовые компоненты TMA и их стили: кнопки, поля, карточки, состояния, тосты, шапка
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-006
 - размер: M
 
@@ -163,6 +161,8 @@ CSS-контракты и добавив проверки контраста.
 - `Toast` получил аккуратный вид с плавным появлением, `role="alert"` для ошибок и `role="status"` для информации, кнопка закрытия имеет зону ≥44×44 px и доступную подпись; `Button` сохраняет `variant`, `fullWidth`, `loading` (`disabled` + `aria-busy`); `Field` сохраняет связь label/hint/error (`aria-describedby`/`aria-invalid`); `Header` сохраняет `backTo`, заголовок и переносит длинный текст
 - В `app/web/src/components/components.test.tsx` и затронутых тестах компонентов обновлены/добавлены проверки состояний (loading, error, toast, field с ошибкой) без ослабления существующих проверок; компонентные тесты экранов и `web/src/test/ui-gates.test.tsx` проходят без изменения проверок поведения
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/web/src/components/*.tsx`, `app/web/src/styles/components.css`, `app/web/src/styles/global.css` (при необходимости) и тестами компонентов; серверный код и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-008: Вёрстка и стиль экранов «Книги», «Главы», «Глава», «Диктовка»
 - тип: app

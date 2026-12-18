@@ -24,6 +24,7 @@ export function Button({
     "button",
     `button--${variant}`,
     fullWidth ? "button--full" : "",
+    loading ? "button--loading" : "",
     className ?? "",
   ]
     .filter((value) => value !== "")
@@ -37,7 +38,9 @@ export function Button({
       aria-busy={loading ? true : undefined}
       {...rest}
     >
-      {loading ? <span className="loading__dot" aria-hidden="true" /> : null}
+      {loading ? (
+        <span className="button__spinner" aria-hidden="true" />
+      ) : null}
       {children}
     </button>
   );

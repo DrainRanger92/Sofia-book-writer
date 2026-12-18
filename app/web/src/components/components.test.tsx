@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -13,6 +15,23 @@ import {
   Screen,
   Toast,
 } from "./index";
+
+const COMPONENTS_CSS = readFileSync(
+  join(import.meta.dirname, "../styles/components.css"),
+  "utf8",
+).replace(/\/\*[\s\S]*?\*\//gu, "");
+
+/** Тело CSS-правила по точному селектору (без комментариев). */
+const rule = (selector: string): string => {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "u").exec(
+    COMPONENTS_CSS,
+  );
+  if (!match?.[1]) {
+    throw new Error(`В components.css нет правила ${selector}`);
+  }
+  return match[1];
+};
 
 describe("базовые компоненты", () => {
   it("Screen — основная область с привязкой к заголовку", () => {
@@ -40,6 +59,33 @@ describe("базовые компоненты", () => {
     expect(screen.getByRole("link", { name: "Назад" })).toHaveAttribute("href", "/books");
   });
 
+  it("Header переносит длинный заголовок и скрывает возврат без backTo", () => {
+    const longTitle =
+      "Очень длинное название главы, которое не должно обрезаться на узком экране";
+    const longSubtitle =
+      "Длинное название книги для проверки переноса текста в шапке мини-приложения";
+    const { rerender } = render(
+      <MemoryRouter>
+        <Header title={longTitle} subtitle={longSubtitle} />
+      </MemoryRouter>,
+    );
+    const heading = screen.getByRole("heading", { level: 1, name: longTitle });
+    expect(heading).toHaveClass("header__title");
+    expect(heading).toHaveTextContent(longTitle);
+    expect(screen.getByText(longSubtitle)).toHaveClass("header__subtitle");
+    expect(screen.queryByRole("link", { name: "Назад" })).toBeNull();
+
+    rerender(
+      <MemoryRouter>
+        <Header title={longTitle} backTo="/books" backLabel="К списку книг" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "К списку книг" })).toHaveAttribute(
+      "href",
+      "/books",
+    );
+  });
+
   it("Button блокируется при loading и сообщает об этом", async () => {
     const onClick = vi.fn();
     const { rerender } = render(
@@ -58,8 +104,36 @@ describe("базовые компоненты", () => {
       </Button>,
     );
     const loadingButton = screen.getByRole("button", { name: "Создать" });
+    expect(loadingButton).toHaveClass("button", "button--primary", "button--loading");
     expect(loadingButton).toBeDisabled();
     expect(loadingButton).toHaveAttribute("aria-busy", "true");
+    const spinner = loadingButton.querySelector(".button__spinner");
+    expect(spinner).not.toBeNull();
+    expect(spinner).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(loadingButton);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it("Button поддерживает варианты secondary, danger и ghost", () => {
+    render(
+      <>
+        <Button variant="secondary">Вторичная</Button>
+        <Button variant="danger">Опасная</Button>
+        <Button variant="ghost">Призрачная</Button>
+      </>,
+    );
+    expect(screen.getByRole("button", { name: "Вторичная" })).toHaveClass(
+      "button",
+      "button--secondary",
+    );
+    expect(screen.getByRole("button", { name: "Опасная" })).toHaveClass(
+      "button",
+      "button--danger",
+    );
+    expect(screen.getByRole("button", { name: "Призрачная" })).toHaveClass(
+      "button",
+      "button--ghost",
+    );
   });
 
   it("Field отдаёт значение, ошибку и подсказку", () => {
@@ -77,8 +151,31 @@ describe("базовые компоненты", () => {
     expect(input).toHaveAttribute("aria-invalid", "true");
     fireEvent.change(input, { target: { value: "Моя книга" } });
     expect(onChange).toHaveBeenCalledWith("Моя книга");
-    expect(screen.getByRole("alert")).toHaveTextContent("Название не может быть пустым");
-    expect(screen.getByText("1…200 символов")).toBeInTheDocument();
+    const error = screen.getByRole("alert");
+    const hint = screen.getByText("1…200 символов");
+    expect(error).toHaveTextContent("Название не может быть пустым");
+    expect(hint).toBeInTheDocument();
+    expect(input).toHaveAttribute(
+      "aria-describedby",
+      `${error.id} ${hint.id}`,
+    );
+    expect(input.closest(".field")).toHaveClass("field--invalid");
+  });
+
+  it("Field без ошибки связывает подсказку и не выставляет aria-invalid", () => {
+    render(
+      <Field
+        label="Название"
+        value="Моя книга"
+        onChange={() => undefined}
+        hint="1…200 символов"
+      />,
+    );
+    const input = screen.getByLabelText("Название");
+    const hint = screen.getByText("1…200 символов");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input).toHaveAttribute("aria-describedby", hint.id);
+    expect(input.closest(".field")).not.toHaveClass("field--invalid");
   });
 
   it("Card выводит заголовок и содержимое", () => {
@@ -89,6 +186,7 @@ describe("базовые компоненты", () => {
     );
     expect(screen.getByRole("heading", { level: 2, name: "Активная книга" })).toBeInTheDocument();
     expect(screen.getByText("Глава 1")).toBeInTheDocument();
+    expect(document.querySelector(".card")).not.toBeNull();
   });
 
   it("EmptyState, ErrorState и Loading показывают русские состояния", async () => {
@@ -102,12 +200,30 @@ describe("базовые компоненты", () => {
     );
     expect(screen.getByText("У вас пока нет книг")).toBeInTheDocument();
     expect(screen.getByText("Создайте первую книгу.")).toBeInTheDocument();
+    expect(document.querySelector(".state--empty")).not.toBeNull();
 
+    const errorState = screen.getByRole("alert");
+    expect(errorState).toHaveTextContent("Не удалось загрузить");
+    expect(errorState).toHaveTextContent("Проверьте сеть.");
     const retry = screen.getByRole("button", { name: "Повторить" });
     await userEvent.click(retry);
     expect(onRetry).toHaveBeenCalledTimes(1);
 
-    expect(screen.getByRole("status")).toHaveTextContent("Загрузка книг…");
+    const loading = screen.getByRole("status");
+    expect(loading).toHaveTextContent("Загрузка книг…");
+    expect(loading).toHaveAttribute("aria-live", "polite");
+    const skeleton = loading.querySelector(".loading__skeleton");
+    expect(skeleton).not.toBeNull();
+    expect(skeleton).toHaveAttribute("aria-hidden", "true");
+    expect(loading.querySelectorAll(".loading__skeleton-line").length).toBe(3);
+  });
+
+  it("ErrorState без повтора не показывает кнопку «Повторить»", () => {
+    render(<ErrorState message="Попробуйте позже." />);
+    const errorState = screen.getByRole("alert");
+    expect(errorState).toHaveTextContent("Не удалось загрузить");
+    expect(errorState).toHaveTextContent("Попробуйте позже.");
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
   });
 
   it("Toast закрывается и озвучивает ошибку", async () => {
@@ -116,7 +232,125 @@ describe("базовые компоненты", () => {
 
     const toast = screen.getByRole("alert");
     expect(toast).toHaveTextContent("Не удалось сохранить");
-    await userEvent.click(screen.getByRole("button", { name: "Закрыть уведомление" }));
+    expect(toast).toHaveClass("toast", "toast--error");
+    const close = screen.getByRole("button", { name: "Закрыть уведомление" });
+    expect(close).toHaveClass("toast__close");
+    await userEvent.click(close);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Toast информации озвучивается как status и закрывается по метке", async () => {
+    const onClose = vi.fn();
+    render(<Toast tone="info" message="Книга сохранена" onClose={onClose} />);
+    const toast = screen.getByRole("status");
+    expect(toast).toHaveTextContent("Книга сохранена");
+    expect(toast).toHaveClass("toast", "toast--info");
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Закрыть уведомление" }),
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("Toast без текста не рендерится и без onClose не показывает кнопку", () => {
+    const { container, rerender } = render(<Toast />);
+    expect(container).toBeEmptyDOMElement();
+
+    rerender(<Toast tone="info" message="Готово" />);
+    expect(screen.getByRole("status")).toHaveTextContent("Готово");
+    expect(screen.queryByRole("button", { name: "Закрыть уведомление" })).toBeNull();
+  });
+});
+
+describe("стили базовых компонентов", () => {
+  it("обновляет кнопки, поля и шапку, сохраняя зоны ≥44 px и видимый фокус", () => {
+    const button = rule(".button");
+    expect(button).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(button).toMatch(/transition:/u);
+    expect(button).toMatch(/border-radius:\s*var\(--radius-sm\)/u);
+    expect(rule(".button:hover:not(:disabled)")).toMatch(/box-shadow:/u);
+    expect(rule(".button:active:not(:disabled)")).toMatch(/transform:/u);
+    expect(rule(".button:disabled")).toMatch(/cursor:\s*not-allowed/u);
+    expect(rule(".button:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule(".button:focus-visible")).toMatch(
+      /box-shadow:\s*var\(--focus-ring-shadow\)/u,
+    );
+    expect(COMPONENTS_CSS).toContain(".button--primary");
+    expect(COMPONENTS_CSS).toContain(".button--secondary");
+    expect(COMPONENTS_CSS).toContain(".button--danger");
+    expect(COMPONENTS_CSS).toContain(".button--ghost");
+    expect(COMPONENTS_CSS).toMatch(/\.button--primary:hover:not\(:disabled\)/u);
+    expect(COMPONENTS_CSS).toMatch(/\.button\[aria-busy="true"\]/u);
+    expect(rule(".button__spinner")).toMatch(/animation:\s*button-spin/u);
+
+    const field = rule(".field__control");
+    expect(field).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(field).toMatch(/transition:/u);
+    expect(rule(".field__control:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule('.field__control[aria-invalid="true"]')).toMatch(
+      /border-color:\s*var\(--danger\)/u,
+    );
+    expect(rule(".field__error")).toMatch(/color:\s*var\(--danger\)/u);
+
+    const back = rule(".header__back");
+    expect(back).toMatch(/min-width:\s*var\(--tap-min\)/u);
+    expect(back).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(back).toMatch(/transition:/u);
+    expect(rule(".header__back:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule(".header__title")).toMatch(/overflow-wrap:\s*anywhere/u);
+    expect(rule(".header__subtitle")).toMatch(/overflow-wrap:\s*anywhere/u);
+  });
+
+  it("оформляет карточки, вкладки, состояния, скелетон и тосты", () => {
+    expect(rule(".card")).toMatch(/box-shadow:\s*var\(--shadow-md\)/u);
+    expect(rule(".card")).toMatch(/border-radius:\s*var\(--radius\)/u);
+    expect(rule(".state")).toMatch(/border-radius:\s*var\(--radius\)/u);
+    expect(rule(".state--empty")).toMatch(/text-align:\s*center/u);
+    expect(rule(".state--error")).toMatch(
+      /border-color:\s*var\(--danger\)/u,
+    );
+    expect(rule(".loading")).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(rule(".loading__skeleton-line")).toMatch(
+      /animation:\s*loading-shimmer/u,
+    );
+    expect(rule(".toast")).toMatch(/animation:\s*toast-in/u);
+    expect(rule(".toast--error")).toMatch(/border-color:\s*var\(--danger\)/u);
+    expect(rule(".toast__close")).toMatch(/min-width:\s*var\(--tap-min\)/u);
+    expect(rule(".toast__close")).toMatch(/min-height:\s*var\(--tap-min\)/u);
+
+    expect(COMPONENTS_CSS).toMatch(
+      /\.dictation__tabs,\s*\.edit__tabs\s*\{[^}]*border-radius:\s*var\(--radius\)/su,
+    );
+    expect(COMPONENTS_CSS).toMatch(
+      /\.dictation__tab,\s*\.edit__tab\s*\{[^}]*min-height:\s*var\(--tap-min\)/su,
+    );
+    expect(COMPONENTS_CSS).toMatch(
+      /\.dictation__tab\[aria-selected="true"\][^{]*\{[^}]*background:\s*var\(--surface-elevated\)/su,
+    );
+    expect(COMPONENTS_CSS).toMatch(
+      /\.dictation__tab:focus-visible[^{]*\{[^}]*outline:\s*var\(--focus-ring\)/su,
+    );
+  });
+
+  it("сохраняет mobile-first, safe-area и reduced-motion", () => {
+    const screen = rule(".screen");
+    expect(screen).toMatch(/max-width:\s*var\(--content-max\)/u);
+    expect(screen).toMatch(/min-width:\s*var\(--content-min\)/u);
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(screen).toContain(`var(--safe-${edge})`);
+    }
+    expect(COMPONENTS_CSS).toContain("@media (min-width: 380px)");
+    expect(COMPONENTS_CSS).toContain("@media (prefers-reduced-motion: reduce)");
+    const reduced = COMPONENTS_CSS.slice(
+      COMPONENTS_CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
+    expect(reduced).toMatch(/animation:\s*none/u);
+    expect(reduced).toMatch(/transform:\s*none/u);
   });
 });
