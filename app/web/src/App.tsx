@@ -8,6 +8,7 @@ import { OpenFromBotScreen } from "./screens/OpenFromBotScreen";
 import { routes } from "./routes";
 import { getTelegramContext, type TelegramContext } from "./telegram/adapter";
 import { TelegramProvider } from "./telegram/context";
+import { LampProvider } from "./theme/context";
 
 export interface AppProps {
   /** Адаптер для тестов и нативной оболочки; по умолчанию — из окна. */
@@ -47,12 +48,14 @@ export function App({ telegram, client }: AppProps): ReactNode {
   );
 
   return (
-    <TelegramProvider context={adapter}>
-      <ApiClientProvider client={client}>
-        <QueryClientProvider client={queryClient}>
-          {unauthorized ? <OpenFromBotScreen /> : <RouterProvider router={router} />}
-        </QueryClientProvider>
-      </ApiClientProvider>
-    </TelegramProvider>
+    <LampProvider>
+      <TelegramProvider context={adapter}>
+        <ApiClientProvider client={client}>
+          <QueryClientProvider client={queryClient}>
+            {unauthorized ? <OpenFromBotScreen /> : <RouterProvider router={router} />}
+          </QueryClientProvider>
+        </ApiClientProvider>
+      </TelegramProvider>
+    </LampProvider>
   );
 }

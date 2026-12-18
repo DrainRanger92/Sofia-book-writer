@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.76.0 — цикл 25, 2026-12-18
+
+- T-007 Режим лампы: `LampProvider`, `sessionStorage` с fallback в памяти и значение по умолчанию `evening`
+
 ## 0.75.0 — цикл 24, 2026-12-18
 
 - T-006 Дизайн-токены и стили «Yasnaya Polyana & Lamp»: режимы Daylight/Evening Lamp, типографика и движение

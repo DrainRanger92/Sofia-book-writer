@@ -144,11 +144,9 @@
 - `tokens.test.ts` обновлён: проверяет обе палитры под `data-lamp`, контраст ключевых пар обеих мод (текст/фон и текст/поверхность ≥ 4.5:1, `--accent-text` на `--accent` и `--danger` на поверхности ≥ 3:1, приглушённый текст ≥ 4.5:1), отсутствие внешних шрифтов, наличие `prefers-reduced-motion`; сохранены проверки safe-area, 44×44 px, mobile-first, `@media (min-width: 380px)`, `.chapter-view__text`, `.edit-preview__fragment-text`, `.drafts__full-text`, `.dictation__panel[hidden]`; существующие проверки не ослаблены
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `web/src/styles/tokens.css`, `web/src/styles/global.css`, `web/src/telegram/context.tsx`, `web/src/test/hygiene.ts` и тестами `web/src/styles/tokens.test.ts`, `web/src/telegram/context.test.tsx`; экраны, компоненты, сервер и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-007: Режим лампы: `LampProvider`, `sessionStorage` с fallback в памяти и значение по умолчанию `evening`
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-006
 - размер: S
 
@@ -165,6 +163,8 @@
 - Поведение: новый старт TMA без сохранённого значения — `evening` (`data-lamp="evening"`); переключение вручную даёт `daylight`, сохраняется в `sessionStorage` и переживает повторное монтирование/перезагрузку страницы; при недоступном `sessionStorage` (исключение в `getItem`/`setItem`) переключение работает до конца жизни компонента, затем снова `evening`; выбор не отправляется на сервер и не зависит от `colorScheme` Telegram
 - Тесты `web/src/theme/lamp.test.ts`/`context.test.tsx` покрывают значения по умолчанию, переключение и `aria`-независимость (через тестовый переключатель), переживание перезагрузки, fallback при недоступном хранилище, отсутствие сетевых вызовов и независимость от Telegram `colorScheme`; `hygiene` очищает `sessionStorage`/атрибут; существующие тесты зелёные
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `web/src/theme/*`, `web/src/App.tsx`, `web/src/test/hygiene.ts` и тестами `web/src/theme/*`; экраны, компоненты, сервер и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-008: Переиспользуемые компоненты: нижняя шторка, вкладки, бейджи, поиск, волна, инлайн-подтверждение, иконки
 - тип: app

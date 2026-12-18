@@ -363,6 +363,11 @@ function resetDocumentState(): void {
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute("content", "#1E1915");
   document.body.replaceChildren();
+  try {
+    globalThis.sessionStorage?.clear();
+  } catch {
+    // Недоступное хранилище (тест с исключением) не должно валить гигиену.
+  }
 }
 
 /** Вызывается из `afterEach` после `cleanup()`: чистит остатки и падает. */
