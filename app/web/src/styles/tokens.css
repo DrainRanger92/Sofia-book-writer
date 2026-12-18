@@ -1,45 +1,83 @@
 /*
- * Дизайн-токены мини-приложения (specs/003-tma/plan.md §5.3).
+ * Дизайн-токены мини-приложения (specs/003-tma/plan.md §5.3,
+ * specs/008-ui-fixes-and-polish/plan.md §7.1).
+ *
+ * Направление — тёплый «литературный дневник»: мягкий бумажный фон с
+ * градиентом, выразительные поверхности, глубокий терракотовый акцент в
+ * светлой теме и тёплый янтарный в тёмной.
  *
  * Значения по умолчанию — светлая тема; адаптер Telegram отдаёт colorScheme,
  * а `TelegramProvider` выставляет `data-theme="dark"|"light"` на <html>.
  * Mobile-first 320–430 px: базовые размеры рассчитаны на 320 px, контент
  * ограничен 430 px и центрируется на широких экранах.
+ *
+ * Контраст ключевых пар (текст/фон, текст/поверхность ≥ 4.5:1;
+ * `--accent-text` на `--accent` и `--danger` на поверхности ≥ 3:1) проверяется
+ * в `tokens.test.ts`.
  */
 
 :root {
   color-scheme: light;
 
   /* Палитра light */
-  --bg: #f6f5f2;
-  --surface: #ffffff;
-  --surface-muted: #ece8e1;
-  --text: #1d1b18;
-  --muted: #6f6a60;
-  --border: #ddd7cc;
-  --accent: #a94f27;
+  --bg: #f7f2ea;
+  --bg-gradient: linear-gradient(180deg, #fbf7f0 0%, #f4ede2 55%, #efe6d7 100%);
+  --surface: #fffdf9;
+  --surface-elevated: #ffffff;
+  --surface-muted: #eee7da;
+  --text: #221c16;
+  --muted: #6b6055;
+  --border: #e0d6c6;
+  --border-strong: #c9bba7;
+  --accent: #a3421e;
   --accent-text: #ffffff;
-  --danger: #b3261e;
-  --success: #2f6b40;
-  --shadow: 0 1px 2px rgb(29 27 24 / 10%);
+  --accent-soft: #f7e4d8;
+  --danger: #a8231b;
+  --danger-soft: #fbe6e3;
+  --success: #256b3f;
+  --success-soft: #e2f1e6;
+
+  /* Тени и фокус */
+  --shadow-sm: 0 1px 2px rgb(34 28 22 / 8%), 0 1px 1px rgb(34 28 22 / 4%);
+  --shadow-md: 0 4px 12px rgb(34 28 22 / 10%), 0 1px 3px rgb(34 28 22 / 6%);
+  --shadow-lg: 0 12px 28px rgb(34 28 22 / 14%), 0 3px 8px rgb(34 28 22 / 8%);
+  --shadow: var(--shadow-md);
+  --focus-ring: 2px solid var(--accent);
+  --focus-ring-offset: 2px;
+  --focus-ring-shadow: 0 0 0 4px var(--accent-soft);
 
   /* Форма и ритм */
-  --radius: 14px;
   --radius-sm: 10px;
+  --radius: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+
+  /* Типографика: только системные шрифты, без внешних загрузок */
   --font-family:
     system-ui, -apple-system, "Segoe UI", roboto, "Helvetica Neue", arial,
     sans-serif;
+  --font-size-xs: 12px;
   --font-size-sm: 14px;
   --font-size-md: 16px;
   --font-size-lg: 20px;
   --font-size-xl: 26px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
   --line-height: 1.5;
+  --line-height-tight: 1.25;
+
+  /* Движение: короткие переходы; отключаются в prefers-reduced-motion */
+  --transition-fast: 120ms;
+  --transition-base: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 
   /* Минимальная зона нажатия и ширина контента (mobile-first 320–430 px) */
   --tap-min: 44px;
@@ -56,17 +94,27 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg: #141312;
-  --surface: #1e1c1a;
-  --surface-muted: #2a2724;
-  --text: #f3efe9;
-  --muted: #b3aca1;
-  --border: #3a3630;
-  --accent: #e08155;
-  --accent-text: #1b1109;
-  --danger: #ff8a80;
-  --success: #8bd39a;
-  --shadow: 0 1px 2px rgb(0 0 0 / 45%);
+  --bg: #14110e;
+  --bg-gradient: linear-gradient(180deg, #1c1712 0%, #14110e 55%, #0e0c0a 100%);
+  --surface: #211c17;
+  --surface-elevated: #2a231d;
+  --surface-muted: #2c251f;
+  --text: #f5efe6;
+  --muted: #b8ac9f;
+  --border: #3d342b;
+  --border-strong: #574a3d;
+  --accent: #e99a5f;
+  --accent-text: #1f130a;
+  --accent-soft: #3a2a1d;
+  --danger: #ff9a8f;
+  --danger-soft: #3d2220;
+  --success: #8fd5a0;
+  --success-soft: #1f3327;
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 45%), 0 1px 1px rgb(0 0 0 / 30%);
+  --shadow-md: 0 6px 16px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 35%);
+  --shadow-lg: 0 16px 32px rgb(0 0 0 / 55%), 0 4px 10px rgb(0 0 0 / 40%);
+  --shadow: var(--shadow-md);
 }
 
 :root[data-theme="light"] {

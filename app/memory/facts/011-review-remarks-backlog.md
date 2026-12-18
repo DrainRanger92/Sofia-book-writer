@@ -1570,3 +1570,32 @@ add -N` для новых ADR, `saveDictationDraftViaApi`, `authorIdOf`, voice-�
 `styles/components.css`/`tokens.test.ts` и уборка долгов T-005/T-006/T-007/
 T-008 (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
 `authorIdOf`, voice-хелперы `domain/audio.ts`, слабые маркеры docs-гейта).
+
+## Цикл 16 (008 T-006, дизайн-токены, палитра, типографика и фокус): 2 неблокирующих
+
+Ревью `session-010e1d16…`: `APPROVE` + 2 неблокирующих, 0,39M / 10 шагов / 16
+инструментов / 39k (12 `bash`: `git diff efbf7ea`, `grep`/`sed`, `node`-пересчёт
+контраста, `SOFIA_TEST_BUILD=1 npm test` и `npm run build` — `EACCES` read-only,
+0 прогонов, `npm run lint` зелёный; 4 `read`; 0 `grep`/`glob`, 0 `web_fetch`, 0
+проб среды; 3 файла `app/web/src/styles/` / +394/−28; факт `121`). Замечания:
+
+1. `app/web/src/styles/global.css`: в новом правиле `hr` жёстко задан `1px`
+   (`border-top: 1px solid var(--border-strong)`), хотя критерий требует «без
+   магических значений в новых правилах», а `tokens.test.ts` запрещает только
+   hex-цвета и длительности — новая тема «магические значения длин/отступов в
+   CSS» (тест не ловит).
+2. Окружение ревью read-only: `npm run lint` зелёный, `npm test`/`build` —
+   `EACCES` (`node_modules/.vite-temp`, `dist`), тесты проверены статически;
+   зелёный прогон — за владельцем/оркестратором (процессный повтор).
+
+Пункты 1–3, 5–7 наблюдений — подтверждения критериев, а не замечания; п. 5
+(часть новых токенов не используется в `global.css`/`components.css`) —
+ожидаемо до T-007/T-008.
+
+Счётчик серии: **268 замечаний / 49 APPROVE-циклов** (было 266/48 после цикла
+15; цикл 16 — +2 на первом раунде, фикса не было). Источник —
+`session-010e1d16…`, факт `121`. Адресат — T-007/T-008 при применении токенов
+(`hr` 1px, использование `--shadow-sm/lg`, `--radius-lg`, `--surface-elevated`,
+`--danger-soft`, `--success-soft`, `--font-weight-medium`) и уборка прежних
+долгов (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
+`authorIdOf`, voice-хелперы, слабые маркеры docs-гейта).

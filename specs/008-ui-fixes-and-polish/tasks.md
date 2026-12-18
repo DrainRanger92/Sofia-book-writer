@@ -122,11 +122,9 @@ none; }` (как у `.edit__panel[hidden]`) и закрепить поведен
 - `innerHTML`/`dangerouslySetInnerHTML` не используются; в `BooksScreen.test.tsx` и `ChaptersScreen.test.tsx` покрыты показ подтверждения, «Отмена», успешное удаление с обновлением списка/структуры/кэшей, блокировка кнопок и защита от двойного удаления, ошибки `404`/`503`/сеть, удаление активной книги/главы и один открытый подтверждающий блок; существующие проверки и названия `it` для `ui-gates.test.tsx` не ослаблены
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `app/web/src/api/books.ts`, `app/web/src/api/chapters.ts`, `app/web/src/screens/BooksScreen.tsx`, `app/web/src/screens/ChaptersScreen.tsx`, `app/web/src/styles/components.css` (только стили кнопки удаления и подтверждения), `app/web/src/api/query.ts` (при необходимости ключей) и тестами `app/web/`; серверный код и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-006: Дизайн-токены, палитра светлой/тёмной тем, типографика и фокус
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-005
 - размер: M
 
@@ -144,6 +142,8 @@ CSS-контракты и добавив проверки контраста.
 - `tokens.test.ts` обновлён без ослабления существующих проверок (палитра light/dark, safe-area, 44×44 px, mobile-first, `@media (min-width: 380px)`, CSS-контракты `chapter-view__text`, `edit-preview__fragment-text`, `drafts__full-text`); добавлены проверка контраста ключевых пар обеих тем (текст на фоне и поверхности ≥ 4.5:1, `--accent-text` на `--accent` и `--danger` на поверхности ≥ 3:1) и проверка наличия `prefers-reduced-motion`
 - Визуальные изменения не ломают существующие компонентные тесты и e2e; `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные
 - Изменения ограничены `app/web/src/styles/tokens.css`, `app/web/src/styles/global.css` и `app/web/src/styles/tokens.test.ts`; код экранов, сервер и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-007: Базовые компоненты TMA и их стили: кнопки, поля, карточки, состояния, тосты, шапка
 - тип: app

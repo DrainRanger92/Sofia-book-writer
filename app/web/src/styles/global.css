@@ -1,4 +1,7 @@
-/* Базовая вёрстка и сброс: без внешних шрифтов, иконок и ресурсов. */
+/*
+ * Базовая вёрстка и сброс: без внешних шрифтов, иконок и ресурсов.
+ * Цвета, типографика, отступы, тени и переходы берутся из tokens.css.
+ */
 
 *,
 *::before,
@@ -18,10 +21,12 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: var(--bg-gradient);
   color: var(--text);
   font-family: var(--font-family);
   font-size: var(--font-size-md);
+  font-weight: var(--font-weight-regular);
   line-height: var(--line-height);
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
@@ -38,18 +43,47 @@ p {
   margin: 0;
 }
 
+h1 {
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+}
+
+h2 {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+h3 {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+}
+
+small {
+  font-size: var(--font-size-xs);
+}
+
 ul,
 ol {
   margin: 0;
   padding-left: var(--space-5);
 }
 
+hr {
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+}
+
 a {
   color: var(--accent);
   text-decoration: none;
+  transition: color var(--transition-base) var(--ease-standard);
 }
 
-a:hover {
+a:hover,
+a:focus-visible {
   text-decoration: underline;
 }
 
@@ -59,11 +93,26 @@ textarea,
 select {
   font: inherit;
   color: inherit;
+  transition:
+    border-color var(--transition-fast) var(--ease-standard),
+    background-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard);
+}
+
+::placeholder {
+  color: var(--muted);
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--text);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
 }
 
 .muted {
@@ -81,4 +130,14 @@ select {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
