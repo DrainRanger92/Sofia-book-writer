@@ -1,0 +1,1403 @@
+<!DOCTYPE html><html lang="ru"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Prototype: Блокнот и меню</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#8C3B2B',
+        'on-primary': '#FFFDF9',
+        'primary-soft': '#F4E4DE',
+        'on-primary-soft': '#4E1E15',
+        'secondary': '#4A6150',
+        'on-secondary': '#FFFDF9',
+        'tertiary': '#B8863B',
+        'on-tertiary': '#221A0B',
+        'background': '#F7F3EB',
+        'surface': '#FFFDF9',
+        'surface-2': '#EFE9DD',
+        'ink': '#221E1A',
+        'ink-2': '#6B6258',
+        'line': '#DFD6C7',
+        'inverse': '#221E1A',
+        'on-inverse': '#F7F3EB',
+        'success': '#2E6B45',
+        'on-success': '#FFFDF9',
+        'warning': '#B87D14',
+        'on-warning': '#232222',
+        'danger': '#B33A3A',
+        'on-danger': '#FFFDF9',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '14px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        '2xl': '24px',
+        '3xl': '32px',
+      },
+      fontFamily: {
+        'display': ['"Lora"', 'sans-serif'],
+        'headline': ['"Lora"', 'sans-serif'],
+        'title': ['"Manrope"', 'sans-serif'],
+        'body': ['"Manrope"', 'sans-serif'],
+        'label': ['"Manrope"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['20px', { lineHeight: '26px', letterSpacing: '-0.15px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.4px', fontWeight: '700' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '220ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Lora:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>@keyframes lamp-breathe {
+  0%, 100% { opacity: 0.88; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.02); }
+}
+
+@keyframes record-glow {
+  0%, 100% { box-shadow: 0 4px 14px -2px rgba(140, 59, 43, 0.42), 0 0 18px -3px rgba(242, 208, 112, 0.28); }
+  50% { box-shadow: 0 6px 22px -2px rgba(140, 59, 43, 0.54), 0 0 28px -2px rgba(242, 208, 112, 0.44); }
+}
+
+#lamp-stage[data-lamp="evening"] {
+  --bg-desk: #1E1915;
+  --bg-header: rgba(36, 30, 25, 0.94);
+  --border-header: #382F27;
+  --ink-desk: #F5EFE6;
+  --ink-desk-2: #A69B8E;
+  --card-shadow-bg: #25201B;
+  --card-shadow-border: #362E26;
+  --btn-shadow-bg: #312922;
+  --btn-shadow-border: #463B31;
+  --paper-bg: #30281E;
+  --paper-2-bg: #3E3326;
+  --paper-border: rgba(235, 200, 108, 0.38);
+  --paper-line: #574835;
+  --paper-ink: #FBF4EA;
+  --paper-ink-2: #C8B9A6;
+  --badge-bg: rgba(235, 200, 108, 0.14);
+  --badge-border: rgba(235, 200, 108, 0.42);
+  --badge-ink: #F2D27A;
+  --lamp-accent: #EED078;
+  --menu-bg: #2C241B;
+  --menu-border: #4D3F2F;
+  --ink-success: #6EC48C;
+  --ink-danger: #F28B82;
+}
+
+#lamp-stage[data-lamp="day"] {
+  --bg-desk: #F7F3EB;
+  --bg-header: rgba(255, 253, 249, 0.95);
+  --border-header: #DFD6C7;
+  --ink-desk: #221E1A;
+  --ink-desk-2: #6B6258;
+  --card-shadow-bg: #FFFDF9;
+  --card-shadow-border: #DFD6C7;
+  --btn-shadow-bg: #EFE9DD;
+  --btn-shadow-border: #DFD6C7;
+  --paper-bg: #FFFDF9;
+  --paper-2-bg: #EFE9DD;
+  --paper-border: rgba(140, 59, 43, 0.6);
+  --paper-line: #DFD6C7;
+  --paper-ink: #221E1A;
+  --paper-ink-2: #6B6258;
+  --badge-bg: #F4E4DE;
+  --badge-border: rgba(140, 59, 43, 0.4);
+  --badge-ink: #8C3B2B;
+  --lamp-accent: #8C3B2B;
+  --menu-bg: #FFFDF9;
+  --menu-border: #DFD6C7;
+  --ink-success: #2E6B45;
+  --ink-danger: #B33A3A;
+}
+
+.desk-vignette {
+  background-color: var(--bg-desk);
+  color: var(--ink-desk);
+  background-image:
+    radial-gradient(ellipse 90% 48% at 50% 18%, rgba(242, 208, 112, 0.14), rgba(224, 190, 96, 0.04) 48%, transparent 76%),
+    radial-gradient(ellipse 120% 90% at 50% 60%, transparent 50%, rgba(0, 0, 0, 0.34) 100%);
+  transition: background-color 280ms ease-out, color 280ms ease-out;
+}
+
+.desk-vignette[data-lamp="day"] {
+  background-image: none;
+}
+
+.theme-header,
+.theme-footer {
+  background-color: var(--bg-header);
+  border-color: var(--border-header);
+  transition: background-color 280ms ease-out, border-color 280ms ease-out;
+}
+
+.theme-desk-ink { color: var(--ink-desk); transition: color 240ms ease-out; }
+.theme-desk-ink-2 { color: var(--ink-desk-2); transition: color 240ms ease-out; }
+.theme-desk-btn {
+  background-color: var(--btn-shadow-bg);
+  border-color: var(--btn-shadow-border);
+  color: var(--ink-desk);
+  transition: background-color 240ms ease-out, border-color 240ms ease-out, color 240ms ease-out;
+}
+.theme-desk-icon { color: var(--lamp-accent); }
+.theme-status-success { color: var(--ink-success); border-color: var(--ink-success); }
+.theme-status-danger { color: var(--ink-danger); }
+
+.theme-paper-ink { color: var(--paper-ink); transition: color 240ms ease-out; }
+.theme-paper-ink-2 { color: var(--paper-ink-2); transition: color 240ms ease-out; }
+.theme-paper-btn {
+  background-color: var(--paper-2-bg);
+  border-color: var(--paper-line);
+  color: var(--paper-ink);
+  transition: background-color 240ms ease-out, border-color 240ms ease-out, color 240ms ease-out;
+}
+.theme-paper-input,
+input[type="text"].theme-paper-input,
+textarea.theme-paper-input {
+  background-color: var(--paper-2-bg);
+  border-color: var(--paper-line);
+  color: var(--paper-ink);
+}
+.theme-paper-input::placeholder,
+input[type="text"].theme-paper-input::placeholder,
+textarea.theme-paper-input::placeholder {
+  color: var(--paper-ink-2);
+}
+input[type="radio"].theme-paper-radio {
+  background-color: var(--paper-2-bg);
+  border-color: var(--paper-line);
+}
+input[type="radio"].theme-paper-radio:checked {
+  background-color: #8C3B2B;
+  border-color: var(--lamp-accent);
+}
+
+.theme-active-badge {
+  background-color: var(--badge-bg);
+  border-color: var(--badge-border);
+  color: var(--badge-ink);
+}
+
+.theme-diff-after {
+  background-color: rgba(46, 107, 69, 0.14);
+  border-color: var(--ink-success);
+  color: var(--paper-ink);
+}
+
+.theme-menu {
+  background-color: var(--menu-bg);
+  border-color: var(--menu-border);
+  color: var(--paper-ink);
+}
+
+.lamp-active {
+  position: relative;
+  overflow: hidden;
+  background-color: var(--paper-bg);
+  border-color: var(--paper-border);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 164, 0.24),
+    0 16px 36px -8px rgba(0, 0, 0, 0.52),
+    0 0 36px -6px rgba(242, 208, 112, 0.18);
+}
+
+.lamp-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 105% 78% at 50% -8%, rgba(248, 218, 130, 0.20), rgba(232, 198, 104, 0.07) 52%, transparent 82%);
+  animation: lamp-breathe 5.5s ease-in-out infinite;
+}
+
+[data-lamp="day"] .lamp-active {
+  box-shadow: none;
+}
+
+[data-lamp="day"] .lamp-active::before {
+  opacity: 0;
+  animation: none;
+}
+
+.lamp-shadow-card {
+  background-color: var(--card-shadow-bg);
+  border-color: var(--card-shadow-border);
+  color: var(--ink-desk);
+  transition: background-color 280ms ease-out, border-color 280ms ease-out, color 280ms ease-out;
+}
+input[type="search"].lamp-shadow-card {
+  background-color: var(--card-shadow-bg);
+  border-color: var(--card-shadow-border);
+  color: var(--ink-desk);
+}
+input[type="search"].lamp-shadow-card::placeholder {
+  color: var(--ink-desk-2);
+}
+
+.record-lit {
+  animation: record-glow 4.5s ease-in-out infinite;
+}
+
+[data-lamp="day"] .record-lit {
+  animation: none;
+  box-shadow: none;
+}
+
+.lamp-toggle-on {
+  background-color: #352B1E;
+  border-color: rgba(235, 200, 108, 0.62);
+  color: #FBF4EA;
+  box-shadow: 0 0 16px -2px rgba(242, 208, 112, 0.30);
+}
+</style>
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+
+    #page-stage {
+      perspective: 1200px;
+    }
+    .notebook-page {
+      transform-origin: left center;
+      backface-visibility: hidden;
+    }
+    @keyframes pageTurnOut {
+      0% { opacity: 1; transform: rotateY(0deg) translateX(0); }
+      100% { opacity: 0; transform: rotateY(-12deg) translateX(-16px); }
+    }
+    @keyframes pageTurnIn {
+      0% { opacity: 0; transform: rotateY(10deg) translateX(18px); }
+      100% { opacity: 1; transform: rotateY(0deg) translateX(0); }
+    }
+    .page-turning-out { animation: pageTurnOut 220ms ease-in forwards; }
+    .page-turning-in { animation: pageTurnIn 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+    /* Binding spine aesthetic */
+    .notebook-spine {
+      background-color: var(--bg-desk);
+      border-right: 1px solid var(--border-header);
+      box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+    }
+    .spine-edge-rib {
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent 0px,
+        transparent 14px,
+        rgba(235, 200, 108, 0.22) 14px,
+        rgba(235, 200, 108, 0.22) 16px
+      );
+    }
+    .nav-bookmark-active {
+      background-color: var(--badge-bg);
+      border-color: var(--badge-border);
+      color: var(--badge-ink);
+      box-shadow: 0 0 18px -4px rgba(242, 208, 112, 0.28);
+    }
+    @keyframes bookRise {
+      0% { opacity: 0.7; transform: translateY(14px) scale(0.985); }
+      100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .book-rising { animation: bookRise 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    @keyframes wavePulse {
+      0%, 100% { transform: scaleY(0.45); opacity: 0.65; }
+      50% { transform: scaleY(1.25); opacity: 1; }
+    }
+    .wave-recording .wave-bar {
+      animation: wavePulse 720ms ease-in-out infinite;
+      transform-origin: center;
+    }
+    .wave-recording .wave-bar:nth-child(2) { animation-delay: 110ms; }
+    .wave-recording .wave-bar:nth-child(3) { animation-delay: 220ms; }
+    .wave-recording .wave-bar:nth-child(4) { animation-delay: 330ms; }
+    .wave-recording .wave-bar:nth-child(5) { animation-delay: 160ms; }
+    @keyframes recDotPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.8); }
+    }
+    .rec-dot-pulse { animation: recDotPulse 1s ease-in-out infinite; }
+    @media (prefers-reduced-motion: reduce) {
+      .page-turning-out, .page-turning-in, .book-rising, .wave-recording .wave-bar, .rec-dot-pulse { animation: none !important; }
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
+  </style>
+</head>
+<body class="bg-background text-ink antialiased">
+  <div id="lamp-stage" data-lamp="evening" class="desk-vignette min-h-[884px] flex flex-col relative overflow-x-hidden" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <!-- Clean 2-item Header: Spine Menu + Active Book Title | Lamp Toggle -->
+    <header class="theme-header sticky top-0 z-20 backdrop-blur-sm border-b px-lg py-md flex items-center justify-between gap-sm">
+      <div class="flex items-center gap-sm flex-1 min-w-0">
+        <button id="open-binding-btn" type="button" aria-label="Открыть меню блокнота" aria-expanded="false" class="theme-desk-btn relative shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-full border hover:border-primary/60 transition-colors duration-state-change ease-state-change">
+          <span class="theme-desk-ink material-symbols-outlined text-[22px]">menu</span>
+        </button>
+        <div class="flex flex-col min-w-0">
+          <span id="active-book-header" class="theme-desk-ink font-headline text-headline-md truncate" data-design-text-token="headline-md">Моя первая книга</span>
+        </div>
+      </div>
+      <button id="lamp-toggle" type="button" aria-pressed="true" aria-label="Переключить свет лампы" class="lamp-toggle-on shrink-0 inline-flex items-center gap-xs px-md py-sm rounded-full border font-label text-label-md transition-all duration-state-change ease-state-change">
+        <span id="lamp-icon" class="theme-desk-icon material-symbols-outlined text-[16px]" aria-hidden="true">wb_incandescent</span>
+        <span id="lamp-label">Лампа</span>
+      </button>
+    </header>
+
+    <!-- Left-edge subtle spine pull hint -->
+    <button id="spine-edge-pull" type="button" aria-label="Раскрыть переплёт" class="fixed left-0 top-1/2 -translate-y-1/2 z-10 w-1.5 h-20 rounded-r-full bg-primary/45 hover:w-2.5 transition-all"></button>
+
+    <!-- Slide-out Notebook Binding Drawer -->
+    <div id="binding-backdrop" hidden class="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] transition-opacity"></div>
+    <aside id="binding-drawer" hidden aria-label="Навигация по блокноту" class="notebook-spine fixed inset-y-0 left-0 z-40 w-72 flex flex-col justify-between p-lg pl-xl">
+      <div class="spine-edge-rib absolute left-2 top-6 bottom-6 w-0.5 rounded-full pointer-events-none"></div>
+
+      <div class="flex flex-col gap-xl">
+        <div class="flex items-start justify-between gap-sm border-b border-line/20 pb-md">
+          <div class="flex flex-col gap-xs min-w-0">
+            <span class="theme-desk-ink-2 font-label text-label-sm">Блокнот · Sofia</span>
+            <span id="drawer-book-name" class="theme-desk-ink font-headline text-headline-md truncate">Моя первая книга</span>
+          </div>
+          <button id="close-binding-btn" type="button" aria-label="Закрыть меню" class="theme-desk-ink-2 shrink-0 inline-flex items-center justify-center w-8 h-8 rounded-full hover:opacity-80">
+            <span class="material-symbols-outlined text-[20px]">close</span>
+          </button>
+        </div>
+
+        <nav class="flex flex-col gap-xs" aria-label="Разделы блокнота">
+          <button type="button" data-nav-page="chapter" class="nav-bookmark-active flex items-center justify-between gap-sm px-md py-md rounded-lg border font-label text-label-lg text-left transition-all">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[19px]" aria-hidden="true">article</span>
+              <span>Глава один</span>
+            </span>
+            <span class="text-label-sm opacity-75">Лист</span>
+          </button>
+
+          <button type="button" data-nav-page="drafts" class="theme-desk-ink border border-transparent flex items-center justify-between gap-sm px-md py-md rounded-lg font-label text-label-lg text-left hover:opacity-85 transition-all">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[19px]" aria-hidden="true">edit_note</span>
+              <span>Черновики</span>
+            </span>
+            <span id="drawer-drafts-count" class="theme-active-badge px-sm py-0.5 rounded-full border font-label text-label-sm tabular-nums">3</span>
+          </button>
+
+          <button type="button" data-nav-page="toc" class="theme-desk-ink border border-transparent flex items-center justify-between gap-sm px-md py-md rounded-lg font-label text-label-lg text-left hover:opacity-85 transition-all">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[19px]" aria-hidden="true">library_books</span>
+              <span>Оглавление</span>
+            </span>
+            <span class="theme-desk-ink-2 text-label-sm">Книги и главы</span>
+          </button>
+
+          <button type="button" data-nav-page="export" class="theme-desk-ink border border-transparent flex items-center justify-between gap-sm px-md py-md rounded-lg font-label text-label-lg text-left hover:opacity-85 transition-all">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[19px]" aria-hidden="true">ios_share</span>
+              <span>Экспорт</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="pt-md border-t border-line/20">
+        <p class="theme-desk-ink-2 font-body text-label-md">Переключайтесь между листами — активный всегда подсвечен лампой.</p>
+      </div>
+    </aside>
+
+    <!-- Page Stage with 3D Page-Turn Container -->
+    <div id="page-stage" class="flex-1 flex flex-col">
+
+      <!-- PAGE 1: ACTIVE CHAPTER -->
+      <section data-page="chapter" class="notebook-page flex-1 flex flex-col">
+        <main class="flex-1 px-lg py-xl flex flex-col gap-lg">
+          <div class="flex items-center justify-between">
+            <span class="theme-desk-ink-2 font-body text-body-md tabular-nums">Позиция 1 · 30 слов</span>
+            <button type="button" data-nav-page="toc" class="theme-desk-ink-2 font-label text-label-md hover:opacity-80">Все главы →</button>
+          </div>
+
+          <article class="lamp-active border rounded-lg p-xl flex flex-col gap-lg">
+            <h1 class="relative z-10 theme-paper-ink font-headline text-display-lg-mobile text-balance">Глава один</h1>
+            <div class="relative z-10 flex flex-col gap-lg">
+              <p data-edit-paragraph="1" tabindex="0" role="button" class="theme-paper-ink font-headline text-body-lg text-pretty leading-relaxed cursor-pointer hover:opacity-80 transition-opacity rounded-md focus-visible:ring-2 focus-visible:ring-primary focus:outline-none">
+                Это глава будет про Тихого Дэна. Классного парня.
+              </p>
+              <p data-edit-paragraph="2" tabindex="0" role="button" class="theme-paper-ink font-headline text-body-lg text-pretty leading-relaxed cursor-pointer hover:opacity-80 transition-opacity rounded-md focus-visible:ring-2 focus-visible:ring-primary focus:outline-none">
+                Звали моего друга Серж Ган. Он давно был моим другом.
+              </p>
+              <p data-edit-paragraph="3" tabindex="0" role="button" class="theme-paper-ink font-headline text-body-lg text-pretty leading-relaxed cursor-pointer hover:opacity-80 transition-opacity rounded-md focus-visible:ring-2 focus-visible:ring-primary focus:outline-none">
+                Дэн был тем еще с ничем, я никогда особо ему не доверял.
+              </p>
+            </div>
+            <p class="relative z-10 theme-paper-ink-2 font-body text-label-md pt-sm">Нажмите на абзац, чтобы поправить текст</p>
+          </article>
+        </main>
+
+        <footer class="theme-footer sticky bottom-0 z-20 backdrop-blur-sm border-t px-lg py-md flex items-center gap-sm">
+          <button type="button" data-nav-page="dictation" class="record-lit flex-1 inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 active:scale-95 transition-all">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">mic</span>
+            <span>Диктовать</span>
+          </button>
+          <button id="open-edit-sheet-btn" type="button" class="theme-desk-btn inline-flex items-center justify-center gap-xs px-lg py-md rounded-full border font-label text-label-lg hover:border-primary/60 transition-colors">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_fix_high</span>
+            <span>Правка</span>
+          </button>
+          <button type="button" data-nav-page="export" aria-label="Экспорт" class="theme-desk-btn inline-flex items-center justify-center w-11 h-11 rounded-full border hover:border-primary/60 transition-colors">
+            <span class="material-symbols-outlined text-[20px]">ios_share</span>
+          </button>
+        </footer>
+      </section>
+
+      <!-- PAGE 2: DICTATION -->
+      <section data-page="dictation" hidden class="notebook-page flex-1 flex flex-col">
+        <main class="flex-1 px-lg py-xl flex flex-col gap-xl">
+          <div class="flex items-center justify-between">
+            <h1 class="theme-desk-ink font-headline text-headline-lg">Диктовка</h1>
+            <span class="theme-desk-ink-2 font-body text-label-md">Глава один</span>
+          </div>
+
+          <div class="lamp-shadow-card grid grid-cols-2 gap-xs p-xs rounded-full border">
+            <button id="dict-tab-voice" type="button" class="theme-active-badge py-sm px-md rounded-full border font-label text-label-lg text-center">Голос</button>
+            <button id="dict-tab-text" type="button" class="theme-desk-ink-2 py-sm px-md rounded-full font-label text-label-lg text-center">Текст</button>
+          </div>
+
+          <article id="dict-panel-voice" class="lamp-active border rounded-lg p-2xl flex flex-col items-center text-center gap-xl">
+            <div id="dict-waveform" class="relative z-10 flex items-center justify-center gap-sm h-12" aria-hidden="true">
+              <span class="wave-bar w-1 h-4 rounded-full bg-line/60"></span>
+              <span class="wave-bar w-1 h-8 rounded-full bg-primary/70"></span>
+              <span class="wave-bar w-1 h-12 rounded-full bg-primary"></span>
+              <span class="wave-bar w-1 h-7 rounded-full bg-primary/80"></span>
+              <span class="wave-bar w-1 h-4 rounded-full bg-line/60"></span>
+            </div>
+            <span id="dict-timer" class="relative z-10 theme-paper-ink font-display text-display-lg tabular-nums">00:00</span>
+            <button id="dict-record-btn" type="button" class="record-lit relative z-10 w-full inline-flex items-center justify-center gap-sm px-xl py-lg rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90 active:scale-95 transition-all">
+              <span id="dict-record-dot" hidden class="rec-dot-pulse w-2.5 h-2.5 rounded-full bg-on-primary" aria-hidden="true"></span>
+              <span id="dict-record-icon" class="material-symbols-outlined text-[20px]" aria-hidden="true">mic</span>
+              <span id="dict-record-label">Начать запись</span>
+            </button>
+            <p id="dict-status-hint" class="relative z-10 theme-paper-ink-2 font-body text-label-md">До 10 минут · сначала попадёт в черновик</p>
+          </article>
+
+          <article id="dict-panel-text" hidden class="lamp-active border rounded-lg p-xl flex flex-col gap-lg">
+            <textarea rows="6" placeholder="Наговорите или введите текст — он попадёт в черновики" class="relative z-10 theme-paper-input w-full rounded-md border px-lg py-md text-body-lg focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"></textarea>
+            <button type="button" data-nav-page="drafts" class="record-lit relative z-10 w-full inline-flex items-center justify-center px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg hover:opacity-90">
+              <span>Сохранить в черновики</span>
+            </button>
+          </article>
+        </main>
+      </section>
+
+      <!-- PAGE 3: DRAFTS LIST -->
+      <section data-page="drafts" hidden class="notebook-page flex-1 flex flex-col">
+        <main class="flex-1 px-lg pt-xl pb-24 flex flex-col gap-lg">
+          <div class="flex items-baseline justify-between">
+            <h1 class="theme-desk-ink font-headline text-headline-lg">Черновики</h1>
+            <span id="drafts-count-label" class="theme-desk-ink-2 font-body text-label-md tabular-nums">3 черновика</span>
+          </div>
+
+          <div class="relative">
+            <span class="theme-desk-ink-2 material-symbols-outlined text-[18px] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">search</span>
+            <input id="drafts-search-input" type="search" placeholder="Поиск по названию или тексту…" class="lamp-shadow-card w-full rounded-full border pl-10 pr-lg py-sm font-body text-body-md focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none">
+          </div>
+
+          <article data-draft-card class="lamp-shadow-card border rounded-lg p-lg flex flex-col gap-md">
+            <div class="flex flex-col gap-xs min-w-0">
+              <span class="theme-active-badge self-start px-sm py-xs rounded-full border font-label text-label-sm">В очереди · форматируется</span>
+              <h2 class="theme-desk-ink-2 font-headline text-headline-md italic truncate">Без названия</h2>
+              <span class="theme-desk-ink-2 font-body text-label-md">Глава один · Только что</span>
+            </div>
+            <p class="theme-desk-ink-2 font-body text-body-md line-clamp-2">Надо не забыть вставить сцену на вокзале перед разговором с Дэном, там хорошо ложится пауза.</p>
+            <div class="flex items-center gap-sm pt-xs">
+              <button type="button" data-nav-page="chapter" class="flex-1 inline-flex items-center justify-center gap-xs px-md py-sm rounded-full bg-primary text-on-primary font-label text-label-md">
+                <span class="material-symbols-outlined text-[16px]">check</span>
+                <span>Записать</span>
+              </button>
+              <button type="button" data-open-draft data-draft-title data-draft-meta="Глава один · Только что" data-draft-status="queue" data-draft-original="Надо не забыть вставить сцену на вокзале перед разговором с Дэном, там хорошо ложится пауза. Пока не уверен, с какой реплики начать, но ощущение пустого перрона и холодного ветра точно задаст нужный тон всей главе." data-draft-formatted class="theme-desk-btn inline-flex items-center justify-center px-lg py-sm rounded-full border font-label text-label-md">Открыть</button>
+            </div>
+          </article>
+
+          <article data-draft-card class="lamp-shadow-card border rounded-lg p-lg flex flex-col gap-md">
+            <div class="flex flex-col gap-xs min-w-0">
+              <span class="theme-diff-after theme-status-success self-start px-sm py-xs rounded-full border font-label text-label-sm">Готово: выберите вариант</span>
+              <h2 class="theme-desk-ink font-headline text-headline-md truncate">О прежнем ритме</h2>
+              <span class="theme-desk-ink-2 font-body text-label-md">Глава один · 5 мин назад</span>
+            </div>
+            <p class="theme-desk-ink-2 font-body text-body-md line-clamp-2">Раньше я много работал, а сейчас стараюсь работать меньше. И, как мне кажется, это выматывает меня немного.</p>
+            <div class="flex items-center gap-sm pt-xs">
+              <button type="button" data-nav-page="chapter" class="flex-1 inline-flex items-center justify-center gap-xs px-md py-sm rounded-full bg-primary text-on-primary font-label text-label-md">
+                <span class="material-symbols-outlined text-[16px]">check</span>
+                <span>Записать</span>
+              </button>
+              <button type="button" data-open-draft data-draft-title="О прежнем ритме" data-draft-meta="Глава один · 5 мин назад" data-draft-status="ready" data-draft-original="Раньше я много работал, а сейчас стараюсь работать меньше. И, как мне кажется, это выматывает меня немного." data-draft-formatted="Раньше я работал без остановки, а теперь учусь сбавлять темп. Парадоксально, но непривычная тишина выматывает меня даже сильнее прежней гонки." class="theme-desk-btn inline-flex items-center justify-center px-lg py-sm rounded-full border font-label text-label-md">Открыть</button>
+            </div>
+          </article>
+
+          <article data-draft-card class="lamp-shadow-card border rounded-lg p-lg flex flex-col gap-md">
+            <div class="flex flex-col gap-xs min-w-0">
+              <span class="theme-diff-after theme-status-success self-start px-sm py-xs rounded-full border font-label text-label-sm">Готово: выберите вариант</span>
+              <h2 class="theme-desk-ink font-headline text-headline-md truncate">Утро на веранде</h2>
+              <span class="theme-desk-ink-2 font-body text-label-md">Глава один · 15 мин назад</span>
+            </div>
+            <p class="theme-desk-ink-2 font-body text-body-md line-clamp-2">Утром на веранде пахло мокрой листвой, и я впервые за неделю никуда не спешил.</p>
+            <div class="flex items-center gap-sm pt-xs">
+              <button type="button" data-nav-page="chapter" class="flex-1 inline-flex items-center justify-center gap-xs px-md py-sm rounded-full bg-primary text-on-primary font-label text-label-md">
+                <span class="material-symbols-outlined text-[16px]">check</span>
+                <span>Записать</span>
+              </button>
+              <button type="button" data-open-draft data-draft-title="Утро на веранде" data-draft-meta="Глава один · 15 мин назад" data-draft-status="ready" data-draft-original="Утром на веранде пахло мокрой листвой, и я впервые за неделю никуда не спешил. Кофе остывал быстрее обычного, но уходить в дом не хотелось." data-draft-formatted="Утро на веранде пахло дождём и мокрой листвой. Впервые за всю неделю мне не нужно было никуда бежать — кофе остывал в чашке, а я просто слушал сад." class="theme-desk-btn inline-flex items-center justify-center px-lg py-sm rounded-full border font-label text-label-md">Открыть</button>
+            </div>
+          </article>
+
+          <div id="drafts-empty-state" hidden class="lamp-shadow-card border border-dashed rounded-lg p-2xl flex flex-col items-center text-center gap-sm">
+            <span class="theme-desk-ink-2 material-symbols-outlined text-[28px]">search_off</span>
+            <p class="theme-desk-ink font-headline text-headline-md">Ничего не найдено</p>
+            <p class="theme-desk-ink-2 font-body text-body-md">Попробуйте другое слово или очистите поиск.</p>
+          </div>
+        </main>
+      </section>
+
+      <!-- PAGE 4: UNIFIED TABLE OF CONTENTS (BOOKS + CHAPTERS) -->
+      <section data-page="toc" hidden class="notebook-page flex-1 flex flex-col">
+        <main class="flex-1 px-lg py-xl flex flex-col gap-lg">
+          <div class="flex items-baseline justify-between">
+            <h1 class="theme-desk-ink font-headline text-headline-lg">Оглавление</h1>
+            <span id="toc-books-count" class="theme-desk-ink-2 font-body text-label-md">2 книги</span>
+          </div>
+
+          <div id="toc-books-list" class="flex flex-col gap-lg">
+            <!-- Book 1 (initially active) -->
+            <article data-book-card data-book-title="Моя первая книга" class="lamp-active border rounded-lg p-lg flex flex-col gap-md">
+              <div class="relative z-10 flex items-center justify-between gap-sm">
+                <div class="flex flex-col gap-xs min-w-0">
+                  <span data-book-badge class="theme-active-badge self-start px-md py-xs rounded-full border font-label text-label-sm">Активная</span>
+                  <h2 data-book-heading class="theme-paper-ink font-headline text-headline-md truncate">Моя первая книга</h2>
+                  <p data-book-meta class="theme-paper-ink-2 font-body text-label-md">2 главы · 30 слов</p>
+                </div>
+                <button type="button" data-select-book hidden class="theme-desk-btn shrink-0 px-md py-sm rounded-full border font-label text-label-md">Выбрать</button>
+              </div>
+
+              <div data-book-chapters class="relative z-10 flex flex-col gap-sm pt-xs border-t border-line/25">
+                <button type="button" data-nav-page="chapter" class="theme-paper-btn flex items-center justify-between gap-sm px-md py-sm rounded-lg border border-primary/50 text-left hover:border-primary/80">
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="theme-paper-ink-2 material-symbols-outlined text-[18px]">drag_indicator</span>
+                    <div class="flex flex-col gap-xs min-w-0">
+                      <div class="flex items-center gap-sm flex-wrap">
+                        <span class="theme-paper-ink font-label text-label-lg truncate">1. Глава один</span>
+                        <span class="theme-active-badge px-sm py-xs rounded-full border font-label text-label-sm">Активная</span>
+                      </div>
+                      <span class="theme-paper-ink-2 font-body text-label-md tabular-nums">30 слов</span>
+                    </div>
+                  </div>
+                  <span class="theme-paper-ink-2 material-symbols-outlined text-[18px]">chevron_right</span>
+                </button>
+
+                <button type="button" data-nav-page="chapter" class="theme-paper-btn flex items-center justify-between gap-sm px-md py-sm rounded-lg border text-left hover:border-primary/60">
+                  <div class="flex items-center gap-sm min-w-0">
+                    <span class="material-symbols-outlined text-[18px] opacity-60">drag_indicator</span>
+                    <div class="flex flex-col min-w-0">
+                      <span class="theme-paper-ink font-label text-label-lg truncate">2. Глава два</span>
+                      <span class="theme-paper-ink-2 font-body text-label-md tabular-nums">0 слов</span>
+                    </div>
+                  </div>
+                  <span class="theme-paper-ink-2 material-symbols-outlined text-[18px]">chevron_right</span>
+                </button>
+
+                <button type="button" data-add-chapter class="theme-paper-btn inline-flex items-center justify-center gap-xs px-md py-sm rounded-full border border-dashed font-label text-label-md">
+                  <span class="material-symbols-outlined text-[16px]">add</span>
+                  <span>Добавить главу</span>
+                </button>
+              </div>
+            </article>
+
+            <!-- Book 2 (initially inactive) -->
+            <article data-book-card data-book-title="Вторая книга" class="lamp-shadow-card border rounded-lg p-lg flex flex-col gap-md">
+              <div class="relative z-10 flex items-center justify-between gap-sm">
+                <div class="flex flex-col gap-xs min-w-0">
+                  <span data-book-badge hidden class="theme-active-badge self-start px-md py-xs rounded-full border font-label text-label-sm">Активная</span>
+                  <h2 data-book-heading class="theme-desk-ink font-headline text-headline-md truncate">Вторая книга</h2>
+                  <p data-book-meta class="theme-desk-ink-2 font-body text-label-md">Пока без глав</p>
+                </div>
+                <button type="button" data-select-book class="theme-desk-btn shrink-0 px-md py-sm rounded-full border font-label text-label-md">Выбрать</button>
+              </div>
+
+              <div data-book-chapters hidden class="relative z-10 flex flex-col gap-sm pt-xs border-t border-line/25">
+                <p data-empty-chapters class="theme-paper-ink-2 font-body text-body-md">В этой книге пока нет глав — добавьте первую, чтобы начать диктовку.</p>
+                <button type="button" data-add-chapter class="theme-paper-btn inline-flex items-center justify-center gap-xs px-md py-sm rounded-full border border-dashed font-label text-label-md">
+                  <span class="material-symbols-outlined text-[16px]">add</span>
+                  <span>Добавить главу</span>
+                </button>
+              </div>
+            </article>
+          </div>
+
+          <button id="toc-add-book-btn" type="button" class="theme-desk-btn inline-flex items-center justify-center gap-xs px-lg py-md rounded-full border border-dashed font-label text-label-md hover:border-primary/60 transition-colors">
+            <span class="material-symbols-outlined text-[18px]">add</span>
+            <span>Новая книга</span>
+          </button>
+        </main>
+      </section>
+
+      <!-- PAGE 5: EXPORT -->
+      <section data-page="export" hidden class="notebook-page flex-1 flex flex-col">
+        <main class="flex-1 px-lg py-xl flex flex-col gap-xl">
+          <h1 class="theme-desk-ink font-headline text-headline-lg">Экспорт</h1>
+          <div class="lamp-active border rounded-lg p-xl flex flex-col gap-lg">
+            <div class="relative z-10 flex flex-col gap-sm">
+              <span class="theme-paper-ink-2 font-label text-label-md">Что экспортировать</span>
+              <div class="grid grid-cols-2 gap-sm">
+                <label data-export-pill="nb-scope" class="theme-paper-btn flex items-center gap-sm px-md py-md rounded-md border cursor-pointer">
+                  <input type="radio" name="nb-scope" value="book" class="theme-paper-radio text-primary focus:ring-primary">
+                  <span class="font-body text-body-md">Вся книга</span>
+                </label>
+                <label data-export-pill="nb-scope" class="theme-active-badge flex items-center gap-sm px-md py-md rounded-md border cursor-pointer">
+                  <input type="radio" name="nb-scope" value="chapter" checked class="theme-paper-radio text-primary focus:ring-primary">
+                  <span class="font-body text-body-md">Глава</span>
+                </label>
+              </div>
+              <div id="export-chapter-picker" class="pt-xs">
+                <select id="export-chapter-select" aria-label="Выберите главу для экспорта" class="theme-paper-input w-full rounded-md border px-md py-sm font-body text-body-md focus:border-primary focus-visible:ring-2 focus-visible:ring-primary focus:outline-none">
+                  <option value="Глава один">1. Глава один · 30 слов (активная)</option>
+                  <option value="Глава два">2. Глава два · 0 слов</option>
+                </select>
+              </div>
+            </div>
+            <div class="relative z-10 flex flex-col gap-sm">
+              <span class="theme-paper-ink-2 font-label text-label-md">Формат</span>
+              <div class="grid grid-cols-2 gap-sm">
+                <label data-export-pill="nb-format" class="theme-active-badge flex items-center gap-sm px-md py-md rounded-md border cursor-pointer">
+                  <input type="radio" name="nb-format" value="md" checked class="theme-paper-radio text-primary focus:ring-primary">
+                  <span class="font-body text-body-md">Markdown</span>
+                </label>
+                <label data-export-pill="nb-format" class="theme-paper-btn flex items-center gap-sm px-md py-md rounded-md border cursor-pointer">
+                  <input type="radio" name="nb-format" value="docx" class="theme-paper-radio text-primary focus:ring-primary">
+                  <span class="font-body text-body-md">DOCX</span>
+                </label>
+              </div>
+            </div>
+            <p id="export-file-preview" class="relative z-10 theme-paper-ink-2 font-body text-label-md text-center">Будет отправлен: Глава один.md</p>
+            <button id="export-send-btn" type="button" class="record-lit relative z-10 w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg">
+              <span class="material-symbols-outlined text-[18px]">send</span>
+              <span>Отправить файл в чат</span>
+            </button>
+            <p id="export-feedback" hidden class="relative z-10 theme-status-success font-body text-label-md text-center"></p>
+          </div>
+        </main>
+      </section>
+    </div>
+
+    <!-- INLINE BOTTOM SHEET FOR "ПРАВКА" -> "ДО / ПОСЛЕ" -->
+    <div id="edit-sheet-backdrop" hidden class="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px]"></div>
+    <section id="edit-sheet" hidden aria-label="Правка главы" class="theme-menu fixed inset-x-0 bottom-0 z-40 max-h-[724px] overflow-y-auto rounded-t-2xl border-t p-xl flex flex-col gap-lg shadow-2xl" data-stitch-vh="max-h-[724px]===max-h-[82vh]">
+      <div class="flex items-center justify-between">
+        <h2 id="sheet-title" class="theme-paper-ink font-headline text-headline-md">Правка главы</h2>
+        <button id="close-edit-sheet-btn" type="button" aria-label="Закрыть" class="theme-paper-ink-2 w-8 h-8 inline-flex items-center justify-center rounded-full">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <!-- Step 1: Instruction -->
+      <div id="sheet-step-input" class="flex flex-col gap-md">
+        <div class="lamp-shadow-card grid grid-cols-2 gap-xs p-xs rounded-full border">
+          <button id="sheet-tab-voice" type="button" class="theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center">Голосом</button>
+          <button id="sheet-tab-text" type="button" class="theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center">Текстом</button>
+        </div>
+        <p id="sheet-voice-desc" class="theme-paper-ink-2 font-body text-body-md leading-relaxed">
+          Скажите, что изменить: «сократи первый абзац» или «переставь финал в начало».
+        </p>
+        <textarea id="sheet-text-input" hidden rows="3" placeholder="Опишите правку текстом…" class="theme-paper-input w-full rounded-md border px-md py-sm text-body-md focus:border-primary focus-visible:ring-2 focus-visible:ring-primary focus:outline-none resize-none"></textarea>
+        <button id="sheet-generate-plan-btn" type="button" class="record-lit w-full inline-flex items-center justify-center gap-sm px-xl py-md rounded-full bg-primary text-on-primary font-label text-label-lg">
+          <span class="material-symbols-outlined text-[18px]">auto_fix_high</span>
+          <span>Составить план</span>
+        </button>
+      </div>
+
+      <!-- Step 2: Diff Preview -->
+      <div id="sheet-step-preview" hidden class="flex flex-col gap-md">
+        <p id="sheet-diff-label" class="theme-paper-ink-2 font-body text-label-md">Абзац 1 · Сократил до двух предложений</p>
+        <div class="theme-paper-btn rounded-lg border p-md flex flex-col gap-xs">
+          <span class="theme-paper-ink-2 font-label text-label-sm uppercase">ДО</span>
+          <p id="sheet-diff-before" class="theme-paper-ink font-headline text-body-md">Это глава будет про Тихого Дэна. Классного парня.</p>
+        </div>
+        <div class="theme-diff-after rounded-lg border p-md flex flex-col gap-xs">
+          <span class="theme-status-success font-label text-label-sm uppercase">ПОСЛЕ</span>
+          <p class="theme-paper-ink font-headline text-body-md">Это глава про Тихого Дэна, классного парня, а моего друга звали Серж Ган.</p>
+        </div>
+        <div class="grid grid-cols-2 gap-sm">
+          <button id="sheet-back-btn" type="button" class="theme-paper-btn px-lg py-sm rounded-full border font-label text-label-md">Назад</button>
+          <button id="sheet-apply-btn" type="button" class="record-lit px-lg py-sm rounded-full bg-primary text-on-primary font-label text-label-md">Применить</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- INLINE BOTTOM SHEET FOR FULL DRAFT VIEW ("ОТКРЫТЬ") -->
+    <div id="draft-detail-backdrop" hidden class="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px]"></div>
+    <section id="draft-detail-sheet" hidden aria-label="Просмотр черновика" class="theme-menu fixed inset-x-0 bottom-0 z-40 max-h-[724px] overflow-y-auto rounded-t-2xl border-t p-xl flex flex-col gap-lg shadow-2xl" data-stitch-vh="max-h-[724px]===max-h-[82vh]">
+      <div class="flex items-start justify-between gap-sm">
+        <div class="flex flex-col gap-xs min-w-0">
+          <div class="flex items-center gap-xs flex-wrap">
+            <span class="theme-paper-btn px-sm py-xs rounded-full border font-label text-label-sm">Черновик</span>
+            <span id="draft-detail-status" class="theme-diff-after theme-status-success px-sm py-xs rounded-full border font-label text-label-sm">Готово: выберите вариант</span>
+          </div>
+          <div class="flex items-center gap-xs flex-wrap">
+            <select id="draft-target-chapter" aria-label="Целевая глава" class="theme-paper-input rounded-full border px-sm py-xs font-label text-label-sm focus:border-primary focus-visible:ring-2 focus-visible:ring-primary focus:outline-none">
+              <option value="Глава один">Глава один</option>
+              <option value="Глава два">Глава два</option>
+            </select>
+            <span id="draft-detail-meta" class="theme-paper-ink-2 font-body text-label-md">Только что</span>
+          </div>
+        </div>
+        <button id="close-draft-detail-btn" type="button" aria-label="Закрыть" class="theme-paper-ink-2 shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-full">
+          <span class="material-symbols-outlined text-[20px]">close</span>
+        </button>
+      </div>
+
+      <div class="flex flex-col gap-xs">
+        <button id="draft-title-display" type="button" aria-label="Изменить название черновика" class="flex items-center justify-between gap-sm text-left group py-xs rounded-md">
+          <h2 id="draft-title-text" class="theme-paper-ink-2 font-headline text-headline-md italic truncate">Без названия</h2>
+          <span class="theme-paper-ink-2 shrink-0 w-8 h-8 inline-flex items-center justify-center rounded-full opacity-75 group-hover:opacity-100 transition-opacity">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span>
+          </span>
+        </button>
+
+        <div id="draft-title-edit" hidden class="flex items-center gap-xs">
+          <input id="draft-detail-title" type="text" placeholder="Название черновика…" class="theme-paper-input flex-1 min-w-0 rounded-md border px-md py-sm font-headline text-headline-md focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none">
+          <button id="draft-title-save-btn" type="button" aria-label="Сохранить название" class="theme-active-badge shrink-0 w-10 h-10 inline-flex items-center justify-center rounded-full border">
+            <span class="material-symbols-outlined text-[18px]">check</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="lamp-shadow-card grid grid-cols-2 gap-xs p-xs rounded-full border">
+        <button id="draft-seg-original" type="button" class="theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center">Исходный</button>
+        <button id="draft-seg-formatted" type="button" class="theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center">Отформатированный</button>
+      </div>
+
+      <div class="theme-paper-btn rounded-lg border p-lg">
+        <p id="draft-detail-body" class="theme-paper-ink font-headline text-body-lg leading-relaxed"></p>
+      </div>
+
+      <div class="flex items-center gap-sm">
+        <button id="draft-detail-delete-btn" type="button" class="theme-paper-btn inline-flex items-center justify-center gap-xs px-lg py-sm rounded-full border font-label text-label-md">
+          <span class="theme-status-danger material-symbols-outlined text-[18px]">delete</span>
+          <span class="theme-status-danger">Удалить</span>
+        </button>
+        <button id="draft-detail-commit-btn" type="button" class="record-lit flex-1 inline-flex items-center justify-center gap-xs px-lg py-sm rounded-full bg-primary text-on-primary font-label text-label-md">
+          <span class="material-symbols-outlined text-[18px]">check</span>
+          <span>Записать в главу</span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      const stage = document.getElementById('lamp-stage');
+      const lampToggle = document.getElementById('lamp-toggle');
+      const lampLabel = document.getElementById('lamp-label');
+      const lampIcon = document.getElementById('lamp-icon');
+
+      const drawer = document.getElementById('binding-drawer');
+      const backdrop = document.getElementById('binding-backdrop');
+      const openBindingBtn = document.getElementById('open-binding-btn');
+      const spineEdgePull = document.getElementById('spine-edge-pull');
+      const closeBindingBtn = document.getElementById('close-binding-btn');
+
+      const pages = Array.from(document.querySelectorAll('[data-page]'));
+      const navButtons = Array.from(document.querySelectorAll('[data-nav-page]'));
+      let currentPage = 'chapter';
+
+      function applyLamp(mode) {
+        const isEvening = mode !== 'day';
+        stage.dataset.lamp = isEvening ? 'evening' : 'day';
+        lampToggle.setAttribute('aria-pressed', String(isEvening));
+        lampToggle.classList.toggle('lamp-toggle-on', isEvening);
+        lampToggle.classList.toggle('theme-desk-btn', !isEvening);
+        lampLabel.textContent = isEvening ? 'Лампа' : 'Дневной';
+        lampIcon.textContent = isEvening ? 'wb_incandescent' : 'light_mode';
+      }
+      applyLamp(localStorage.getItem('sofia-lamp') || 'evening');
+      lampToggle.addEventListener('click', () => {
+        const next = stage.dataset.lamp === 'evening' ? 'day' : 'evening';
+        localStorage.setItem('sofia-lamp', next);
+        applyLamp(next);
+      });
+
+      function openDrawer() {
+        drawer.hidden = false;
+        backdrop.hidden = false;
+        openBindingBtn.setAttribute('aria-expanded', 'true');
+      }
+      function closeDrawer() {
+        drawer.hidden = true;
+        backdrop.hidden = true;
+        openBindingBtn.setAttribute('aria-expanded', 'false');
+      }
+      openBindingBtn.addEventListener('click', openDrawer);
+      spineEdgePull.addEventListener('click', openDrawer);
+      closeBindingBtn.addEventListener('click', closeDrawer);
+      backdrop.addEventListener('click', closeDrawer);
+
+      function switchPage(target) {
+        if (target === currentPage) { closeDrawer(); return; }
+        const outgoing = pages.find((p) => p.dataset.page === currentPage);
+        const incoming = pages.find((p) => p.dataset.page === target);
+        if (!incoming) return;
+
+        closeDrawer();
+        currentPage = target;
+
+        navButtons.forEach((btn) => {
+          if (!btn.closest('nav')) return;
+          const isActive = btn.dataset.navPage === target;
+          btn.classList.toggle('nav-bookmark-active', isActive);
+          btn.classList.toggle('theme-desk-ink', !isActive);
+          btn.classList.toggle('border-transparent', !isActive);
+        });
+
+        outgoing.classList.add('page-turning-out');
+        setTimeout(() => {
+          outgoing.hidden = true;
+          outgoing.classList.remove('page-turning-out');
+          incoming.hidden = false;
+          incoming.classList.add('page-turning-in');
+          setTimeout(() => incoming.classList.remove('page-turning-in'), 300);
+        }, 200);
+      }
+
+      navButtons.forEach((btn) => {
+        btn.addEventListener('click', () => switchPage(btn.dataset.navPage));
+      });
+
+      // Dictation tabs & live voice recording animation
+      const dictTabVoice = document.getElementById('dict-tab-voice');
+      const dictTabText = document.getElementById('dict-tab-text');
+      const dictPanelVoice = document.getElementById('dict-panel-voice');
+      const dictPanelText = document.getElementById('dict-panel-text');
+      const dictWaveform = document.getElementById('dict-waveform');
+      const dictTimer = document.getElementById('dict-timer');
+      const dictRecordBtn = document.getElementById('dict-record-btn');
+      const dictRecordDot = document.getElementById('dict-record-dot');
+      const dictRecordIcon = document.getElementById('dict-record-icon');
+      const dictRecordLabel = document.getElementById('dict-record-label');
+      const dictStatusHint = document.getElementById('dict-status-hint');
+
+      let isRecording = false;
+      let recordSeconds = 0;
+      let recordInterval = null;
+
+      function formatTimer(sec) {
+        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+        const s = String(sec % 60).padStart(2, '0');
+        return `${m}:${s}`;
+      }
+
+      function resetRecordingUI() {
+        isRecording = false;
+        if (recordInterval) { clearInterval(recordInterval); recordInterval = null; }
+        recordSeconds = 0;
+        if (dictWaveform) dictWaveform.classList.remove('wave-recording');
+        if (dictTimer) dictTimer.textContent = '00:00';
+        if (dictRecordDot) dictRecordDot.hidden = true;
+        if (dictRecordIcon) dictRecordIcon.hidden = false;
+        if (dictRecordLabel) dictRecordLabel.textContent = 'Начать запись';
+        if (dictStatusHint) dictStatusHint.textContent = 'До 10 минут · сначала попадёт в черновик';
+      }
+
+      if (dictRecordBtn) {
+        dictRecordBtn.addEventListener('click', () => {
+          if (!isRecording) {
+            isRecording = true;
+            recordSeconds = 0;
+            dictWaveform.classList.add('wave-recording');
+            dictRecordDot.hidden = false;
+            dictRecordIcon.hidden = true;
+            dictRecordLabel.textContent = 'Остановить и сохранить';
+            dictStatusHint.textContent = 'Идёт запись… нажмите, чтобы сохранить в черновик';
+            recordInterval = setInterval(() => {
+              recordSeconds += 1;
+              dictTimer.textContent = formatTimer(recordSeconds);
+            }, 1000);
+          } else {
+            resetRecordingUI();
+            switchPage('drafts');
+          }
+        });
+      }
+
+      dictTabVoice.addEventListener('click', () => {
+        dictTabVoice.className = 'theme-active-badge py-sm px-md rounded-full border font-label text-label-lg text-center';
+        dictTabText.className = 'theme-desk-ink-2 py-sm px-md rounded-full font-label text-label-lg text-center';
+        dictPanelVoice.hidden = false;
+        dictPanelText.hidden = true;
+      });
+      dictTabText.addEventListener('click', () => {
+        resetRecordingUI();
+        dictTabText.className = 'theme-active-badge py-sm px-md rounded-full border font-label text-label-lg text-center';
+        dictTabVoice.className = 'theme-desk-ink-2 py-sm px-md rounded-full font-label text-label-lg text-center';
+        dictPanelText.hidden = false;
+        dictPanelVoice.hidden = true;
+      });
+
+      // Inline Edit Bottom Sheet (chapter button or paragraph tap)
+      const editSheet = document.getElementById('edit-sheet');
+      const editBackdrop = document.getElementById('edit-sheet-backdrop');
+      const openEditSheetBtn = document.getElementById('open-edit-sheet-btn');
+      const closeEditSheetBtn = document.getElementById('close-edit-sheet-btn');
+      const sheetTitle = document.getElementById('sheet-title');
+      const sheetDiffLabel = document.getElementById('sheet-diff-label');
+      const sheetDiffBefore = document.getElementById('sheet-diff-before');
+      const sheetStepInput = document.getElementById('sheet-step-input');
+      const sheetStepPreview = document.getElementById('sheet-step-preview');
+      const sheetTabVoice = document.getElementById('sheet-tab-voice');
+      const sheetTabText = document.getElementById('sheet-tab-text');
+      const sheetVoiceDesc = document.getElementById('sheet-voice-desc');
+      const sheetTextInput = document.getElementById('sheet-text-input');
+
+      function openEditSheet(paragraphNum, paragraphText) {
+        if (paragraphNum) {
+          sheetTitle.textContent = `Правка абзаца ${paragraphNum}`;
+          sheetDiffLabel.textContent = `Абзац ${paragraphNum} · Предложенная правка`;
+          if (paragraphText) sheetDiffBefore.textContent = paragraphText;
+        } else {
+          sheetTitle.textContent = 'Правка главы';
+          sheetDiffLabel.textContent = 'Абзац 1 · Сократил до двух предложений';
+          sheetDiffBefore.textContent = 'Это глава будет про Тихого Дэна. Классного парня.';
+        }
+        sheetStepInput.hidden = false;
+        sheetStepPreview.hidden = true;
+        editSheet.hidden = false;
+        editBackdrop.hidden = false;
+      }
+      function closeEditSheet() {
+        editSheet.hidden = true;
+        editBackdrop.hidden = true;
+      }
+      openEditSheetBtn.addEventListener('click', () => openEditSheet(null, null));
+      document.querySelectorAll('[data-edit-paragraph]').forEach((p) => {
+        p.addEventListener('click', () => {
+          openEditSheet(p.dataset.editParagraph, p.textContent.trim());
+        });
+      });
+      closeEditSheetBtn.addEventListener('click', closeEditSheet);
+      editBackdrop.addEventListener('click', closeEditSheet);
+
+      sheetTabVoice.addEventListener('click', () => {
+        sheetTabVoice.className = 'theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center';
+        sheetTabText.className = 'theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center';
+        sheetVoiceDesc.hidden = false;
+        sheetTextInput.hidden = true;
+      });
+      sheetTabText.addEventListener('click', () => {
+        sheetTabText.className = 'theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center';
+        sheetTabVoice.className = 'theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center';
+        sheetTextInput.hidden = false;
+        sheetVoiceDesc.hidden = true;
+      });
+
+      document.getElementById('sheet-generate-plan-btn').addEventListener('click', () => {
+        sheetStepInput.hidden = true;
+        sheetStepPreview.hidden = false;
+      });
+      document.getElementById('sheet-back-btn').addEventListener('click', () => {
+        sheetStepPreview.hidden = true;
+        sheetStepInput.hidden = false;
+      });
+      document.getElementById('sheet-apply-btn').addEventListener('click', closeEditSheet);
+
+      // Drafts Search Filter
+      const draftsSearchInput = document.getElementById('drafts-search-input');
+      const draftsCountLabel = document.getElementById('drafts-count-label');
+      const draftsEmptyState = document.getElementById('drafts-empty-state');
+      const draftCards = Array.from(document.querySelectorAll('[data-draft-card]'));
+
+      if (draftsSearchInput) {
+        draftsSearchInput.addEventListener('input', () => {
+          const query = draftsSearchInput.value.trim().toLowerCase();
+          let visibleCount = 0;
+          draftCards.forEach((card) => {
+            const title = (card.querySelector('h2')?.textContent || '').toLowerCase();
+            const body = (card.querySelector('p')?.textContent || '').toLowerCase();
+            const match = !query || title.includes(query) || body.includes(query);
+            card.hidden = !match;
+            if (match) visibleCount += 1;
+          });
+          if (draftsCountLabel) {
+            draftsCountLabel.textContent = query
+              ? `Найдено: ${visibleCount} из ${draftCards.length}`
+              : `${draftCards.length} черновика`;
+          }
+          if (draftsEmptyState) {
+            draftsEmptyState.hidden = visibleCount > 0;
+          }
+        });
+      }
+
+      // Full Draft Detail Sheet ("Открыть")
+      const draftDetailSheet = document.getElementById('draft-detail-sheet');
+      const draftDetailBackdrop = document.getElementById('draft-detail-backdrop');
+      const draftTitleDisplay = document.getElementById('draft-title-display');
+      const draftTitleText = document.getElementById('draft-title-text');
+      const draftTitleEdit = document.getElementById('draft-title-edit');
+      const draftDetailTitle = document.getElementById('draft-detail-title');
+      const draftTitleSaveBtn = document.getElementById('draft-title-save-btn');
+      const draftTargetChapter = document.getElementById('draft-target-chapter');
+      const draftDetailMeta = document.getElementById('draft-detail-meta');
+      const draftDetailStatus = document.getElementById('draft-detail-status');
+      const draftDetailBody = document.getElementById('draft-detail-body');
+      const draftSegOriginal = document.getElementById('draft-seg-original');
+      const draftSegFormatted = document.getElementById('draft-seg-formatted');
+      const closeDraftDetailBtn = document.getElementById('close-draft-detail-btn');
+      const draftDetailDeleteBtn = document.getElementById('draft-detail-delete-btn');
+      const draftDetailCommitBtn = document.getElementById('draft-detail-commit-btn');
+
+      let activeDraftBtn = null;
+      let activeDraftOriginal = '';
+      let activeDraftFormatted = '';
+      let activeDraftStatus = 'ready';
+
+      function renderDraftTitle(title) {
+        const clean = (title || '').trim();
+        if (clean) {
+          draftTitleText.textContent = clean;
+          draftTitleText.className = 'theme-paper-ink font-headline text-headline-md truncate';
+        } else {
+          draftTitleText.textContent = 'Без названия';
+          draftTitleText.className = 'theme-paper-ink-2 font-headline text-headline-md italic truncate';
+        }
+      }
+
+      function enterTitleEdit() {
+        draftTitleDisplay.hidden = true;
+        draftTitleEdit.hidden = false;
+        draftDetailTitle.focus();
+        draftDetailTitle.select();
+      }
+
+      function commitTitleEdit() {
+        const nextTitle = draftDetailTitle.value.trim();
+        renderDraftTitle(nextTitle);
+        if (activeDraftBtn) {
+          activeDraftBtn.dataset.draftTitle = nextTitle;
+          const cardHeading = activeDraftBtn.closest('article')?.querySelector('h2');
+          if (cardHeading) {
+            cardHeading.textContent = nextTitle || 'Без названия';
+          }
+        }
+        draftTitleEdit.hidden = true;
+        draftTitleDisplay.hidden = false;
+      }
+
+      function syncDraftVariantView(variant) {
+        const isFormatted = variant === 'formatted';
+        draftSegOriginal.className = !isFormatted
+          ? 'theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center'
+          : 'theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center';
+        draftSegFormatted.className = isFormatted
+          ? 'theme-active-badge py-xs px-md rounded-full border font-label text-label-md text-center'
+          : 'theme-desk-ink-2 py-xs px-md rounded-full font-label text-label-md text-center';
+
+        if (isFormatted) {
+          if (activeDraftStatus === 'queue' || !activeDraftFormatted) {
+            draftDetailBody.textContent = 'Текст ещё форматируется в фоновой очереди — пока можно записать исходный вариант.';
+            draftDetailBody.classList.add('opacity-70', 'italic');
+          } else {
+            draftDetailBody.textContent = activeDraftFormatted;
+            draftDetailBody.classList.remove('opacity-70', 'italic');
+          }
+        } else {
+          draftDetailBody.textContent = activeDraftOriginal;
+          draftDetailBody.classList.remove('opacity-70', 'italic');
+        }
+      }
+
+      function openDraftDetail(btn) {
+        activeDraftBtn = btn;
+        const currentTitle = btn.dataset.draftTitle || '';
+        draftDetailTitle.value = currentTitle;
+        renderDraftTitle(currentTitle);
+        draftTitleEdit.hidden = true;
+        draftTitleDisplay.hidden = false;
+
+        const rawMeta = btn.dataset.draftMeta || '';
+        const metaParts = rawMeta.split('·').map((s) => s.trim());
+        const chapterPart = metaParts[0] || 'Глава один';
+        const timePart = metaParts.slice(1).join(' · ') || rawMeta;
+        if (draftTargetChapter) {
+          const hasOption = Array.from(draftTargetChapter.options).some((opt) => opt.value === chapterPart);
+          if (hasOption) draftTargetChapter.value = chapterPart;
+        }
+        draftDetailMeta.textContent = timePart;
+
+        activeDraftOriginal = btn.dataset.draftOriginal || '';
+        activeDraftFormatted = btn.dataset.draftFormatted || '';
+        activeDraftStatus = btn.dataset.draftStatus || 'ready';
+
+        if (activeDraftStatus === 'queue') {
+          draftDetailStatus.textContent = 'В очереди · форматируется';
+          draftDetailStatus.className = 'theme-active-badge px-sm py-xs rounded-full border font-label text-label-sm';
+        } else {
+          draftDetailStatus.textContent = 'Готово: выберите вариант';
+          draftDetailStatus.className = 'theme-diff-after theme-status-success px-sm py-xs rounded-full border font-label text-label-sm';
+        }
+
+        const defaultVariant = activeDraftStatus === 'ready' && activeDraftFormatted ? 'formatted' : 'original';
+        syncDraftVariantView(defaultVariant);
+
+        draftDetailSheet.hidden = false;
+        draftDetailBackdrop.hidden = false;
+      }
+      function closeDraftDetail() {
+        draftTitleEdit.hidden = true;
+        draftTitleDisplay.hidden = false;
+        draftDetailSheet.hidden = true;
+        draftDetailBackdrop.hidden = true;
+      }
+
+      if (draftTargetChapter) {
+        draftTargetChapter.addEventListener('change', () => {
+          if (activeDraftBtn) {
+            const timePart = draftDetailMeta.textContent.trim();
+            activeDraftBtn.dataset.draftMeta = `${draftTargetChapter.value} · ${timePart}`;
+          }
+        });
+      }
+
+      draftTitleDisplay.addEventListener('click', enterTitleEdit);
+      draftTitleSaveBtn.addEventListener('click', commitTitleEdit);
+      draftDetailTitle.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); commitTitleEdit(); }
+        if (e.key === 'Escape') {
+          draftDetailTitle.value = activeDraftBtn?.dataset.draftTitle || '';
+          draftTitleEdit.hidden = true;
+          draftTitleDisplay.hidden = false;
+        }
+      });
+
+      draftSegOriginal.addEventListener('click', () => syncDraftVariantView('original'));
+      draftSegFormatted.addEventListener('click', () => syncDraftVariantView('formatted'));
+      document.querySelectorAll('[data-open-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => openDraftDetail(btn));
+      });
+      closeDraftDetailBtn.addEventListener('click', closeDraftDetail);
+      draftDetailBackdrop.addEventListener('click', closeDraftDetail);
+      draftDetailDeleteBtn.addEventListener('click', closeDraftDetail);
+      draftDetailCommitBtn.addEventListener('click', () => {
+        closeDraftDetail();
+        switchPage('chapter');
+      });
+
+      // Active Book Switching in Оглавление (lifts book to top + lights it with lamp)
+      const tocBooksList = document.getElementById('toc-books-list');
+      const activeBookHeader = document.getElementById('active-book-header');
+      const drawerBookName = document.getElementById('drawer-book-name');
+
+      function setActiveBookCard(selectedCard) {
+        const cards = Array.from(tocBooksList.querySelectorAll('[data-book-card]'));
+        cards.forEach((card) => {
+          const isSelected = card === selectedCard;
+          const badge = card.querySelector('[data-book-badge]');
+          const heading = card.querySelector('[data-book-heading]');
+          const meta = card.querySelector('[data-book-meta]');
+          const selectBtn = card.querySelector('[data-select-book]');
+          const chapters = card.querySelector('[data-book-chapters]');
+
+          card.classList.toggle('lamp-active', isSelected);
+          card.classList.toggle('lamp-shadow-card', !isSelected);
+          card.classList.remove('book-rising');
+
+          badge.hidden = !isSelected;
+          selectBtn.hidden = isSelected;
+          chapters.hidden = !isSelected;
+
+          heading.classList.toggle('theme-paper-ink', isSelected);
+          heading.classList.toggle('theme-desk-ink', !isSelected);
+          meta.classList.toggle('theme-paper-ink-2', isSelected);
+          meta.classList.toggle('theme-desk-ink-2', !isSelected);
+        });
+
+        tocBooksList.prepend(selectedCard);
+        void selectedCard.offsetWidth;
+        selectedCard.classList.add('book-rising');
+
+        const nextTitle = selectedCard.dataset.bookTitle || '';
+        activeBookHeader.textContent = nextTitle;
+        drawerBookName.textContent = nextTitle;
+      }
+
+      tocBooksList.addEventListener('click', (e) => {
+        const selectBtn = e.target.closest('[data-select-book]');
+        if (selectBtn) {
+          const card = selectBtn.closest('[data-book-card]');
+          if (card) setActiveBookCard(card);
+          return;
+        }
+        const addChapterBtn = e.target.closest('[data-add-chapter]');
+        if (addChapterBtn) {
+          const chaptersWrap = addChapterBtn.closest('[data-book-chapters]');
+          if (!chaptersWrap) return;
+          const emptyMsg = chaptersWrap.querySelector('[data-empty-chapters]');
+          if (emptyMsg) emptyMsg.remove();
+          const nextNum = chaptersWrap.querySelectorAll('[data-nav-page="chapter"]').length + 1;
+          const newRow = document.createElement('button');
+          newRow.type = 'button';
+          newRow.dataset.navPage = 'chapter';
+          newRow.className = 'book-rising theme-paper-btn flex items-center justify-between gap-sm px-md py-sm rounded-lg border text-left hover:border-primary/60';
+          newRow.innerHTML = `
+            <div class="flex items-center gap-sm min-w-0">
+              <span class="material-symbols-outlined text-[18px] opacity-60">drag_indicator</span>
+              <div class="flex flex-col min-w-0">
+                <span class="theme-paper-ink font-label text-label-lg truncate">${nextNum}. Новая глава</span>
+                <span class="theme-paper-ink-2 font-body text-label-md tabular-nums">0 слов</span>
+              </div>
+            </div>
+            <span class="theme-paper-ink-2 material-symbols-outlined text-[18px]">chevron_right</span>
+          `;
+          newRow.addEventListener('click', () => switchPage('chapter'));
+          chaptersWrap.insertBefore(newRow, addChapterBtn);
+          const bookCard = chaptersWrap.closest('[data-book-card]');
+          const bookMeta = bookCard?.querySelector('[data-book-meta]');
+          if (bookMeta) bookMeta.textContent = `${nextNum} ${nextNum === 1 ? 'глава' : nextNum < 5 ? 'главы' : 'глав'} · 0 слов`;
+        }
+      });
+
+      const tocAddBookBtn = document.getElementById('toc-add-book-btn');
+      const tocBooksCount = document.getElementById('toc-books-count');
+      if (tocAddBookBtn) {
+        tocAddBookBtn.addEventListener('click', () => {
+          const nextBookNum = tocBooksList.querySelectorAll('[data-book-card]').length + 1;
+          const title = `Книга ${nextBookNum}`;
+          const newCard = document.createElement('article');
+          newCard.dataset.bookCard = '';
+          newCard.dataset.bookTitle = title;
+          newCard.className = 'lamp-shadow-card border rounded-lg p-lg flex flex-col gap-md';
+          newCard.innerHTML = `
+            <div class="relative z-10 flex items-center justify-between gap-sm">
+              <div class="flex flex-col gap-xs min-w-0">
+                <span data-book-badge hidden class="theme-active-badge self-start px-md py-xs rounded-full border font-label text-label-sm">Активная</span>
+                <h2 data-book-heading class="theme-desk-ink font-headline text-headline-md truncate">${title}</h2>
+                <p data-book-meta class="theme-desk-ink-2 font-body text-label-md">Пока без глав</p>
+              </div>
+              <button type="button" data-select-book class="theme-desk-btn shrink-0 px-md py-sm rounded-full border font-label text-label-md">Выбрать</button>
+            </div>
+            <div data-book-chapters hidden class="relative z-10 flex flex-col gap-sm pt-xs border-t border-line/25">
+              <p data-empty-chapters class="theme-paper-ink-2 font-body text-body-md">В этой книге пока нет глав — добавьте первую, чтобы начать диктовку.</p>
+              <button type="button" data-add-chapter class="theme-paper-btn inline-flex items-center justify-center gap-xs px-md py-sm rounded-full border border-dashed font-label text-label-md">
+                <span class="material-symbols-outlined text-[16px]">add</span>
+                <span>Добавить главу</span>
+              </button>
+            </div>
+          `;
+          tocBooksList.appendChild(newCard);
+          setActiveBookCard(newCard);
+          if (tocBooksCount) tocBooksCount.textContent = `${nextBookNum} ${nextBookNum < 5 ? 'книги' : 'книг'}`;
+        });
+      }
+
+      // Keyboard access for editable paragraphs
+      document.querySelectorAll('[data-edit-paragraph]').forEach((p) => {
+        p.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            openEditSheet(p.dataset.editParagraph, p.textContent.trim());
+          }
+        });
+      });
+
+      // Global Escape to close topmost open sheet or drawer
+      document.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        if (!draftDetailSheet.hidden && draftTitleEdit.hidden) { closeDraftDetail(); return; }
+        if (!editSheet.hidden) { closeEditSheet(); return; }
+        if (!drawer.hidden) { closeDrawer(); }
+      });
+
+      // Interactive Export radio pills, chapter picker & send feedback
+      const exportSendBtn = document.getElementById('export-send-btn');
+      const exportFeedback = document.getElementById('export-feedback');
+      const exportChapterPicker = document.getElementById('export-chapter-picker');
+      const exportChapterSelect = document.getElementById('export-chapter-select');
+      const exportFilePreview = document.getElementById('export-file-preview');
+
+      function updateExportPreview() {
+        const isBook = document.querySelector('input[name="nb-scope"]:checked')?.value === 'book';
+        const ext = document.querySelector('input[name="nb-format"]:checked')?.value === 'docx' ? 'docx' : 'md';
+        if (exportChapterPicker) exportChapterPicker.hidden = isBook;
+        const targetName = isBook
+          ? (activeBookHeader?.textContent?.trim() || 'Моя первая книга')
+          : (exportChapterSelect?.value || 'Глава один');
+        if (exportFilePreview) {
+          exportFilePreview.textContent = `Будет отправлен: ${targetName}.${ext}`;
+        }
+        return { targetName, fmt: ext.toUpperCase() };
+      }
+
+      document.querySelectorAll('[data-export-pill] input[type="radio"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+          const group = radio.name;
+          document.querySelectorAll(`[data-export-pill="${group}"]`).forEach((pill) => {
+            const input = pill.querySelector('input[type="radio"]');
+            const isChecked = Boolean(input && input.checked);
+            pill.classList.toggle('theme-active-badge', isChecked);
+            pill.classList.toggle('theme-paper-btn', !isChecked);
+          });
+          updateExportPreview();
+          if (exportFeedback) exportFeedback.hidden = true;
+        });
+      });
+
+      if (exportChapterSelect) {
+        exportChapterSelect.addEventListener('change', () => {
+          updateExportPreview();
+          if (exportFeedback) exportFeedback.hidden = true;
+        });
+      }
+
+      if (exportSendBtn && exportFeedback) {
+        exportSendBtn.addEventListener('click', () => {
+          const { targetName, fmt } = updateExportPreview();
+          exportFeedback.textContent = `Готово: «${targetName}» (${fmt}) отправлен в чат.`;
+          exportFeedback.hidden = false;
+        });
+      }
+      updateExportPreview();
+    })();
+  </script>
+
+
+</body></html>
