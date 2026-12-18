@@ -90,7 +90,8 @@ export type EditPlanApplicationFailure =
   | "block-out-of-range"
   | "empty-paragraph"
   | "not-found"
-  | "empty-result";
+  | "empty-result"
+  | "scope-violation";
 
 /**
  * План не применяется к текущему тексту главы. Это не ошибка модели «в JSON»,
@@ -292,15 +293,97 @@ export function chapterHash(text: string): string {
 }
 
 /**
+ * Чистая проверка области правки: план обязан менять только выбранный абзац
+ * `paragraphIndex` (0-based по `splitParagraphs`) и не менять структуру главы.
+ *
+ * Операции моделируются по порядку на массиве абзацев, как в
+ * `applyEditOperations`: `shorten_paragraph` допустим только для выбранного
+ * абзаца и только с заменой из одного непустого абзаца; `replace_text` — когда
+ * первое вхождение `find` целиком внутри выбранного абзаца, а число абзацев не
+ * меняется. `move_block`, `delete_last`, чужие индексы и замены вне абзаца
+ * дают `scope-violation`; отсутствие вхождения — прежнюю `not-found`.
+ */
+export function validateEditParagraphScope(
+  chapterText: string,
+  operations: readonly EditOperation[],
+  paragraphIndex: number,
+): void {
+  let paragraphs = splitParagraphs(chapterText);
+  if (
+    !Number.isInteger(paragraphIndex) ||
+    paragraphIndex < 0 ||
+    paragraphIndex >= paragraphs.length
+  ) {
+    throw new EditPlanApplicationError("scope-violation");
+  }
+
+  for (const operation of operations) {
+    switch (operation.type) {
+      case "shorten_paragraph": {
+        if (operation.paragraphIndex !== paragraphIndex) {
+          throw new EditPlanApplicationError("scope-violation");
+        }
+        const replacement = splitParagraphs(operation.text);
+        if (replacement.length !== 1) {
+          throw new EditPlanApplicationError("scope-violation");
+        }
+        paragraphs = [...paragraphs];
+        paragraphs[paragraphIndex] = replacement[0]!;
+        break;
+      }
+      case "move_block":
+      case "delete_last": {
+        throw new EditPlanApplicationError("scope-violation");
+      }
+      case "replace_text": {
+        const text = paragraphs.join("\n\n");
+        const occurrenceStart = text.indexOf(operation.find);
+        if (occurrenceStart === -1) {
+          throw new EditPlanApplicationError("not-found");
+        }
+        const paragraphStart = paragraphs
+          .slice(0, paragraphIndex)
+          .reduce((offset, paragraph) => offset + paragraph.length + 2, 0);
+        const paragraphEnd =
+          paragraphStart + (paragraphs[paragraphIndex]?.length ?? 0);
+        const occurrenceEnd = occurrenceStart + operation.find.length;
+        if (occurrenceStart < paragraphStart || occurrenceEnd > paragraphEnd) {
+          throw new EditPlanApplicationError("scope-violation");
+        }
+        const replaced =
+          text.slice(0, occurrenceStart) +
+          operation.replace +
+          text.slice(occurrenceEnd);
+        const nextParagraphs = splitParagraphs(replaced);
+        if (nextParagraphs.length !== paragraphs.length) {
+          throw new EditPlanApplicationError("scope-violation");
+        }
+        paragraphs = nextParagraphs;
+        break;
+      }
+    }
+  }
+}
+
+/**
  * Собирает `EditPlan` из ответа модели: считает предпросмотр и хеш исходной
- * главы. `EditPlanApplicationError` пробрасывается — вызывающий переводит её в
- * `PlanningError` и не сохраняет правку.
+ * главы. При заданном `paragraphIndex` сначала проверяет область правки
+ * (`validateEditParagraphScope`). `EditPlanApplicationError` пробрасывается —
+ * вызывающий переводит её в `PlanningError` и не сохраняет правку.
  */
 export function buildEditPlan(input: {
   summary: string;
   operations: readonly EditOperation[];
   chapterText: string;
+  paragraphIndex?: number;
 }): EditPlan {
+  if (input.paragraphIndex !== undefined) {
+    validateEditParagraphScope(
+      input.chapterText,
+      input.operations,
+      input.paragraphIndex,
+    );
+  }
   const previewText = applyEditOperations(input.chapterText, input.operations);
   return {
     summary: input.summary,

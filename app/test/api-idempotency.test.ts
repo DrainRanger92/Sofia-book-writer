@@ -9,6 +9,12 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  EDIT_PARAGRAPH_INDEX_MESSAGE,
+  EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+  EDIT_SCOPE_VIOLATION_MESSAGE,
+} from "../src/api/contracts.js";
+import { splitParagraphs } from "../src/domain/edit-plan.js";
 import { TranscriptionError } from "../src/domain/errors.js";
 import {
   IDEMPOTENCY_STALE_MS,
@@ -20,12 +26,16 @@ import {
   type IdempotentRoute,
 } from "../src/http/api/idempotency.js";
 import type { ApiHandler, ApiRoute } from "../src/http/api/router.js";
+import { createDictationTextService } from "../src/services/dictation-texts.js";
+import { createFakeLlm } from "./helpers/dictation.js";
+import { createTestEditService } from "./helpers/edits.js";
 import { TEST_PUBLIC_URL, TEST_TELEGRAM_ID, buildSignedInitData } from "./helpers/init-data.js";
 import {
   startTestServer,
   testConfig,
   type TestServer,
 } from "./helpers/http.js";
+import { createSilentLogger } from "./helpers/messaging.js";
 import { createTestApp, type TestApp } from "./helpers/services.js";
 
 interface IdempotencyTestContext {
@@ -174,6 +184,116 @@ describe("HTTP: Idempotency-Key", () => {
     expect(chapterDelete.status).toBe(404);
     expect(errorCodeOf(await jsonOf(bookDelete))).toBe("not_found");
     expect(errorCodeOf(await jsonOf(chapterDelete))).toBe("not_found");
+    expect(await countRows(app, "api_requests")).toBe(0);
+  });
+
+  it("PATCH /api/books/:bookId не требует Idempotency-Key и не входит в IDEMPOTENT_ROUTES", async () => {
+    expect(requiresIdempotencyKey("PATCH", "/api/books/:bookId")).toBe(false);
+    expect(
+      IDEMPOTENT_ROUTES.some((route) => route.method === "PATCH"),
+    ).toBe(false);
+
+    const author = await app.authors.ensureAuthor({
+      telegramId: TEST_TELEGRAM_ID,
+      username: "sofia",
+      firstName: "София",
+    });
+    const book = await app.books.createBook(author.id, "КНИГА-ДО");
+    context.server = await startTestServer({
+      app,
+      config: testConfig(),
+      now: () => context.current.getTime(),
+    });
+    const path = `${context.server.baseUrl}/api/books/${book.id}`;
+    const headers = {
+      ...authHeaders(TEST_TELEGRAM_ID, context.current),
+      origin: TEST_PUBLIC_URL,
+      "content-type": "application/json",
+    };
+    const rename = (title: string): Promise<Response> =>
+      fetch(path, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ title }),
+      });
+
+    const first = await rename("КНИГА-ПОСЛЕ");
+    expect(first.status).toBe(200);
+    const firstBody = await jsonOf(first);
+    const repeated = await rename("КНИГА-ПОСЛЕ");
+    expect(repeated.status).toBe(200);
+    expect(await jsonOf(repeated)).toEqual(firstBody);
+    expect((await app.books.getActiveBook(author.id))?.title).toBe("КНИГА-ПОСЛЕ");
+    expect(await countRows(app, "api_requests")).toBe(0);
+  });
+
+  it("PATCH и GET текстов не требуют Idempotency-Key и не входят в IDEMPOTENT_ROUTES", async () => {
+    expect(requiresIdempotencyKey("PATCH", "/api/dictation/texts/:textId")).toBe(
+      false,
+    );
+    expect(requiresIdempotencyKey("GET", "/api/dictation/texts")).toBe(false);
+    expect(
+      IDEMPOTENT_ROUTES.some((route) => route.method === "PATCH"),
+    ).toBe(false);
+
+    const texts = createDictationTextService({
+      texts: app.repositories.dictationTexts,
+      chapters: app.chapters,
+      logger: createSilentLogger(),
+      now: () => context.current,
+    });
+    const author = await app.authors.ensureAuthor({
+      telegramId: TEST_TELEGRAM_ID,
+      username: "sofia",
+      firstName: "София",
+    });
+    const created = await texts.createFromAsr(
+      author.id,
+      "Текст для проверки отсутствия ключа.",
+    );
+    context.server = await startTestServer({
+      app,
+      config: testConfig(),
+      now: () => context.current.getTime(),
+      dictationTexts: texts,
+    });
+    const jsonHeaders = {
+      ...authHeaders(TEST_TELEGRAM_ID, context.current),
+      origin: TEST_PUBLIC_URL,
+      "content-type": "application/json",
+    };
+    const path = `${context.server.baseUrl}/api/dictation/texts/${created.id}`;
+
+    const first = await fetch(path, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: "Название без ключа" }),
+    });
+    expect(first.status).toBe(200);
+    const firstBody = await jsonOf(first);
+    const repeated = await fetch(path, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({ title: "Название без ключа" }),
+    });
+    expect(repeated.status).toBe(200);
+    expect(await jsonOf(repeated)).toEqual(firstBody);
+
+    const search = await fetch(
+      `${context.server.baseUrl}/api/dictation/texts?q=${encodeURIComponent("название")}`,
+      {
+        headers: {
+          ...authHeaders(TEST_TELEGRAM_ID, context.current),
+          origin: TEST_PUBLIC_URL,
+        },
+      },
+    );
+    expect(search.status).toBe(200);
+    const list = await jsonOf(search);
+    const items = list["items"] as { id: string; title: string | null }[];
+    expect(items).toEqual([
+      expect.objectContaining({ id: created.id, title: "Название без ключа" }),
+    ]);
     expect(await countRows(app, "api_requests")).toBe(0);
   });
 
@@ -420,6 +540,208 @@ describe("HTTP: Idempotency-Key", () => {
     );
     expect(rows.rows).toHaveLength(2);
     expect(new Set(rows.rows.map((row) => row.author_id)).size).toBe(2);
+  });
+
+  it("область правки: ошибки 400/422 освобождают ключ, повтор и replay сохраняют ответ", async () => {
+    const author = await app.authors.ensureAuthor({
+      telegramId: TEST_TELEGRAM_ID,
+      username: "sofia",
+      firstName: "София",
+    });
+    const book = await app.books.createBook(author.id, "Роман");
+    const added = await app.chapters.addChapter(author.id, {
+      title: "Глава первая",
+      bookId: book.id,
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+    const chapterText = "Первый абзац.\n\nВторой абзац.";
+    for (const paragraph of splitParagraphs(chapterText)) {
+      await app.chapters.appendToChapter(author.id, added.chapter.id, paragraph);
+    }
+    const instruction = "сократи абзац";
+    let mode: "valid" | "violate" = "valid";
+    let llmCalls = 0;
+    const llm = createFakeLlm(
+      async (raw) => raw,
+      async (input) => {
+        llmCalls += 1;
+        if (mode === "violate") {
+          return {
+            summary: "Меняет первый абзац.",
+            operations: [
+              { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый." },
+            ],
+            previewText: "",
+            baseHash: "",
+          };
+        }
+        return {
+          summary: "Сокращает абзац.",
+          operations: [
+            {
+              type: "shorten_paragraph",
+              paragraphIndex: input.paragraphIndex ?? 0,
+              text: "Коротко.",
+            },
+          ],
+          previewText: "",
+          baseHash: "",
+        };
+      },
+    );
+    const edits = createTestEditService({
+      app,
+      logger: createSilentLogger(),
+      llm,
+      now: () => context.current,
+    }).service;
+    context.server = await startTestServer({
+      app,
+      edits,
+      config: testConfig(),
+      now: () => context.current.getTime(),
+    });
+    const server = context.server;
+    const jsonHeaders = (key: string): Record<string, string> => ({
+      ...authHeaders(TEST_TELEGRAM_ID, context.current),
+      origin: TEST_PUBLIC_URL,
+      "content-type": "application/json",
+      "idempotency-key": key,
+    });
+    const proposeText = (
+      key: string,
+      body: unknown,
+    ): Promise<Response> =>
+      fetch(`${server.baseUrl}/api/edits/text`, {
+        method: "POST",
+        headers: jsonHeaders(key),
+        body: JSON.stringify(body),
+      });
+    const rows = async (table: string): Promise<number> => countRows(app, table);
+    const chapterTextNow = async (): Promise<string> => {
+      const result = await app.database.pool.query<{ text: string }>(
+        "select text from chapters where id = $1",
+        [added.chapter.id],
+      );
+      return result.rows[0]?.text ?? "";
+    };
+
+    // Невалидный индекс: 400 validation_error, ключ свободен для следующей попытки.
+    const key = randomUUID();
+    const invalidIndex = await proposeText(key, {
+      instruction,
+      paragraphIndex: -1,
+    });
+    expect(invalidIndex.status).toBe(400);
+    await expect(invalidIndex.json()).resolves.toEqual({
+      error: { code: "validation_error", message: EDIT_PARAGRAPH_INDEX_MESSAGE },
+    });
+    expect(await rows("api_requests")).toBe(0);
+
+    const valid = await proposeText(key, { instruction, paragraphIndex: 0 });
+    expect(valid.status).toBe(201);
+    const validBody = await jsonOf(valid);
+    expect(await rows("api_requests")).toBe(1);
+    expect(await rows("edits")).toBe(1);
+
+    // Повтор того же ключа возвращает сохранённый ответ и не зовёт LLM снова.
+    const replay = await proposeText(key, { instruction, paragraphIndex: 0 });
+    expect(replay.status).toBe(201);
+    expect(await jsonOf(replay)).toEqual(validBody);
+    expect(await rows("edits")).toBe(1);
+    expect(llmCalls).toBe(1);
+
+    // Несуществующий абзац: 400 invalid_paragraph без правки, ключ освобождён.
+    const missingKey = randomUUID();
+    const missing = await proposeText(missingKey, {
+      instruction,
+      paragraphIndex: 5,
+    });
+    expect(missing.status).toBe(400);
+    await expect(missing.json()).resolves.toEqual({
+      error: {
+        code: "invalid_paragraph",
+        message: EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+      },
+    });
+    expect(await rows("api_requests")).toBe(1);
+    expect(await rows("edits")).toBe(1);
+    expect(await chapterTextNow()).toBe(chapterText);
+
+    const retriedMissing = await proposeText(missingKey, {
+      instruction,
+      paragraphIndex: 1,
+    });
+    expect(retriedMissing.status).toBe(201);
+    expect(await rows("api_requests")).toBe(2);
+    expect(await rows("edits")).toBe(2);
+
+    // План вне выбранного абзаца: 422 scope_violation, правка не сохранена.
+    mode = "violate";
+    const scopeKey = randomUUID();
+    const scope = await proposeText(scopeKey, {
+      instruction,
+      paragraphIndex: 1,
+    });
+    expect(scope.status).toBe(422);
+    await expect(scope.json()).resolves.toEqual({
+      error: { code: "scope_violation", message: EDIT_SCOPE_VIOLATION_MESSAGE },
+    });
+    expect(await rows("api_requests")).toBe(2);
+    expect(await rows("edits")).toBe(2);
+    expect(await chapterTextNow()).toBe(chapterText);
+
+    // Ключ освобождён: повтор с тем же ключом строит валидную правку в абзаце.
+    mode = "valid";
+    const retriedScope = await proposeText(scopeKey, {
+      instruction,
+      paragraphIndex: 1,
+    });
+    expect(retriedScope.status).toBe(201);
+    expect(await rows("api_requests")).toBe(3);
+    expect(await rows("edits")).toBe(3);
+    expect(llmCalls).toBe(4);
+
+    // Невалидный заголовок голосовой правки: 400 до тела и без резервирования.
+    const audioKey = randomUUID();
+    const badHeader = await fetch(`${server.baseUrl}/api/edits/audio`, {
+      method: "POST",
+      headers: {
+        ...authHeaders(TEST_TELEGRAM_ID, context.current),
+        origin: TEST_PUBLIC_URL,
+        "content-type": "audio/webm",
+        "x-audio-duration-sec": "10",
+        "x-edit-paragraph-index": "abc",
+        "idempotency-key": audioKey,
+      },
+      body: new Uint8Array(8).fill(1),
+    });
+    expect(badHeader.status).toBe(400);
+    await expect(badHeader.json()).resolves.toEqual({
+      error: { code: "validation_error", message: EDIT_PARAGRAPH_INDEX_MESSAGE },
+    });
+    expect(await rows("api_requests")).toBe(3);
+    expect(await rows("edits")).toBe(3);
+
+    const stored = await app.database.pool.query<{ response: unknown }>(
+      "select response from api_requests where request_id = $1",
+      [key],
+    );
+    expect(stored.rows[0]?.response).toEqual(validBody);
+    const serialized = JSON.stringify([...server.logs, stored.rows[0]?.response]);
+    for (const forbidden of [
+      instruction,
+      chapterText,
+      author.id,
+      author.telegramId,
+      "ownerId",
+      key,
+      "-1",
+    ]) {
+      expect(serialized, String(forbidden)).not.toContain(String(forbidden));
+    }
   });
 
   it("в сохранённом ответе нет initData, токенов и аудио, логи без ключа и текста", async () => {

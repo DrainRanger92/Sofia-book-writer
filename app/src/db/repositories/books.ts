@@ -76,6 +76,18 @@ export function createBookRepository(db: Queryable): BookRepository {
 
     findById,
 
+    async updateTitle(ownerId, bookId, title) {
+      const result = await db.query<BookRow>(
+        `update books
+         set title = $1, updated_at = now()
+         where id = $2 and owner_id = $3
+         returning ${BOOK_COLUMNS}`,
+        [title, bookId, ownerId],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toBook(row);
+    },
+
     async delete(ownerId, bookId) {
       const result = await db.query<{ id: string }>(
         "delete from books where id = $1 and owner_id = $2 returning id",

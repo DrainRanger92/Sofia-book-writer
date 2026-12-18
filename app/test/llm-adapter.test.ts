@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { GEMINI_LLM_DEFAULT_MODEL, GEMINI_LLM_ENDPOINT_BASE } from "../src/adapters/gemini/llm.js";
 import type { FetchLike } from "../src/adapters/http.js";
 import { createLlmAdapter } from "../src/adapters/llm.js";
+import {
+  PLAN_EDIT_SYSTEM_PROMPT,
+  numberedChapterText,
+  planEditUserPrompt,
+} from "../src/adapters/llm-prompts.js";
 import { loadConfig } from "../src/config.js";
 import { chapterHash } from "../src/domain/edit-plan.js";
 import { PlanningError } from "../src/domain/errors.js";
@@ -394,6 +399,154 @@ describe("LlmPort: план правки", () => {
       provider: "gemini",
       reason: "no-api-key",
     });
+  });
+});
+
+describe("LlmPort: область правки абзаца", () => {
+  const SCOPED_PLAN = {
+    summary: "Поправить второй абзац",
+    operations: [
+      { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй абзац про реку." },
+      { type: "replace_text", find: "реку", replace: "озеро" },
+    ],
+  };
+  const SCOPED_PREVIEW = [
+    "Первый абзац про лес и тишину.",
+    "Второй абзац про озеро.",
+    "Третий абзац про горы и ветер.",
+    "Четвёртый абзац про город и дорогу.",
+  ].join("\n\n");
+
+  it("передаёт paragraphIndex в промпт ограничения и принимает валидный план в области", async () => {
+    const logger = createCapturingLogger();
+    const { llm, fake } = buildAdapter({
+      responders: [() => geminiPlan(SCOPED_PLAN)],
+      geminiApiKey: GEMINI_KEY,
+      logger,
+    });
+
+    const plan = await llm.planEdit({
+      instruction: INSTRUCTION,
+      chapterText: CHAPTER_TEXT,
+      paragraphIndex: 1,
+    });
+
+    expect(plan.summary).toBe(SCOPED_PLAN.summary);
+    expect(plan.operations).toEqual(SCOPED_PLAN.operations);
+    expect(plan.previewText).toBe(SCOPED_PREVIEW);
+    expect(plan.baseHash).toBe(chapterHash(CHAPTER_TEXT));
+    expect(fake.requests).toHaveLength(1);
+
+    const body = geminiBody(fake.requests[0]!.init);
+    expect(body.systemInstruction.parts[0]!.text).toBe(PLAN_EDIT_SYSTEM_PROMPT);
+    const userPrompt = body.contents[0]!.parts[0]!.text;
+    expect(userPrompt).toContain("Ограничение области правки");
+    expect(userPrompt).toContain("правка только абзаца [1]");
+    expect(userPrompt).toContain("shorten_paragraph с paragraphIndex = 1");
+    expect(userPrompt).toContain("один непустой абзац");
+    expect(userPrompt).toContain("replace_text");
+    expect(userPrompt).toContain("Запрещены move_block, delete_last");
+    expect(userPrompt).toContain(numberedChapterText(CHAPTER_TEXT));
+    expect(userPrompt).not.toContain("[4]");
+
+    expect(
+      logger.entries.find(
+        (entry) =>
+          entry.fields.operation === "plan" &&
+          entry.fields.status === "ok" &&
+          entry.fields.paragraphIndex === 1,
+      )?.fields,
+    ).toMatchObject({
+      provider: "gemini",
+      paragraphIndex: 1,
+      status: "ok",
+    });
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(GEMINI_KEY);
+    expect(serialized).not.toContain(INSTRUCTION);
+    expect(serialized).not.toContain(CHAPTER_TEXT);
+    expect(serialized).not.toContain(SCOPED_PLAN.summary);
+  });
+
+  it("без paragraphIndex промпт свободной правки не содержит блока ограничения", async () => {
+    const { llm, fake } = buildAdapter({
+      responders: [() => geminiPlan(SCOPED_PLAN)],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    await llm.planEdit({ instruction: INSTRUCTION, chapterText: CHAPTER_TEXT });
+
+    const userPrompt = geminiBody(fake.requests[0]!.init).contents[0]!.parts[0]!.text;
+    expect(userPrompt).not.toContain("Ограничение области правки");
+    expect(userPrompt).toBe(
+      planEditUserPrompt({ instruction: INSTRUCTION, chapterText: CHAPTER_TEXT }),
+    );
+  });
+
+  it("план вне области даёт PlanningError scope-violation без утечек в лог", async () => {
+    const responseMarker = "МАРКЕР_ОТВЕТА_МОДЕЛИ_ВНЕ_ОБЛАСТИ";
+    const outOfScope = {
+      summary: responseMarker,
+      operations: [{ type: "move_block", from: 0, to: 2 }],
+    };
+    const logger = createCapturingLogger();
+    const { llm, fake } = buildAdapter({
+      responders: [() => geminiPlan(outOfScope)],
+      geminiApiKey: GEMINI_KEY,
+      logger,
+    });
+
+    const error = await llm
+      .planEdit({
+        instruction: INSTRUCTION,
+        chapterText: CHAPTER_TEXT,
+        paragraphIndex: 1,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlanningError);
+    expect((error as PlanningError).reason).toBe("scope-violation");
+    expect(fake.requests).toHaveLength(1);
+    const failure = logger.entries.find(
+      (entry) => entry.fields.status === "scope-violation",
+    );
+    expect(failure?.fields).toMatchObject({
+      provider: "gemini",
+      operation: "plan",
+      status: "scope-violation",
+      reason: "scope-violation",
+      paragraphIndex: 1,
+    });
+
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(GEMINI_KEY);
+    expect(serialized).not.toContain(INSTRUCTION);
+    expect(serialized).not.toContain(CHAPTER_TEXT);
+    expect(serialized).not.toContain(responseMarker);
+    expect(serialized).not.toContain("move_block");
+    expect(serialized).not.toContain("Ограничение области правки");
+  });
+
+  it("неприменимый план в области без нарушения области остаётся inapplicable-plan", async () => {
+    const notFoundPlan = {
+      summary: "Заменить несуществующее",
+      operations: [{ type: "replace_text", find: "нет такого", replace: "x" }],
+    };
+    const { llm } = buildAdapter({
+      responders: [() => geminiPlan(notFoundPlan)],
+      geminiApiKey: GEMINI_KEY,
+    });
+
+    const error = await llm
+      .planEdit({
+        instruction: INSTRUCTION,
+        chapterText: CHAPTER_TEXT,
+        paragraphIndex: 1,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlanningError);
+    expect((error as PlanningError).reason).toBe("inapplicable-plan");
   });
 });
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onUnauthorized } from "./client";
+import { EDIT_PARAGRAPH_INDEX_HEADER } from "./edits";
 import {
   AUDIO_DURATION_HEADER,
   createXhrUploader,
@@ -112,6 +113,8 @@ describe("XHR-загрузка аудио", () => {
     expect(xhr.headers["Idempotency-Key"]).toBe(
       "f0f0f0f0-0000-4000-8000-000000000000",
     );
+    // Без области заголовок абзаца не отправляется.
+    expect(xhr.headers[EDIT_PARAGRAPH_INDEX_HEADER]).toBeUndefined();
     expect(xhr.timeout).toBe(DEFAULT_UPLOAD_TIMEOUT_MS);
     expect(xhr.withCredentials).toBe(false);
 
@@ -121,6 +124,34 @@ describe("XHR-загрузка аудио", () => {
     xhr.respond(201, '{"chapterId":"chapter-1"}');
     await expect(handle.promise).resolves.toEqual({ chapterId: "chapter-1" });
     expect(xhr.sentBody).toBeInstanceOf(Blob);
+  });
+
+  it("paragraphIndex отправляется заголовком X-Edit-Paragraph-Index и не меняет остальные", async () => {
+    for (const paragraphIndex of [0, 2]) {
+      const uploader = createUploader();
+      const handle = uploader.upload<{ editId: string }>({
+        path: "/api/edits/audio",
+        audio: audio(),
+        contentType: "audio/webm;codecs=opus",
+        durationSec: 12.6,
+        idempotencyKey: "f0f0f0f0-0000-4000-8000-000000000000",
+        paragraphIndex,
+      });
+
+      const xhr = lastXhr();
+      expect(xhr.url).toBe("/api/edits/audio");
+      expect(xhr.headers[EDIT_PARAGRAPH_INDEX_HEADER]).toBe(String(paragraphIndex));
+      expect(EDIT_PARAGRAPH_INDEX_HEADER).toBe("X-Edit-Paragraph-Index");
+      expect(xhr.headers["X-Telegram-Init-Data"]).toBe("init-data-value");
+      expect(xhr.headers["Content-Type"]).toBe("audio/webm;codecs=opus");
+      expect(xhr.headers[AUDIO_DURATION_HEADER]).toBe("13");
+      expect(xhr.headers["Idempotency-Key"]).toBe(
+        "f0f0f0f0-0000-4000-8000-000000000000",
+      );
+
+      xhr.respond(201, '{"editId":"edit-1"}');
+      await expect(handle.promise).resolves.toEqual({ editId: "edit-1" });
+    }
   });
 
   it("abort() прерывает загрузку и отклоняет промис", async () => {

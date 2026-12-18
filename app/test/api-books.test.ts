@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   booksResponseSchema,
   bookResponseSchema,
+  renameBookResponseSchema,
 } from "../src/api/contracts.js";
 import type { Author, AuthorProfile, IncomingEvent } from "../src/domain/types.js";
 import type { BookService } from "../src/services/books.js";
@@ -113,6 +114,24 @@ function deleteBook(
   return fetch(`${server.baseUrl}/api/books/${bookId}`, {
     method: "DELETE",
     headers: { ...authHeaders(telegramId), origin: TEST_PUBLIC_URL },
+  });
+}
+
+/** `PATCH /api/books/:bookId`: переименование без `Idempotency-Key`. */
+function renameBook(
+  server: TestServer,
+  bookId: string,
+  body: unknown,
+  telegramId = ALICE,
+): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/books/${bookId}`, {
+    method: "PATCH",
+    headers: {
+      ...authHeaders(telegramId),
+      origin: TEST_PUBLIC_URL,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
   });
 }
 
@@ -508,8 +527,243 @@ describe("TMA: API книг", () => {
       expect(listPut.headers.get("allow")).toBe("GET, POST");
       expect(activateGet.status).toBe(405);
       expect(activateGet.headers.get("allow")).toBe("POST");
+      // `PATCH` и `DELETE` делят путь `/api/books/:bookId`.
       expect(deletePut.status).toBe(405);
-      expect(deletePut.headers.get("allow")).toBe("DELETE");
+      expect(deletePut.headers.get("allow")).toBe("PATCH, DELETE");
+    });
+  });
+
+  describe("PATCH /api/books/:bookId", () => {
+    it("переименовывает свою книгу: 200 { book } с фактическим isActive и без служебных полей", async () => {
+      const first = await app.books.createBook(alice.id, "ПЕРВАЯ-КНИГА");
+      const second = await app.books.createBook(alice.id, "ВТОРАЯ-КНИГА");
+
+      const response = await renameBook(server, first.id, {
+        title: "  НОВОЕ\nНАЗВАНИЕ  ",
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const raw = (await response.json()) as Record<string, unknown>;
+      expect(Object.keys(raw)).toEqual(["book"]);
+      const body = renameBookResponseSchema.parse(raw);
+      expect(body.book).toEqual({
+        id: first.id,
+        title: "НОВОЕ НАЗВАНИЕ",
+        isActive: false,
+        createdAt: first.createdAt.toISOString(),
+      });
+      const text = JSON.stringify(raw);
+      for (const forbidden of [
+        "ownerId",
+        alice.id,
+        "activeBookId",
+        "ПЕРВАЯ-КНИГА",
+        "  НОВОЕ\nНАЗВАНИЕ  ",
+      ]) {
+        expect(text, forbidden).not.toContain(forbidden);
+      }
+      // Переименование неактивной книги не меняет активную.
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(second.id);
+
+      const activeResponse = await renameBook(server, second.id, {
+        title: "ВТОРАЯ-НОВАЯ",
+      });
+      expect(activeResponse.status).toBe(200);
+      const activeBody = renameBookResponseSchema.parse(
+        await activeResponse.json(),
+      );
+      expect(activeBody.book.id).toBe(second.id);
+      expect(activeBody.book.title).toBe("ВТОРАЯ-НОВАЯ");
+      expect(activeBody.book.isActive).toBe(true);
+      expect((await app.books.getActiveBook(alice.id))?.id).toBe(second.id);
+    });
+
+    it("не меняет главы, активную главу, черновики и данные второго автора; повтор идемпотентен", async () => {
+      const bobBook = await app.books.createBook(bob.id, "КНИГА-БОБА-НЕ-ТРОГАТЬ");
+      const bobChapter = await addChapter(
+        app,
+        bob.id,
+        bobBook.id,
+        "ГЛАВА-БОБА-НЕ-ТРОГАТЬ",
+      );
+      const book = await app.books.createBook(alice.id, "КНИГА-АЛИСЫ");
+      await app.books.createBook(alice.id, "ВТОРАЯ-АЛИСЫ");
+      const chapter = await addChapter(app, alice.id, book.id, "ГЛАВА-АЛИСЫ");
+      const secondChapter = await addChapter(
+        app,
+        alice.id,
+        book.id,
+        "ВТОРАЯ-ГЛАВА-АЛИСЫ",
+      );
+      await app.books.switchActiveBook(alice.id, book.id);
+      await app.chapters.setActiveChapter(alice.id, chapter.id);
+      const linkedText = await app.repositories.dictationTexts.create(alice.id, {
+        rawText: "ТЕКСТ-ДИКТОВКИ-НЕ-МЕНЯЕТСЯ",
+        targetBookId: book.id,
+        targetChapterId: chapter.id,
+        createdAt: new Date(NOW_MS),
+      });
+
+      const chapterBefore = await app.repositories.chapters.findById(
+        alice.id,
+        chapter.id,
+      );
+      const secondChapterBefore = await app.repositories.chapters.findById(
+        alice.id,
+        secondChapter.id,
+      );
+      const bobBookBefore = await app.repositories.books.findById(
+        bob.id,
+        bobBook.id,
+      );
+      const bobChapterBefore = await app.repositories.chapters.findById(
+        bob.id,
+        bobChapter.id,
+      );
+
+      const first = await renameBook(server, book.id, {
+        title: "  НОВОЕ-НАЗВАНИЕ-АЛИСЫ  ",
+      });
+      expect(first.status).toBe(200);
+      const firstBody = renameBookResponseSchema.parse(await first.json());
+      expect(firstBody.book).toEqual({
+        id: book.id,
+        title: "НОВОЕ-НАЗВАНИЕ-АЛИСЫ",
+        isActive: true,
+        createdAt: book.createdAt.toISOString(),
+      });
+
+      const repeated = await renameBook(server, book.id, {
+        title: "НОВОЕ-НАЗВАНИЕ-АЛИСЫ",
+      });
+      expect(repeated.status).toBe(200);
+      expect(renameBookResponseSchema.parse(await repeated.json())).toEqual(
+        firstBody,
+      );
+
+      expect(
+        await app.repositories.chapters.findById(alice.id, chapter.id),
+      ).toEqual(chapterBefore);
+      expect(
+        await app.repositories.chapters.findById(alice.id, secondChapter.id),
+      ).toEqual(secondChapterBefore);
+      expect(
+        await app.repositories.chapters.getActiveChapterId(alice.id, book.id),
+      ).toBe(chapter.id);
+      expect(await app.repositories.books.getActiveBookId(alice.id)).toBe(book.id);
+      expect(
+        await app.repositories.dictationTexts.findById(alice.id, linkedText.id),
+      ).toEqual(linkedText);
+      expect(
+        await app.repositories.books.findById(bob.id, bobBook.id),
+      ).toEqual(bobBookBefore);
+      expect(
+        await app.repositories.chapters.findById(bob.id, bobChapter.id),
+      ).toEqual(bobChapterBefore);
+      expect(await countRows(app, "books")).toBe(3);
+      expect(await countRows(app, "chapters")).toBe(3);
+      expect(await countRows(app, "dictation_texts")).toBe(1);
+    });
+
+    it("валидация названия: пустое, пробельное, >200 и переводы строк", async () => {
+      const book = await app.books.createBook(alice.id, "ИСХОДНОЕ-НАЗВАНИЕ");
+      const cases: { body: unknown; message: string }[] = [
+        { body: {}, message: "Введите название книги." },
+        { body: { title: "" }, message: "Введите название книги." },
+        { body: { title: "   \n\t " }, message: "Введите название книги." },
+        { body: { title: 42 }, message: "Введите название книги." },
+        {
+          body: { title: "x".repeat(201) },
+          message: "Название книги длиннее 200 символов.",
+        },
+        { body: null, message: "Некорректный запрос." },
+        { body: ["Книга"], message: "Некорректный запрос." },
+      ];
+
+      for (const { body, message } of cases) {
+        const response = await renameBook(server, book.id, body);
+        const text = await response.text();
+        expect(response.status, JSON.stringify(body)).toBe(400);
+        expect(JSON.parse(text), JSON.stringify(body)).toEqual({
+          error: { code: "validation_error", message },
+        });
+        expect(text).not.toContain("ИСХОДНОЕ-НАЗВАНИЕ");
+        expect(text).not.toContain("x".repeat(201));
+        expect(text).not.toContain(book.id);
+        expect(text).not.toContain(alice.id);
+      }
+      // 400 не меняет книгу.
+      expect(
+        (await app.repositories.books.findById(alice.id, book.id))?.title,
+      ).toBe("ИСХОДНОЕ-НАЗВАНИЕ");
+
+      const long = await renameBook(server, book.id, {
+        title: `  ${"x".repeat(200)}  `,
+      });
+      expect(long.status).toBe(200);
+      expect(
+        renameBookResponseSchema.parse(await long.json()).book.title,
+      ).toHaveLength(200);
+      const multiline = await renameBook(server, book.id, {
+        title: "Первая\nвторая\tстрока",
+      });
+      expect(multiline.status).toBe(200);
+      expect(
+        renameBookResponseSchema.parse(await multiline.json()).book.title,
+      ).toBe("Первая вторая строка");
+    });
+
+    it("чужой, несуществующий и невалидный id дают одинаковый 404 без названий и id", async () => {
+      const bobBook = await app.books.createBook(bob.id, "ЧУЖАЯ-КНИГА-БОБА");
+      const aliceBook = await app.books.createBook(alice.id, "КНИГА-АЛИСЫ");
+      const bobBefore = await app.repositories.books.findById(bob.id, bobBook.id);
+      const aliceBefore = await app.repositories.books.findById(
+        alice.id,
+        aliceBook.id,
+      );
+      const authorsBefore = await countRows(app, "authors");
+
+      const responses = await Promise.all([
+        renameBook(server, bobBook.id, { title: "ПОДМЕНА-ЧУЖОЙ" }),
+        renameBook(server, randomUUID(), { title: "ПОДМЕНА-НЕТ" }),
+        renameBook(server, "not-a-uuid", { title: "ПОДМЕНА-ФОРМАТ" }, 810_099),
+        renameBook(server, aliceBook.id.replace(/-/g, ""), {
+          title: "ПОДМЕНА-ФОРМАТ",
+        }),
+      ]);
+      const bodies = await Promise.all(responses.map((response) => jsonOf(response)));
+      for (const [index, response] of responses.entries()) {
+        expect(response.status, `случай ${index}`).toBe(404);
+        expect(bodies[index], `случай ${index}`).toEqual({
+          error: { code: "not_found", message: "Не найдено." },
+        });
+      }
+      for (const body of bodies) {
+        expect(body).toEqual(bodies[0]);
+      }
+      const text = JSON.stringify(bodies);
+      for (const forbidden of [
+        "ЧУЖАЯ-КНИГА-БОБА",
+        "КНИГА-АЛИСЫ",
+        "ПОДМЕНА-ЧУЖОЙ",
+        "ПОДМЕНА-НЕТ",
+        "ПОДМЕНА-ФОРМАТ",
+        bobBook.id,
+        aliceBook.id,
+        bob.id,
+        alice.id,
+      ]) {
+        expect(text, forbidden).not.toContain(forbidden);
+      }
+      expect(await app.repositories.books.findById(bob.id, bobBook.id)).toEqual(
+        bobBefore,
+      );
+      expect(
+        await app.repositories.books.findById(alice.id, aliceBook.id),
+      ).toEqual(aliceBefore);
+      // Невалидный UUID отклонён до создания автора и записи в базу.
+      expect(await countRows(app, "authors")).toBe(authorsBefore);
     });
   });
 
@@ -920,19 +1174,41 @@ describe("TMA: API книг", () => {
       code: "tma_unavailable",
       message: "Мини-приложение недоступно.",
     });
+
+    const renamed = await renameBook(server, randomUUID(), { title: "Новое" });
+    expect(renamed.status).toBe(503);
+    expect(errorOf(await jsonOf(renamed))).toEqual({
+      code: "tma_unavailable",
+      message: "Мини-приложение недоступно.",
+    });
   });
 
   it("в access-логе нет названия книги, initData и ключа идемпотентности", async () => {
     const key = randomUUID();
     const title = "СЕКРЕТНОЕ-НАЗВАНИЕ-КНИГИ";
+    const renamedTitle = "ПЕРЕИМЕНОВАННАЯ-КНИГА-СЕКРЕТ";
     const created = await postBooks(server, { title }, { key });
     expect(created.status).toBe(201);
     const body = await readContract(bookResponseSchema, created);
     expect((await getBooks(server)).status).toBe(200);
+    const renamed = await renameBook(server, body.book.id, { title: renamedTitle });
+    expect(renamed.status).toBe(200);
+    const renameText = await renamed.text();
+    for (const forbidden of [title, initDataFor(), alice.id, "ownerId"]) {
+      expect(renameText, forbidden).not.toContain(forbidden);
+    }
     expect((await deleteBook(server, body.book.id)).status).toBe(204);
 
     const logs = JSON.stringify(server.logs);
-    for (const forbidden of [title, key, initDataFor(), alice.id, body.book.id, "ownerId"]) {
+    for (const forbidden of [
+      title,
+      renamedTitle,
+      key,
+      initDataFor(),
+      alice.id,
+      body.book.id,
+      "ownerId",
+    ]) {
       expect(logs, forbidden).not.toContain(forbidden);
     }
     expect(server.logs.map((entry) => entry.fields["route"])).toContain(

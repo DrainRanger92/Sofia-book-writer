@@ -33,6 +33,8 @@ export interface DictationText {
   targetBookId: string | null;
   /** Активная глава автора на момент диктовки; `null` — активной не было. */
   targetChapterId: string | null;
+  /** Название черновика после нормализации; `null` — название не задано. */
+  title: string | null;
   rawText: string;
   formattedText: string | null;
   state: DictationTextState;
@@ -56,6 +58,8 @@ export interface NewDictationText {
   rawText: string;
   targetBookId: string | null;
   targetChapterId: string | null;
+  /** Нормализованное название; без него запись создаётся с `title = null`. */
+  title?: string | null;
   /** Момент создания; по умолчанию — текущее время процесса. */
   createdAt?: Date;
 }
@@ -74,6 +78,48 @@ export interface DictationTextConfirmation {
  */
 export const DRAFT_SAVED_MESSAGE =
   "Целевая глава не выбрана или удалена. Текст сохранён как черновик.";
+
+/** Максимальная длина названия черновика в code points. */
+export const DICTATION_TITLE_MAX_LENGTH = 200;
+
+/** Русское сообщение для автора, когда название черновика длиннее лимита. */
+export const DICTATION_TITLE_TOO_LONG_MESSAGE =
+  "Название черновика длиннее 200 символов";
+
+/** Название черновика длиннее `DICTATION_TITLE_MAX_LENGTH` code points. */
+export class DictationTitleTooLongError extends Error {
+  override readonly name = "DictationTitleTooLongError";
+  readonly code = "title_too_long" as const;
+
+  constructor() {
+    super(DICTATION_TITLE_TOO_LONG_MESSAGE);
+  }
+}
+
+/**
+ * Нормализует название черновика: `null`, пустая и пробельная строка дают
+ * `null`, иначе — строку без крайних пробелов длиной 0…200 code points.
+ *
+ * @throws {DictationTitleTooLongError} если название длиннее 200 code points.
+ */
+export function normalizeDictationTitle(value: string | null): string | null {
+  if (value === null) {
+    return null;
+  }
+  const title = value.trim();
+  if (title === "") {
+    return null;
+  }
+  if ([...title].length > DICTATION_TITLE_MAX_LENGTH) {
+    throw new DictationTitleTooLongError();
+  }
+  return title;
+}
+
+/** Нормализует поисковый запрос: `undefined` и пробелы дают пустую строку. */
+export function normalizeDictationSearchQuery(query: string | undefined): string {
+  return query?.trim() ?? "";
+}
 
 /**
  * Итог подтверждения: текст дописан в главу или (если целевая глава удалена

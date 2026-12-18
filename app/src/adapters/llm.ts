@@ -144,6 +144,13 @@ function parseFailureReason(
   return kind;
 }
 
+/** Поля лога области правки: только индекс или ничего. */
+function scopeLogFields(input: PlanEditInput): Record<string, unknown> {
+  return input.paragraphIndex === undefined
+    ? {}
+    : { paragraphIndex: input.paragraphIndex };
+}
+
 /** Явный `LLM_PROVIDER=gemini`: прежний Gemini-путь для совместимости. */
 export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
   const { config, logger } = deps;
@@ -166,9 +173,11 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
     operation: LlmOperation,
     inputChars: number,
     request: (geminiDeps: GeminiLlmDeps) => Promise<LlmAttempt>,
+    extraFields: Record<string, unknown> = {},
   ): Promise<string> => {
     if (config.geminiApiKey === undefined) {
       logger.error("LLM: ключ Gemini не задан, запрос не отправлен", {
+        ...extraFields,
         provider: "gemini",
         model,
         operation,
@@ -195,6 +204,7 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
       const elapsedMs = now() - startedAt;
       if (elapsedMs + delayMs + config.llmTimeoutMs <= p95BudgetMs) {
         logger.warn("LLM: временная ошибка Gemini, один повтор", {
+          ...extraFields,
           ...attemptFields(operation, model, attempt, inputChars, elapsedMs),
           status: "retry",
           delayMs,
@@ -204,6 +214,7 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
         attempt = await request(geminiDeps);
       } else {
         logger.warn("LLM: повтор Gemini пропущен, бюджета p95 не хватает", {
+          ...extraFields,
           ...attemptFields(operation, model, attempt, inputChars, elapsedMs),
           status: "retry-skipped",
           budgetMs: p95BudgetMs,
@@ -220,6 +231,7 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
 
     if (attempt.kind === "ok") {
       logger.info("LLM: ответ Gemini получен", {
+        ...extraFields,
         provider: "gemini",
         model,
         operation,
@@ -232,6 +244,7 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
     }
 
     logger.error("LLM: Gemini не дал ответ", {
+      ...extraFields,
       ...attemptFields(operation, model, attempt, inputChars, now() - startedAt),
       status: attempt.kind,
     });
@@ -259,15 +272,18 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
     },
 
     async planEdit(input: PlanEditInput): Promise<EditPlan> {
+      const scopeFields = scopeLogFields(input);
       const text = await requestWithRetry(
         "plan",
         input.chapterText.length,
         (geminiDeps) => requestGeminiPlan(input, geminiDeps),
+        scopeFields,
       );
 
       const parsed = parseModelEditPlan(text);
       if (parsed.kind !== "ok") {
         logger.error("LLM: план правки отклонён, схема не пройдена", {
+          ...scopeFields,
           provider: "gemini",
           model,
           operation: "plan",
@@ -283,8 +299,12 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
           summary: parsed.plan.summary,
           operations: parsed.plan.operations,
           chapterText: input.chapterText,
+          ...(input.paragraphIndex === undefined
+            ? {}
+            : { paragraphIndex: input.paragraphIndex }),
         });
         logger.info("LLM: план правки готов", {
+          ...scopeFields,
           provider: "gemini",
           model,
           operation: "plan",
@@ -296,15 +316,19 @@ export function createGeminiLlmAdapter(deps: LlmAdapterDeps): LlmPort {
         return plan;
       } catch (error) {
         if (error instanceof EditPlanApplicationError) {
+          const scopeViolation = error.reason === "scope-violation";
           logger.error("LLM: план правки не применим к главе", {
+            ...scopeFields,
             provider: "gemini",
             model,
             operation: "plan",
-            status: "inapplicable-plan",
+            status: scopeViolation ? "scope-violation" : "inapplicable-plan",
             reason: error.reason,
             inputChars: input.chapterText.length,
           });
-          throw new PlanningError("inapplicable-plan");
+          throw new PlanningError(
+            scopeViolation ? "scope-violation" : "inapplicable-plan",
+          );
         }
         throw error;
       }

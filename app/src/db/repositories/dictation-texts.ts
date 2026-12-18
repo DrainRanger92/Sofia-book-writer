@@ -27,6 +27,7 @@ type DictationTextRow = {
   owner_id: string;
   target_book_id: string | null;
   target_chapter_id: string | null;
+  title: string | null;
   raw_text: string;
   formatted_text: string | null;
   state: string;
@@ -45,7 +46,7 @@ type DictationTextRow = {
 };
 
 const DICTATION_TEXT_COLUMNS =
-  "id, owner_id, target_book_id, target_chapter_id, raw_text, formatted_text, " +
+  "id, owner_id, target_book_id, target_chapter_id, title, raw_text, formatted_text, " +
   "state, format_status, format_attempts, format_requested_at, format_started_at, " +
   "format_finished_at, created_at, updated_at, confirmed_at, confirmed_chapter_id, " +
   "confirmed_variant, confirmed_added_words, deleted_at";
@@ -86,6 +87,7 @@ function toDictationText(row: DictationTextRow): DictationText {
     ownerId: row.owner_id,
     targetBookId: row.target_book_id,
     targetChapterId: row.target_chapter_id,
+    title: row.title,
     rawText: row.raw_text,
     formattedText: row.formatted_text,
     state: parseValue(row.state, STATES, "state"),
@@ -121,15 +123,16 @@ export function createDictationTextRepository(
       const now = input.createdAt ?? new Date();
       const result = await db.query<DictationTextRow>(
         `insert into dictation_texts
-           (id, owner_id, target_book_id, target_chapter_id, raw_text,
+           (id, owner_id, target_book_id, target_chapter_id, title, raw_text,
             created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, $6)
+         values ($1, $2, $3, $4, $5, $6, $7, $7)
          returning ${DICTATION_TEXT_COLUMNS}`,
         [
           randomUUID(),
           ownerId,
           input.targetBookId,
           input.targetChapterId,
+          input.title ?? null,
           input.rawText,
           now,
         ],
@@ -161,6 +164,34 @@ export function createDictationTextRepository(
       );
       const row = result.rows[0];
       return row === undefined ? null : toDictationText(row);
+    },
+
+    async renameTitle(ownerId, textId, title, updatedAt) {
+      const result = await db.query<DictationTextRow>(
+        `update dictation_texts
+         set title = $3, updated_at = $4
+         where id = $1 and owner_id = $2
+           and deleted_at is null and confirmed_at is null
+         returning ${DICTATION_TEXT_COLUMNS}`,
+        [textId, ownerId, title, updatedAt],
+      );
+      const row = result.rows[0];
+      return row === undefined ? null : toDictationText(row);
+    },
+
+    async searchActive(ownerId, query) {
+      const pattern = `%${query.toLowerCase()}%`;
+      const result = await db.query<DictationTextRow>(
+        `select ${DICTATION_TEXT_COLUMNS}
+         from dictation_texts
+         where owner_id = $1
+           and deleted_at is null and confirmed_at is null
+           and (lower(coalesce(title, '')) like $2
+             or lower(raw_text) like $2)
+         order by created_at desc, id desc`,
+        [ownerId, pattern],
+      );
+      return result.rows.map((row) => toDictationText(row));
     },
 
     async markDraft(ownerId, textId, updatedAt) {

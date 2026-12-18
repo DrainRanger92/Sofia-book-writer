@@ -156,6 +156,8 @@ export interface RequestOptions {
   raw?: Uint8Array;
   contentType?: string;
   durationSec?: number;
+  /** Заголовок `X-Edit-Paragraph-Index` голосовой правки. */
+  paragraphIndex?: string | number;
   /** Готовая (в том числе поддельная) строка `initData`; `null` — без заголовка. */
   initData?: string | null;
 }
@@ -186,6 +188,9 @@ export function api(
   }
   if (options.durationSec !== undefined) {
     headers["x-audio-duration-sec"] = String(options.durationSec);
+  }
+  if (options.paragraphIndex !== undefined) {
+    headers["x-edit-paragraph-index"] = String(options.paragraphIndex);
   }
 
   const body =

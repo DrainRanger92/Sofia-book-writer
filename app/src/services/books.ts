@@ -22,6 +22,11 @@ export interface BookService {
   getActiveBook(ownerId: string): Promise<Book | null>;
   /** Переключает активную книгу; чужая/неизвестная даёт `NotFoundError`. */
   switchActiveBook(ownerId: string, bookId: string): Promise<Book>;
+  /**
+   * Переименовывает книгу владельца: название нормализуется `normalizeTitle`
+   * (1…200 символов), чужая/неизвестная книга даёт `NotFoundError`.
+   */
+  renameBook(ownerId: string, bookId: string, title: string): Promise<Book>;
   /** Удаляет книгу автора; активная книга/глава сбрасываются каскадом схемы. */
   deleteBook(ownerId: string, bookId: string): Promise<void>;
 }
@@ -81,6 +86,16 @@ export function createBookService({ books, transactions }: BookServiceDeps): Boo
         throw new NotFoundError("book", bookId);
       }
       return book;
+    },
+
+    async renameBook(ownerId, bookId, title) {
+      // Название проверяется до запроса в базу: пустое/длинное не трогает строку.
+      const normalized = normalizeTitle(title, "book");
+      const renamed = await books.updateTitle(ownerId, bookId, normalized);
+      if (renamed === null) {
+        throw new NotFoundError("book", bookId);
+      }
+      return renamed;
     },
 
     async deleteBook(ownerId, bookId) {

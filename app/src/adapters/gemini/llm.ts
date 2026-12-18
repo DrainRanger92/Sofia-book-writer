@@ -172,13 +172,18 @@ export function formatTranscriptBody(rawText: string): Record<string, unknown> {
 
 /** Тело запроса плана: JSON и схема ответа, чтобы модель не вернула прозу. */
 export function planEditBody(input: PlanEditInput): Record<string, unknown> {
+  const userPrompt = planEditUserPrompt({
+    instruction: input.instruction,
+    chapterText: input.chapterText,
+    ...(input.paragraphIndex === undefined
+      ? {}
+      : { paragraphIndex: input.paragraphIndex }),
+  });
   return {
     systemInstruction: {
       parts: [{ text: PLAN_EDIT_SYSTEM_PROMPT }],
     },
-    contents: [
-      { role: "user", parts: [{ text: planEditUserPrompt(input) }] },
-    ],
+    contents: [{ role: "user", parts: [{ text: userPrompt }] }],
     generationConfig: {
       responseMimeType: "application/json",
       responseSchema: EDIT_PLAN_RESPONSE_SCHEMA,

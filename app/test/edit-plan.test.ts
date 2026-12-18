@@ -8,6 +8,7 @@ import {
   parseModelEditPlan,
   parseStoredEditPlan,
   splitParagraphs,
+  validateEditParagraphScope,
 } from "../src/domain/edit-plan.js";
 import type { EditPlan } from "../src/ports/llm.js";
 
@@ -325,5 +326,337 @@ describe("EditPlan: детерминированное применение", ()
 
   it("splitParagraphs отбрасывает пустые блоки", () => {
     expect(splitParagraphs("\n\nПервый.\n\n\n\nВторой.\n\n")).toEqual(["Первый.", "Второй."]);
+  });
+});
+
+describe("EditPlan: область правки абзаца", () => {
+  function reasonOf(action: () => unknown): string {
+    try {
+      action();
+    } catch (error) {
+      expect(error).toBeInstanceOf(EditPlanApplicationError);
+      return (error as EditPlanApplicationError).reason;
+    }
+    throw new Error("ожидалась ошибка применения плана");
+  }
+
+  it("сокращает только выбранный абзац и даёт детерминированный previewText/baseHash", () => {
+    const operations = [
+      { type: "shorten_paragraph" as const, paragraphIndex: 1, text: "Второй коротко." },
+    ];
+
+    const plan = buildEditPlan({
+      summary: "Сократить второй абзац",
+      operations,
+      chapterText: CHAPTER,
+      paragraphIndex: 1,
+    });
+
+    expect(plan.previewText).toBe(
+      ["Первый абзац.", "Второй коротко.", "Третий абзац."].join("\n\n"),
+    );
+    expect(plan.baseHash).toBe(chapterHash(CHAPTER));
+    expect(plan.operations).toEqual(operations);
+  });
+
+  it("принимает replace_text внутри выбранного абзаца и сохраняет структуру", () => {
+    const plan = buildEditPlan({
+      summary: "Заменить слово во втором абзаце",
+      operations: [
+        { type: "replace_text", find: "Второй", replace: "Другой" },
+      ],
+      chapterText: CHAPTER,
+      paragraphIndex: 1,
+    });
+
+    expect(plan.previewText).toBe(
+      ["Первый абзац.", "Другой абзац.", "Третий абзац."].join("\n\n"),
+    );
+    expect(plan.baseHash).toBe(chapterHash(CHAPTER));
+  });
+
+  it("принимает несколько допустимых операций внутри выбранного абзаца по порядку", () => {
+    const plan = buildEditPlan({
+      summary: "Сократить и поправить второй абзац",
+      operations: [
+        { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй абзац про реку." },
+        { type: "replace_text", find: "реку", replace: "озеро" },
+      ],
+      chapterText: CHAPTER,
+      paragraphIndex: 1,
+    });
+
+    expect(plan.previewText).toBe(
+      ["Первый абзац.", "Второй абзац про озеро.", "Третий абзац."].join("\n\n"),
+    );
+  });
+
+  it.each([0, 2])("принимает граничный абзац [%i]", (paragraphIndex) => {
+    const plan = buildEditPlan({
+      summary: "Правка граничного абзаца",
+      operations: [
+        {
+          type: "shorten_paragraph",
+          paragraphIndex,
+          text: `Абзац ${paragraphIndex} коротко.`,
+        },
+      ],
+      chapterText: CHAPTER,
+      paragraphIndex,
+    });
+
+    expect(splitParagraphs(plan.previewText)).toHaveLength(3);
+    expect(splitParagraphs(plan.previewText)[paragraphIndex]).toBe(
+      `Абзац ${paragraphIndex} коротко.`,
+    );
+  });
+
+  it.each([
+    [
+      "несуществующий индекс абзаца",
+      3,
+      [{ type: "shorten_paragraph", paragraphIndex: 3, text: "Текст." }],
+    ],
+    ["отрицательный индекс", -1, [{ type: "delete_last" }]],
+    [
+      "дробный индекс",
+      1.5,
+      [{ type: "shorten_paragraph", paragraphIndex: 1, text: "Текст." }],
+    ],
+  ] as const)("индекс области вне 0…N-1 (%s) — scope-violation", (_name, paragraphIndex, operations) => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [...operations],
+          chapterText: CHAPTER,
+          paragraphIndex,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("пустая глава при заданной области — scope-violation", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [{ type: "shorten_paragraph", paragraphIndex: 0, text: "Текст." }],
+          chapterText: "  \n\n ",
+          paragraphIndex: 0,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("move_block запрещён даже внутри выбранного абзаца", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Переставить абзац",
+          operations: [{ type: "move_block", from: 1, to: 0 }],
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("delete_last запрещён, даже если выбран последний абзац", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Удалить последний абзац",
+          operations: [{ type: "delete_last" }],
+          chapterText: CHAPTER,
+          paragraphIndex: 2,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it.each([
+    [
+      "другой абзац",
+      [{ type: "shorten_paragraph" as const, paragraphIndex: 0, text: "Первый коротко." }],
+    ],
+    [
+      "многоабзацная замена",
+      [
+        {
+          type: "shorten_paragraph" as const,
+          paragraphIndex: 1,
+          text: "Второй.\n\nЕщё один.",
+        },
+      ],
+    ],
+    [
+      "пустая замена абзаца",
+      [{ type: "shorten_paragraph" as const, paragraphIndex: 1, text: "   " }],
+    ],
+  ])("shorten_paragraph выбранного абзаца запрещён: %s", (_name, operations) => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations,
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("replace_text с первым вхождением вне выбранного абзаца — scope-violation", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Заменить в первом абзаце",
+          operations: [{ type: "replace_text", find: "Первый", replace: "Другой" }],
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("replace_text через границу абзацев — scope-violation", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Заменить через границу",
+          operations: [
+            { type: "replace_text", find: "абзац.\n\nВторой", replace: "абзац. Второй" },
+          ],
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("replace_text использует первое вхождение по всей главе, а не только по абзацу", () => {
+    const repeated = [
+      "Повтор первый.",
+      "Повтор второй.",
+      "Третий абзац.",
+    ].join("\n\n");
+
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Заменить повтор",
+          operations: [{ type: "replace_text", find: "Повтор", replace: "Новый" }],
+          chapterText: repeated,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it.each([
+    [
+      "разбивает абзац на два",
+      { type: "replace_text" as const, find: "Второй абзац.", replace: "Второй.\n\nЕщё один." },
+    ],
+    [
+      "удаляет выбранный абзац пустой заменой",
+      { type: "replace_text" as const, find: "Второй абзац.", replace: "" },
+    ],
+  ])("replace_text, меняющий число абзацев (%s), — scope-violation", (_name, operation) => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [operation],
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("scope-violation");
+  });
+
+  it("отсутствие вхождения replace_text в области сохраняет прежнюю причину not-found", () => {
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Заменить несуществующее",
+          operations: [{ type: "replace_text", find: "нет такого", replace: "x" }],
+          chapterText: CHAPTER,
+          paragraphIndex: 1,
+        }),
+      ),
+    ).toBe("not-found");
+  });
+
+  it("validateEditParagraphScope — чистая проверка без изменения текста и операций", () => {
+    const operations = Object.freeze([
+      Object.freeze({
+        type: "replace_text" as const,
+        find: "Второй",
+        replace: "Другой",
+      }),
+    ]);
+
+    expect(() =>
+      validateEditParagraphScope(CHAPTER, operations, 1),
+    ).not.toThrow();
+    expect(operations).toEqual([
+      { type: "replace_text", find: "Второй", replace: "Другой" },
+    ]);
+    expect(() => validateEditParagraphScope(CHAPTER, operations, 5)).toThrow(
+      EditPlanApplicationError,
+    );
+  });
+
+  it("без paragraphIndex свободный режим сохраняет прежние операции и причины отказов", () => {
+    const allowed = buildEditPlan({
+      summary: "Свободная правка",
+      operations: [
+        { type: "move_block", from: 0, to: 2 },
+        { type: "delete_last" },
+      ],
+      chapterText: CHAPTER,
+    });
+    expect(allowed.previewText).toBe(
+      ["Второй абзац.", "Третий абзац."].join("\n\n"),
+    );
+
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [{ type: "shorten_paragraph", paragraphIndex: 9, text: "x" }],
+          chapterText: CHAPTER,
+        }),
+      ),
+    ).toBe("paragraph-out-of-range");
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [{ type: "shorten_paragraph", paragraphIndex: 1, text: "  " }],
+          chapterText: CHAPTER,
+        }),
+      ),
+    ).toBe("empty-paragraph");
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [{ type: "replace_text", find: "нет", replace: "x" }],
+          chapterText: CHAPTER,
+        }),
+      ),
+    ).toBe("not-found");
+    expect(
+      reasonOf(() =>
+        buildEditPlan({
+          summary: "Правка",
+          operations: [{ type: "delete_last" }],
+          chapterText: "Единственный абзац.",
+        }),
+      ),
+    ).toBe("empty-result");
   });
 });

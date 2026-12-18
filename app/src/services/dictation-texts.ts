@@ -26,6 +26,8 @@ import {
   isActiveDictationText,
   isConfirmedDictationText,
   isFormattedDictationTextReady,
+  normalizeDictationSearchQuery,
+  normalizeDictationTitle,
   resolveDictationTextVariant,
   type DictationConfirmOutcome,
   type DictationText,
@@ -69,6 +71,21 @@ export interface DictationTextService {
    * подтверждённая или удалённая.
    */
   get(ownerId: string, textId: string): Promise<DictationText | null>;
+  /**
+   * Нормализует название и переименовывает активную запись владельца.
+   * `DictationTitleTooLongError` — название длиннее лимита; `null` — запись
+   * чужая, несуществующая, подтверждённая или удалённая.
+   */
+  rename(
+    ownerId: string,
+    textId: string,
+    rawTitle: string | null,
+  ): Promise<DictationText | null>;
+  /**
+   * Ищет активные записи владельца по названию и сырому тексту без учёта
+   * регистра. Пустой после `trim` запрос возвращает `listActive`.
+   */
+  searchActive(ownerId: string, rawQuery: string | undefined): Promise<DictationText[]>;
   /**
    * Переводит активную запись в `draft`, не сбрасывая готовый
    * `formatted_text` и не меняя главу. `null` — запись чужая или не активна.
@@ -381,6 +398,35 @@ export function createDictationTextService(
     return text;
   }
 
+  async function rename(
+    ownerId: string,
+    textId: string,
+    rawTitle: string | null,
+  ): Promise<DictationText | null> {
+    const title = normalizeDictationTitle(rawTitle);
+    const renamed = await texts.renameTitle(ownerId, textId, title, now());
+    if (renamed === null) {
+      return null;
+    }
+    logger.info("название черновика изменено", {
+      status: "renamed",
+      textId,
+      hasTitle: renamed.title !== null,
+    });
+    return renamed;
+  }
+
+  async function searchActive(
+    ownerId: string,
+    rawQuery: string | undefined,
+  ): Promise<DictationText[]> {
+    const query = normalizeDictationSearchQuery(rawQuery);
+    if (query === "") {
+      return listActive(ownerId);
+    }
+    return activeDictationTexts(await texts.searchActive(ownerId, query));
+  }
+
   async function saveDraft(
     ownerId: string,
     textId: string,
@@ -519,6 +565,8 @@ export function createDictationTextService(
     createFromAsr,
     listActive,
     get,
+    rename,
+    searchActive,
     saveDraft,
     requestFormat,
     confirm,

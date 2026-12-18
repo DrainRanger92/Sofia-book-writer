@@ -13,6 +13,10 @@
 import { z } from "zod";
 import { MAX_VOICE_DURATION_SEC } from "../domain/audio.js";
 import {
+  DICTATION_TITLE_MAX_LENGTH,
+  DICTATION_TITLE_TOO_LONG_MESSAGE,
+} from "../domain/dictation-texts.js";
+import {
   editPreviewFragmentSchema,
   type EditPreviewFragment,
 } from "../domain/edit-preview.js";
@@ -55,6 +59,14 @@ export const createBookRequestSchema = z.object(
 
 export type CreateBookRequest = z.output<typeof createBookRequestSchema>;
 
+/**
+ * `{ title }` переименования книги: та же проверка названия, что у создания
+ * (1…200 символов после `trim`; перевод строки схлопывает сервис).
+ */
+export const renameBookRequestSchema = createBookRequestSchema;
+
+export type RenameBookRequest = z.output<typeof renameBookRequestSchema>;
+
 /** Параметр пути `:bookId`; невалидный UUID обрабатывается как «не найдено». */
 export const bookIdParamSchema = z.string().uuid();
 
@@ -90,6 +102,16 @@ export const bookResponseSchema = z.object({
 });
 
 export type BookResponse = z.output<typeof bookResponseSchema>;
+
+/**
+ * `PATCH /api/books/:bookId`: переименованная книга с фактическим `isActive`
+ * (признак берётся из `author_settings` и не меняется переименованием).
+ */
+export const renameBookResponseSchema = z.object({
+  book: apiBookSchema,
+});
+
+export type RenameBookResponse = z.output<typeof renameBookResponseSchema>;
 
 /**
  * Контракты глав (T-004): название, структура книги, создание/переименование,
@@ -360,7 +382,33 @@ export const EDIT_INSTRUCTION_REQUIRED_MESSAGE = "Опишите, что изм�
 export const EDIT_INSTRUCTION_MAX_LENGTH = 2000;
 export const EDIT_INSTRUCTION_TOO_LONG_MESSAGE = `Инструкция правки длиннее ${EDIT_INSTRUCTION_MAX_LENGTH} символов.`;
 
-/** `{ instruction }` правки: одна строка или абзац, пустая — `400`. */
+/**
+ * Область правки абзаца (009/T-005): 0-based индекс абзаца главы.
+ *
+ * Текстовый запрос передаёт `paragraphIndex` в теле, голосовой — заголовком
+ * `X-Edit-Paragraph-Index` (проверяется до чтения тела). Значение — целое ≥ 0;
+ * схема даёт `400 validation_error` с русским текстом, а отсутствие абзаца в
+ * главе проверяет сервис по `splitParagraphs(chapter.text)`.
+ */
+export const EDIT_PARAGRAPH_INDEX_HEADER = "x-edit-paragraph-index";
+export const EDIT_PARAGRAPH_INDEX_MESSAGE =
+  "Номер абзаца для правки — целое число от 0.";
+export const EDIT_PARAGRAPH_NOT_FOUND_MESSAGE =
+  "Такого абзаца в главе нет. Обновите главу и выберите абзац заново.";
+export const EDIT_SCOPE_VIOLATION_MESSAGE =
+  "Правка абзаца не может изменить другие абзацы или структуру главы. Глава не изменена.";
+
+/** Заголовок голосовой правки: строка с целым числом ≥ 0. */
+export const editParagraphIndexHeaderSchema = z
+  .string({ error: EDIT_PARAGRAPH_INDEX_MESSAGE })
+  .regex(/^[0-9]+$/u, EDIT_PARAGRAPH_INDEX_MESSAGE)
+  .transform((value) => Number(value))
+  .refine(
+    (value) => Number.isSafeInteger(value),
+    EDIT_PARAGRAPH_INDEX_MESSAGE,
+  );
+
+/** `{ instruction, paragraphIndex? }` правки: одна строка или абзац, пустая — `400`. */
 export const editInstructionRequestSchema = z.object(
   {
     instruction: z
@@ -371,6 +419,11 @@ export const editInstructionRequestSchema = z.object(
         (instruction) => [...instruction].length <= EDIT_INSTRUCTION_MAX_LENGTH,
         EDIT_INSTRUCTION_TOO_LONG_MESSAGE,
       ),
+    paragraphIndex: z
+      .number({ error: EDIT_PARAGRAPH_INDEX_MESSAGE })
+      .int(EDIT_PARAGRAPH_INDEX_MESSAGE)
+      .min(0, EDIT_PARAGRAPH_INDEX_MESSAGE)
+      .optional(),
   },
   { error: INVALID_REQUEST_MESSAGE },
 );
@@ -528,6 +581,60 @@ export const DICTATION_TEXT_VARIANT_MESSAGE =
 export const DICTATION_FORMAT_NOT_READY_MESSAGE =
   "Отформатированный текст ещё не готов.";
 
+/**
+ * Название черновика (specs/009-tma-prototype-redesign, 009/T-002).
+ *
+ * Предел и русское сообщение о превышении — доменные: `rename` нормализует
+ * название после `trim` (пустое → `null`) и проверяет 0…200 code points.
+ * Схема запроса отвечает только за форму `{ title: string | null }`, а длина
+ * проверяется сервисом, чтобы превышение дало код `title_too_long`.
+ */
+export { DICTATION_TITLE_MAX_LENGTH, DICTATION_TITLE_TOO_LONG_MESSAGE };
+
+export const DICTATION_TITLE_TYPE_MESSAGE =
+  "Название черновика должно быть строкой или пустым.";
+export const DICTATION_SEARCH_QUERY_TOO_LONG_MESSAGE =
+  "Строка поиска не длиннее 200 символов.";
+export const DICTATION_SEARCH_QUERY_TYPE_MESSAGE =
+  "Строка поиска должна быть строкой.";
+
+/** `PATCH /api/dictation/texts/:textId`: `{ title: string | null }`, поле обязательно. */
+export const dictationTextTitleRequestSchema = z.object(
+  {
+    title: z
+      .string({ error: DICTATION_TITLE_TYPE_MESSAGE })
+      .nullable(),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type DictationTextTitleRequest = z.output<
+  typeof dictationTextTitleRequestSchema
+>;
+
+/**
+ * Query `GET /api/dictation/texts`: `q` необязателен, обрезается по краям и
+ * может быть пустым (тогда отдаётся весь активный список). Длиннее 200 code
+ * points после `trim` — `400 validation_error` с русским сообщением.
+ */
+export const dictationTextsListQuerySchema = z.object(
+  {
+    q: z
+      .string({ error: DICTATION_SEARCH_QUERY_TYPE_MESSAGE })
+      .trim()
+      .refine(
+        (query) => [...query].length <= DICTATION_TITLE_MAX_LENGTH,
+        DICTATION_SEARCH_QUERY_TOO_LONG_MESSAGE,
+      )
+      .optional(),
+  },
+  { error: INVALID_REQUEST_MESSAGE },
+);
+
+export type DictationTextsListQuery = z.output<
+  typeof dictationTextsListQuerySchema
+>;
+
 /** Состояние записи: не подтверждённый текст или черновик. */
 export const dictationTextStateSchema = z.enum(["unconfirmed", "draft"]);
 
@@ -576,6 +683,8 @@ export type DictationTextTarget = z.output<typeof dictationTextTargetSchema>;
 /** Элемент списка: превью вместо полного текста, без `ownerId` и служебных полей. */
 export const dictationTextListItemSchema = z.object({
   id: z.string().uuid(),
+  /** Название черновика после нормализации; `null` — название не задано. */
+  title: z.string().nullable(),
   state: dictationTextStateSchema,
   formatStatus: dictationFormatStatusSchema,
   preview: z.string(),
@@ -590,6 +699,8 @@ export type DictationTextListItem = z.output<typeof dictationTextListItemSchema>
 /** Детали записи владельца: полный сырой и, если готов, отформатированный текст. */
 export const dictationTextDetailSchema = z.object({
   id: z.string().uuid(),
+  /** Название черновика после нормализации; `null` — название не задано. */
+  title: z.string().nullable(),
   state: dictationTextStateSchema,
   formatStatus: dictationFormatStatusSchema,
   rawText: z.string(),

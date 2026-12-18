@@ -1,7 +1,8 @@
 /**
  * Обработчики не подтверждённых текстов и черновиков TMA
- * (specs/007-dictation-drafts/plan.md §6.2): список, детали, постановка
- * форматирования, перевод в черновик, подтверждение записи в главу и удаление.
+ * (specs/007-dictation-drafts/plan.md §6.2): список с поиском, детали,
+ * переименование, постановка форматирования, перевод в черновик, подтверждение
+ * записи в главу и удаление.
  *
  * Бизнес-логики здесь нет: владелец приходит только из проверенной подписи
  * `initData` (`context.author()`), жизненный цикл записи и подтверждение
@@ -13,13 +14,17 @@
  *
  * Мутирующие POST (`format`, `draft`, `confirm`) входят в `IDEMPOTENT_ROUTES`:
  * повтор с тем же ключом получает сохранённый ответ и не создаёт вторую задачу,
- * запись или текст в главе. `DELETE` идемпотентен для своей записи (`204`,
- * повтор тоже `204`) и даёт `404` для чужой/несуществующей.
+ * запись или текст в главе. `DELETE`, `PATCH` и `GET` идемпотентны по смыслу и
+ * работают без `Idempotency-Key`; повтор `PATCH` с тем же названием возвращает
+ * тот же результат, `DELETE` своей записи — `204`, чужая/несуществующая — `404`.
  */
 import {
   DICTATION_FORMAT_NOT_READY_MESSAGE,
+  DICTATION_TITLE_TOO_LONG_MESSAGE,
   dictationTextConfirmRequestSchema,
   dictationTextIdParamSchema,
+  dictationTextsListQuerySchema,
+  dictationTextTitleRequestSchema,
   type DictationTextConfirmResponse,
   type DictationTextDetailResponse,
   type DictationTextDraftResponse,
@@ -33,6 +38,7 @@ import type {
 } from "../../../domain/dictation-texts.js";
 import {
   DictationTextNotFoundError,
+  DictationTitleTooLongError,
   EmptyDictationTextError,
   FormatNotReadyError,
 } from "../../../domain/dictation-texts.js";
@@ -113,6 +119,12 @@ export function createDictationTextRoutes({
         getDictationText(requireService(), chapters, context),
     },
     {
+      method: "PATCH",
+      pattern: "/api/dictation/texts/:textId",
+      handler: (context) =>
+        renameDictationText(requireService(), chapters, context),
+    },
+    {
       method: "DELETE",
       pattern: "/api/dictation/texts/:textId",
       handler: (context) => deleteDictationText(requireService(), context),
@@ -170,14 +182,23 @@ async function detailResponse(
   return { text: toApiDictationTextDetail(text, target) };
 }
 
-/** `GET /api/dictation/texts`: активные записи владельца, новые первыми. */
+/**
+ * `GET /api/dictation/texts`: активные записи владельца, новые первыми.
+ * Необязательный `q` читается из query через схему и уходит в
+ * `DictationTextService.searchActive`: пустой/пробельный запрос возвращает
+ * весь активный список, иначе — поиск по названию и сырому тексту без учёта
+ * регистра. Состав, статусы и порядок записей не меняются.
+ */
 async function listDictationTexts(
   service: DictationTextService,
   chapters: ChapterService | undefined,
   context: ApiRequestContext,
 ): Promise<ApiResponse> {
+  const input = parseApiInput(dictationTextsListQuerySchema, {
+    q: context.url.searchParams.get("q") ?? undefined,
+  });
   const author = await context.author();
-  const texts = await service.listActive(author.id);
+  const texts = await service.searchActive(author.id, input.q);
   const cache = targetCache();
   const items = await Promise.all(
     texts.map(async (text) =>
@@ -200,6 +221,47 @@ async function getDictationText(
   const textId = requireTextId(context.params["textId"]);
   const author = await context.author();
   const text = await service.get(author.id, textId);
+  if (text === null) {
+    throw notFound();
+  }
+  return { status: 200, body: await detailResponse(author.id, chapters, text) };
+}
+
+/**
+ * `PATCH /api/dictation/texts/:textId`: `{ title: string | null }`.
+ *
+ * Идемпотентно и не требует `Idempotency-Key`: повтор с тем же названием
+ * возвращает тот же результат. Невалидный id отсекается до SQL и вместе с
+ * чужой/несуществующей/удалённой/подтверждённой записью даёт одинаковый
+ * `404 not_found` без названий, текста и id. Нормализацию (`null`, пустая и
+ * пробельная строка → `null`) и предел 200 code points выполняет
+ * `DictationTextService.rename`; превышение — `400 title_too_long` без потери
+ * текста.
+ */
+async function renameDictationText(
+  service: DictationTextService,
+  chapters: ChapterService | undefined,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const textId = parseTextIdOrNotFound(context.params["textId"]);
+  const input = parseApiInput(
+    dictationTextTitleRequestSchema,
+    await context.jsonBody(),
+  );
+  const author = await context.author();
+  let text: DictationText | null;
+  try {
+    text = await service.rename(author.id, textId, input.title);
+  } catch (error) {
+    if (error instanceof DictationTitleTooLongError) {
+      throw new ApiError(
+        400,
+        "title_too_long",
+        DICTATION_TITLE_TOO_LONG_MESSAGE,
+      );
+    }
+    throw error;
+  }
   if (text === null) {
     throw notFound();
   }
@@ -328,6 +390,18 @@ async function deleteDictationText(
 
 function requireTextId(raw: string | undefined): string {
   return parseApiInput(dictationTextIdParamSchema, raw);
+}
+
+/**
+ * `PATCH` невалидный id трактует как «не найдено»: до SQL не доходит и
+ * неотличим от чужой/несуществующей записи (как `:chapterId`/`:editId`).
+ */
+function parseTextIdOrNotFound(raw: string | undefined): string {
+  const parsed = dictationTextIdParamSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw notFound();
+  }
+  return parsed.data;
 }
 
 function notFound(): ApiError {

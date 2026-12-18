@@ -18,10 +18,12 @@ import {
   UNAUTHORIZED_MESSAGE,
   notifyUnauthorized,
 } from "./client";
+import { EDIT_PARAGRAPH_INDEX_HEADER } from "./edits";
 import { getTelegramContext } from "../telegram/adapter";
 
 /** Длительность аудио в секундах: сервер проверяет лимит 600 с до ASR. */
 export const AUDIO_DURATION_HEADER = "X-Audio-Duration-Sec";
+export { EDIT_PARAGRAPH_INDEX_HEADER };
 export const DEFAULT_UPLOAD_TIMEOUT_MS = 180_000;
 export const DEFAULT_AUDIO_PATH = "/api/dictation/audio";
 
@@ -38,6 +40,8 @@ export interface UploadRequestOptions {
   contentType: string;
   durationSec: number;
   idempotencyKey?: string;
+  /** Область голосовой правки: 0-based индекс абзаца; заголовок только при задании. */
+  paragraphIndex?: number;
   onProgress?: (progress: UploadProgress) => void;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -149,6 +153,12 @@ export function createXhrUploader(options: XhrUploaderOptions = {}): AudioUpload
         );
         if (request.idempotencyKey) {
           xhr.setRequestHeader(IDEMPOTENCY_HEADER, request.idempotencyKey);
+        }
+        if (request.paragraphIndex !== undefined) {
+          xhr.setRequestHeader(
+            EDIT_PARAGRAPH_INDEX_HEADER,
+            String(request.paragraphIndex),
+          );
         }
 
         xhr.upload.onprogress = (event: ProgressEvent): void => {

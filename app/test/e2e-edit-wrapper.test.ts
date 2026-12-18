@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  EDIT_SCOPE_VIOLATION_MESSAGE,
   chapterTextResponseSchema,
   editApplyResponseSchema,
   editPreviewResponseSchema,
@@ -169,7 +170,12 @@ describe("e2e правки с opencode-адаптером: обёртка пла
   async function postInstruction(
     harness: Harness,
     instruction: string,
+    options: { paragraphIndex?: number } = {},
   ): Promise<Response> {
+    const payload: Record<string, unknown> = { instruction };
+    if (options.paragraphIndex !== undefined) {
+      payload["paragraphIndex"] = options.paragraphIndex;
+    }
     return fetch(`${harness.server.baseUrl}/api/edits/text`, {
       method: "POST",
       headers: {
@@ -178,7 +184,7 @@ describe("e2e правки с opencode-адаптером: обёртка пла
         "content-type": "application/json",
         "idempotency-key": randomUUID(),
       },
-      body: JSON.stringify({ instruction }),
+      body: JSON.stringify(payload),
     });
   }
 
@@ -300,6 +306,89 @@ describe("e2e правки с opencode-адаптером: обёртка пла
       { status: "applied", before_text: CHAPTER_TEXT, after_text: EXPECTED_TEXT },
     ]);
     expectLogsClean(harness);
+  });
+
+  it("область абзаца: ограничение в промпте, предпросмотр абзаца и правка только его", async () => {
+    const scopedPlan = {
+      summary: SUMMARY,
+      operations: [
+        { shorten_paragraph: { paragraphIndex: 1, text: "Второй коротко." } },
+        { replace_text: { find: "Второй", replace: "Средний" } },
+      ],
+    };
+    const harness = await startHarness(planContent(scopedPlan));
+
+    const proposed = await postInstruction(harness, INSTRUCTION, {
+      paragraphIndex: 1,
+    });
+    expect(proposed.status).toBe(201);
+    const preview = editPreviewResponseSchema.parse(await proposed.json());
+    expect(preview.summary).toBe(SUMMARY);
+    expect(preview.fragment).toEqual({
+      paragraphIndex: 1,
+      before: "Второй абзац.",
+      after: "Средний коротко.",
+    });
+    expect(JSON.stringify(preview)).not.toContain("Первый абзац.");
+    expect(await chapterTextOf(harness.chapterId)).toBe(CHAPTER_TEXT);
+    expect(await editRows()).toEqual([
+      { status: "proposed", before_text: CHAPTER_TEXT, after_text: null },
+    ]);
+
+    expect(harness.requests).toHaveLength(1);
+    const requestBody = String(harness.requests[0]?.init.body);
+    expect(requestBody).toContain(INSTRUCTION);
+    expect(requestBody).toContain("Ограничение области правки: правка только абзаца [1]");
+    expect(requestBody).toContain("Запрещены move_block, delete_last");
+
+    const applied = await fetch(
+      `${harness.server.baseUrl}/api/edits/${preview.editId}/apply`,
+      {
+        method: "POST",
+        headers: {
+          "x-telegram-init-data": initDataFor(),
+          origin: TEST_PUBLIC_URL,
+        },
+      },
+    );
+    expect(applied.status).toBe(200);
+    const expected = "Первый абзац.\n\nСредний коротко.\n\nТретий абзац.";
+    expect(editApplyResponseSchema.parse(await applied.json()).chapter.text).toBe(
+      expected,
+    );
+    expect(await chapterTextOf(harness.chapterId)).toBe(expected);
+    expect(harness.requests).toHaveLength(1);
+
+    const logsDump = JSON.stringify([...harness.logs.entries, ...harness.server.logs]);
+    expect(logsDump).not.toContain("Ограничение области правки");
+    expect(logsDump).not.toContain("Второй коротко.");
+    expectLogsClean(harness);
+  });
+
+  it("план вне выбранного абзаца: 422 scope_violation, план не сохранён, глава не изменена", async () => {
+    const outOfScopePlan = {
+      summary: INVALID_SUMMARY_MARKER,
+      operations: [{ move_block: { from: 0, to: 2 } }],
+    };
+    const harness = await startHarness(planContent(outOfScopePlan));
+
+    const response = await postInstruction(harness, INSTRUCTION, {
+      paragraphIndex: 1,
+    });
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: "scope_violation",
+        message: EDIT_SCOPE_VIOLATION_MESSAGE,
+      },
+    });
+    expect(await editRows()).toEqual([]);
+    expect(await chapterTextOf(harness.chapterId)).toBe(CHAPTER_TEXT);
+    expect(harness.requests).toHaveLength(1);
+    expect(String(harness.requests[0]?.init.body)).toContain(
+      "Ограничение области правки: правка только абзаца [1]",
+    );
+    expectLogsClean(harness, [INVALID_SUMMARY_MARKER]);
   });
 
   it("невалидная обёртка даёт прежнюю ошибку planning_failed и не меняет главу", async () => {

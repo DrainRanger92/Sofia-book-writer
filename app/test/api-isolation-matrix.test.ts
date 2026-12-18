@@ -104,6 +104,13 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
         foreignId: foreign.book.id,
       },
       {
+        name: "переименование чужой книги",
+        method: "PATCH",
+        path: (id) => `/api/books/${id}`,
+        foreignId: foreign.book.id,
+        body: () => ({ title: "Чужое название книги" }),
+      },
+      {
         name: "удаление чужой книги",
         method: "DELETE",
         path: (id) => `/api/books/${id}`,
@@ -210,6 +217,13 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
         path: (id) => `/api/dictation/texts/${id}`,
         foreignId: foreign.dictationTextId,
         uuidOnly: true,
+      },
+      {
+        name: "переименование чужого текста",
+        method: "PATCH",
+        path: (id) => `/api/dictation/texts/${id}`,
+        foreignId: foreign.dictationTextId,
+        body: () => ({ title: "Чужое название" }),
       },
       {
         name: "предпросмотр чужой правки",
@@ -572,6 +586,105 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     expect(await countRows(app, "edits")).toBe(editsBefore + 1);
   });
 
+  it("правка выбранного абзаца изолирована: чужие ownerId и абзац не меняют главу", async () => {
+    const current = await start();
+    const markers = markersOf(bob);
+    const aliceTextBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [alice.activeChapterId],
+    );
+    const bobTextBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    const editsBefore = await countRows(app, "edits");
+
+    const textResponse = await api(current.server, "/api/edits/text", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      json: {
+        instruction: "замени слово",
+        paragraphIndex: 0,
+        ownerId: bob.author.id,
+        telegramId: BOB,
+      },
+    });
+    expect(textResponse.status).toBe(201);
+    const textRaw = await textResponse.text();
+    expectNoMarkers(textRaw, markers);
+    const textBody = JSON.parse(textRaw) as {
+      editId: string;
+      fragment: { paragraphIndex: number; before: string };
+    };
+    expect(textBody.fragment.paragraphIndex).toBe(0);
+    expect(textBody.fragment.before).toContain("АЛИСА-ТЕКСТ-СЕКРЕТ");
+
+    const audioResponse = await api(current.server, "/api/edits/audio", {
+      method: "POST",
+      telegramId: ALICE,
+      key: randomUUID(),
+      contentType: "audio/webm",
+      durationSec: 10,
+      paragraphIndex: 0,
+      raw: new TextEncoder().encode("АУДИО-ПРАВКИ"),
+    });
+    expect(audioResponse.status).toBe(201);
+    const audioRaw = await audioResponse.text();
+    expectNoMarkers(audioRaw, markers);
+    expect(
+      (JSON.parse(audioRaw) as { fragment: { paragraphIndex: number } }).fragment
+        .paragraphIndex,
+    ).toBe(0);
+
+    expect(await countRows(app, "edits")).toBe(editsBefore + 2);
+    const rows = await app.database.pool.query<{
+      author_id: string;
+      chapter_id: string;
+    }>("select author_id, chapter_id from edits order by created_at desc limit 2");
+    for (const row of rows.rows) {
+      expect(row.author_id).toBe(alice.author.id);
+      expect(row.chapter_id).toBe(alice.activeChapterId);
+    }
+
+    // Чужая правка не читается, а несуществующий абзац не создаёт правку.
+    const foreign = await api(
+      current.server,
+      `/api/edits/${textBody.editId}`,
+      { telegramId: BOB },
+    );
+    expectNoMarkers(await expectBody(foreign, 404, NOT_FOUND_BODY), markers);
+
+    const bobInvalid = await api(current.server, "/api/edits/text", {
+      method: "POST",
+      telegramId: BOB,
+      key: randomUUID(),
+      json: { instruction: "замени слово", paragraphIndex: 99 },
+    });
+    expectNoMarkers(
+      await expectBody(bobInvalid, 400, {
+        error: {
+          code: "invalid_paragraph",
+          message:
+            "Такого абзаца в главе нет. Обновите главу и выберите абзац заново.",
+        },
+      }),
+      markers,
+    );
+    expect(await countRows(app, "edits")).toBe(editsBefore + 2);
+
+    const aliceTextAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [alice.activeChapterId],
+    );
+    const bobTextAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    expect(aliceTextAfter.rows[0]?.text).toBe(aliceTextBefore.rows[0]?.text);
+    expect(bobTextAfter.rows[0]?.text).toBe(bobTextBefore.rows[0]?.text);
+  });
+
   it("undo с поддельным ownerId отменяет только правку автора из подписи", async () => {
     const current = await start();
     const bobTextBefore = await app.database.pool.query<{ text: string }>(
@@ -703,6 +816,205 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     expect(bobTextAfter.rows[0]).toEqual(bobTextBefore.rows[0]);
   });
 
+  it("список, поиск q и переименование текстов изолированы по владельцу из initData", async () => {
+    const current = await start();
+    const aliceTitle = "АЛИСА-НАЗВАНИЕ-ЧЕРНОВИКА";
+    const bobTitle = "БОБ-НАЗВАНИЕ-ЧЕРНОВИКА";
+    const spoofFor = (owner: SeededAuthor) =>
+      new URLSearchParams({
+        ownerId: owner.author.id,
+        telegramId: String(owner.author.telegramId),
+        userId: String(owner.author.telegramId),
+      }).toString();
+    const spoofBody = (owner: SeededAuthor) => ({
+      ownerId: owner.author.id,
+      telegramId: owner.author.telegramId,
+      userId: owner.author.telegramId,
+    });
+    const bobMarkers = markersOf(bob);
+    const bobTextBefore = await app.database.pool.query<{
+      title: string | null;
+      raw_text: string;
+      state: string;
+    }>("select title, raw_text, state from dictation_texts where id = $1", [
+      bob.dictationTextId,
+    ]);
+    const bobChapterBefore = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+
+    // Чужое переименование с поддельными ownerId/telegramId/userId — 404 и без изменений.
+    const foreignRename = await api(
+      current.server,
+      `/api/dictation/texts/${bob.dictationTextId}?${spoofFor(bob)}`,
+      {
+        method: "PATCH",
+        telegramId: ALICE,
+        json: { title: "ЧУЖОЕ-НАЗВАНИЕ", ...spoofBody(bob) },
+      },
+    );
+    expectNoMarkers(
+      await expectBody(foreignRename, 404, NOT_FOUND_BODY),
+      bobMarkers,
+    );
+    const bobAfterForeign = await app.database.pool.query<{
+      title: string | null;
+      raw_text: string;
+      state: string;
+    }>("select title, raw_text, state from dictation_texts where id = $1", [
+      bob.dictationTextId,
+    ]);
+    expect(bobAfterForeign.rows[0]).toEqual(bobTextBefore.rows[0]);
+
+    // Своё переименование с чужими id в query/теле меняет только свою запись.
+    const aliceRename = await api(
+      current.server,
+      `/api/dictation/texts/${alice.dictationTextId}?${spoofFor(bob)}`,
+      {
+        method: "PATCH",
+        telegramId: ALICE,
+        json: { title: aliceTitle, ...spoofBody(bob) },
+      },
+    );
+    expect(aliceRename.status).toBe(200);
+    const aliceRenameText = await aliceRename.text();
+    expectNoMarkers(aliceRenameText, bobMarkers);
+    const renamed = JSON.parse(aliceRenameText) as {
+      text: { id: string; title: string | null; rawText: string };
+    };
+    expect(renamed.text.id).toBe(alice.dictationTextId);
+    expect(renamed.text.title).toBe(aliceTitle);
+    expect(renamed.text.rawText).toBe(alice.dictationRawText);
+    expect(JSON.stringify(renamed)).not.toContain("ownerId");
+
+    const bobRename = await api(
+      current.server,
+      `/api/dictation/texts/${bob.dictationTextId}?${spoofFor(alice)}`,
+      {
+        method: "PATCH",
+        telegramId: BOB,
+        json: { title: bobTitle, ...spoofBody(alice) },
+      },
+    );
+    expect(bobRename.status).toBe(200);
+    const bobRenameText = await bobRename.text();
+    expectNoMarkers(bobRenameText, markersOf(alice));
+    expect(bobRenameText).toContain(bobTitle);
+    expect(bobRenameText).not.toContain(aliceTitle);
+
+    const aliceList = await api(
+      current.server,
+      `/api/dictation/texts?${spoofFor(bob)}`,
+      { telegramId: ALICE },
+    );
+    expect(aliceList.status).toBe(200);
+    const aliceListText = await aliceList.text();
+    expectNoMarkers(aliceListText, bobMarkers);
+    expect(aliceListText).not.toContain(bobTitle);
+    const aliceItems = (
+      JSON.parse(aliceListText) as {
+        items: { id: string; title: string | null; preview: string }[];
+      }
+    ).items;
+    expect(aliceItems.map((item) => item.id)).toEqual([
+      alice.dictationTextId,
+    ]);
+    expect(aliceItems[0]?.title).toBe(aliceTitle);
+    expect(aliceItems[0]?.preview).toBe(alice.dictationRawText);
+
+    const searchPath = (q: string, owner: SeededAuthor): string =>
+      `/api/dictation/texts?q=${encodeURIComponent(q)}&${spoofFor(owner)}`;
+
+    const aliceForeignSearch = await api(
+      current.server,
+      searchPath(bobTitle, bob),
+      { telegramId: ALICE },
+    );
+    expect(aliceForeignSearch.status).toBe(200);
+    const aliceForeignText = await aliceForeignSearch.text();
+    expectNoMarkers(aliceForeignText, bobMarkers);
+    expect(aliceForeignText).not.toContain(bobTitle);
+    expect(
+      (JSON.parse(aliceForeignText) as { items: unknown[] }).items,
+    ).toEqual([]);
+
+    const aliceRawSearch = await api(
+      current.server,
+      searchPath(bob.dictationRawText, bob),
+      { telegramId: ALICE },
+    );
+    expect(aliceRawSearch.status).toBe(200);
+    const aliceRawText = await aliceRawSearch.text();
+    expectNoMarkers(aliceRawText, bobMarkers);
+    expect((JSON.parse(aliceRawText) as { items: unknown[] }).items).toEqual(
+      [],
+    );
+
+    const aliceOwnSearch = await api(
+      current.server,
+      searchPath(aliceTitle.toLowerCase(), bob),
+      { telegramId: ALICE },
+    );
+    expect(aliceOwnSearch.status).toBe(200);
+    const aliceOwnText = await aliceOwnSearch.text();
+    expectNoMarkers(aliceOwnText, bobMarkers);
+    expect(
+      (
+        JSON.parse(aliceOwnText) as {
+          items: { id: string; title: string | null }[];
+        }
+      ).items.map((item) => [item.id, item.title]),
+    ).toEqual([[alice.dictationTextId, aliceTitle]]);
+
+    const bobForeignSearch = await api(
+      current.server,
+      searchPath(aliceTitle, alice),
+      { telegramId: BOB },
+    );
+    expect(bobForeignSearch.status).toBe(200);
+    const bobForeignText = await bobForeignSearch.text();
+    expectNoMarkers(bobForeignText, markersOf(alice));
+    expect(bobForeignText).not.toContain(aliceTitle);
+    expect((JSON.parse(bobForeignText) as { items: unknown[] }).items).toEqual(
+      [],
+    );
+
+    const bobOwnSearch = await api(
+      current.server,
+      searchPath(bobTitle.toLowerCase(), alice),
+      { telegramId: BOB },
+    );
+    expect(bobOwnSearch.status).toBe(200);
+    const bobOwnText = await bobOwnSearch.text();
+    expectNoMarkers(bobOwnText, markersOf(alice));
+    expect(
+      (
+        JSON.parse(bobOwnText) as {
+          items: { id: string; title: string | null }[];
+        }
+      ).items.map((item) => [item.id, item.title]),
+    ).toEqual([[bob.dictationTextId, bobTitle]]);
+
+    const bobChapterAfter = await app.database.pool.query<{ text: string }>(
+      "select text from chapters where id = $1",
+      [bob.activeChapterId],
+    );
+    expect(bobChapterAfter.rows[0]?.text).toBe(bobChapterBefore.rows[0]?.text);
+    const bobRowAfter = await app.database.pool.query<{
+      title: string | null;
+      raw_text: string;
+      state: string;
+    }>("select title, raw_text, state from dictation_texts where id = $1", [
+      bob.dictationTextId,
+    ]);
+    expect(bobRowAfter.rows[0]).toEqual({
+      title: bobTitle,
+      raw_text: bobTextBefore.rows[0]?.raw_text,
+      state: bobTextBefore.rows[0]?.state,
+    });
+  });
+
   it("экспорт с поддельным ownerId отправляет только своё в чат автора", async () => {
     const current = await start();
     const response = await api(current.server, "/api/export", {
@@ -732,6 +1044,90 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     expect(content).not.toContain(BOB_TITLE);
     expect(content).not.toContain(BOB_TEXT);
     expect(JSON.stringify(body)).not.toContain(bob.author.id);
+  });
+
+  it("PATCH книги берёт владельца только из initData и не меняет данные второго автора", async () => {
+    const current = await start();
+    const aliceBook = await app.books.createBook(
+      alice.author.id,
+      "АЛИСА-КНИГА-ДО-ПЕРЕИМЕНОВАНИЯ",
+    );
+    const bobBookBefore = await app.repositories.books.findById(
+      bob.author.id,
+      bob.book.id,
+    );
+    const bobChaptersBefore = await app.repositories.chapters.listByBook(
+      bob.author.id,
+      bob.book.id,
+    );
+    const query = new URLSearchParams({
+      ownerId: bob.author.id,
+      telegramId: String(BOB),
+      userId: String(BOB),
+    }).toString();
+
+    // Своя книга переименовывается с поддельным владельцем в query и теле;
+    // данные Боба остаются нетронутыми.
+    const renamed = await api(
+      current.server,
+      `/api/books/${aliceBook.id}?${query}`,
+      {
+        method: "PATCH",
+        telegramId: ALICE,
+        json: {
+          title: "  АЛИСА-НОВОЕ-НАЗВАНИЕ  ",
+          ownerId: bob.author.id,
+          telegramId: BOB,
+          userId: BOB,
+        },
+      },
+    );
+    expect(renamed.status).toBe(200);
+    const renamedText = await renamed.text();
+    const body = JSON.parse(renamedText) as {
+      book: { id: string; title: string; isActive: boolean };
+    };
+    expect(body.book).toEqual(
+      expect.objectContaining({
+        id: aliceBook.id,
+        title: "АЛИСА-НОВОЕ-НАЗВАНИЕ",
+        isActive: true,
+      }),
+    );
+    expect(renamedText).not.toContain(bob.author.id);
+    expect(renamedText).not.toContain("ownerId");
+    expectNoMarkers(renamedText, markersOf(bob));
+    expect(
+      await app.repositories.books.findById(alice.author.id, aliceBook.id),
+    ).toMatchObject({ title: "АЛИСА-НОВОЕ-НАЗВАНИЕ" });
+    expect(
+      await app.repositories.books.findById(bob.author.id, bob.book.id),
+    ).toEqual(bobBookBefore);
+    expect(
+      await app.repositories.chapters.listByBook(bob.author.id, bob.book.id),
+    ).toEqual(bobChaptersBefore);
+
+    // Чужая книга даже с ownerId Боба в query/теле — тот же 404 без данных Боба.
+    const foreign = await api(
+      current.server,
+      `/api/books/${bob.book.id}?${query}`,
+      {
+        method: "PATCH",
+        telegramId: ALICE,
+        json: {
+          title: "ПОДМЕНА-БОБА",
+          ownerId: bob.author.id,
+          telegramId: BOB,
+          userId: BOB,
+        },
+      },
+    );
+    const foreignText = await expectBody(foreign, 404, NOT_FOUND_BODY);
+    expectNoMarkers(foreignText, markersOf(bob));
+    expect(foreignText).not.toContain("ПОДМЕНА-БОБА");
+    expect(
+      await app.repositories.books.findById(bob.author.id, bob.book.id),
+    ).toEqual(bobBookBefore);
   });
 
   it("DELETE книги и главы берёт владельца только из initData, а не из query", async () => {

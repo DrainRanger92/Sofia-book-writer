@@ -110,6 +110,7 @@ function countWords(text: string): number {
 
 interface DetailOverrides {
   id?: string;
+  title?: string | null;
   state?: "unconfirmed" | "draft";
   formatStatus?: ApiDictationFormatStatus;
   rawText?: string;
@@ -131,6 +132,7 @@ function defaultTarget(): DictationTextDetail["target"] {
 function makeDetail(overrides: DetailOverrides = {}): DictationTextDetail {
   return {
     id: overrides.id ?? TEXT_ID_1,
+    title: overrides.title ?? null,
     state: overrides.state ?? "unconfirmed",
     formatStatus: overrides.formatStatus ?? "idle",
     rawText: overrides.rawText ?? "Исходный текст черновика.",
@@ -145,6 +147,7 @@ function makeDetail(overrides: DetailOverrides = {}): DictationTextDetail {
 function listItemFromDetail(detail: DictationTextDetail): DictationTextListItem {
   return {
     id: detail.id,
+    title: detail.title,
     state: detail.state,
     formatStatus: detail.formatStatus,
     preview: detail.rawText.slice(0, 200),

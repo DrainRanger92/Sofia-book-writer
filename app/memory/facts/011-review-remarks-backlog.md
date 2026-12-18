@@ -1779,3 +1779,40 @@ ADR, индекс, docs-гейт) и следующая правка тесто�
 слабые маркеры docs-гейта, дубли маркеров логов в e2e, `MANUSCRIPT_MARKERS`,
 пустое утверждение в `e2e-deletion.test.tsx`, лишние аргументы
 `createTestEditService`).
+
+## Цикл 23 (009 T-001…T-005: title/поиск черновиков, переименование книги, область абзаца): 5 неблокирующих
+
+Ревью `session-1406b713…`: `APPROVE` + 5, **7,83M / 60 шагов / 78 инструментов /
+130k на шаг** (74 `bash`, 3 `read`, 1 `job_output`, 0 `edit`, 4 попытки гейтов
+— 0 успешных прогонов тестов: `tsc --noEmit` зелёный, `npm test`/`build` —
+`EACCES` read-only; `git diff e91e73e` доступен, 42 файла `app/` / +4 529 строк
+по трекингу + 2 untracked; факт `135`). Замечания:
+1. `validateEditParagraphScope` моделирует `replace_text` литеральной
+   склейкой, а `applyEditOperations` применяет `String.prototype.replace`, где
+   `$`-шаблоны (`$$`, `$&`, `` $` ``, `$'`) могут изменить текст вне абзаца —
+   вынести общую функцию замены (новая тема «расхождение проверки области и
+   применения на `$`-шаблонах»).
+2. `DICTATION_TITLE_TOO_LONG_MESSAGE` без завершающей точки и расходится с
+   формулировкой `plan.md §5.2` (косметика, критерий точный текст не фиксирует).
+3. `scopeLogFields` и маппинг `scope-violation` дословно продублированы в
+   `adapters/llm.ts` и `adapters/opencode/llm.ts` (повтор темы «дубль кода
+   адаптеров/хелперов», факты `096`–`097`).
+4. `app/src/db/migrations/006_dictation_texts_title.sql` и
+   `app/web/src/api/edits.test.ts` не отслеживаются git — не попали в diffstat,
+   оркестратору добавить в коммит (9-й повтор факта `008`).
+5. `GET /api/dictation/texts/:textId` на невалидный id даёт `400
+   validation_error`, а новый `PATCH` — `404 not_found` (по критерию T-002 так
+   и требуется, но поведение одного ресурса по методам различается — новая
+   мелкая тема «несогласованные коды ресурса по методам»).
+
+Счётчик серии: **289 замечаний / 56 APPROVE-циклов** (было 284/55 после цикла
+22; цикл 23 — +5 пунктов списка ревьюера; фикса не было). Источник —
+`session-1406b713…`, факт `135`. Адресат — следующая правка `domain/edit-plan.ts`
+(общая замена для области и применения), `adapters/llm.ts`/`opencode/llm.ts`
+(вынести `scopeLogFields`), тексты сообщений и унификация `400`/`404` ресурса
+текста; прежние долги остаются (`1px` в `hr`, магические длины
+`line-height`/`letter-spacing`, дубли CSS, `dictation__variants`,
+`saveDictationDraftViaApi`, `authorIdOf`, voice-хелперы `domain/audio.ts`,
+слабые маркеры docs-гейта, дубли маркеров логов в e2e, `MANUSCRIPT_MARKERS`,
+пустое утверждение в `e2e-deletion.test.tsx`, лишние аргументы
+`createTestEditService`).

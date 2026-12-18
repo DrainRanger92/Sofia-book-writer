@@ -35,6 +35,8 @@ import {
   applyEditOperations,
   chapterHash,
   modelEditPlanSchema,
+  splitParagraphs,
+  validateEditParagraphScope,
 } from "../domain/edit-plan.js";
 import { computeEditPreview, type EditPreviewFragment } from "../domain/edit-preview.js";
 import { NotFoundError, PlanningError, type PlanningFailureReason } from "../domain/errors.js";
@@ -75,6 +77,7 @@ export type EditProposeResult =
     }
   | { kind: "no-active-chapter" }
   | { kind: "instruction-empty" }
+  | { kind: "scope-invalid" }
   | { kind: "planning-failed"; reason: PlanningFailureReason }
   | { kind: "asr-failed"; ttlHours: number }
   | { kind: "audio-unavailable"; reason: AudioUnavailableReason };
@@ -162,15 +165,20 @@ export interface EditServiceDeps {
 }
 
 export interface EditService {
-  /** Текстовая инструкция из TMA: план для активной главы. */
-  handleTextInstruction(author: Author, instruction: string): Promise<EditProposeResult>;
+  /** Текстовая инструкция из TMA: план для активной главы (или её абзаца). */
+  handleTextInstruction(
+    author: Author,
+    instruction: string,
+    paragraphIndex?: number,
+  ): Promise<EditProposeResult>;
   /**
    * TMA: инструкция голосом сырым телом запроса — ASR → план для активной
-   * главы.
+   * главы (или её абзаца).
    */
   handleAudioInstruction(
     author: Author,
     upload: AudioUploadInput,
+    paragraphIndex?: number,
   ): Promise<EditUploadProposeResult>;
   /** Предпросмотр сохранённой правки для перезагрузки страницы TMA. */
   getPreview(authorId: string, editId: string): Promise<EditPreviewLookup>;
@@ -186,16 +194,29 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : "UnknownError";
 }
 
+/** Есть ли в главе абзац с таким 0-based индексом (`splitParagraphs`). */
+function paragraphExists(chapterText: string, paragraphIndex: number): boolean {
+  if (!Number.isInteger(paragraphIndex) || paragraphIndex < 0) {
+    return false;
+  }
+  return paragraphIndex < splitParagraphs(chapterText).length;
+}
+
 export function createEditService(deps: EditServiceDeps): EditService {
   const { intake, audio, asr, llm, chapters, edits, transactions, logger } = deps;
   const now = deps.now ?? (() => new Date());
 
   /**
-   * Строит план только для активной главы и сохраняет его как `proposed`.
-   * `previewText` и `baseHash` пересчитываются здесь, а не берутся у модели или
-   * адаптера: доверять можно лишь операциям, проверенным схемой.
+   * Строит план только для активной главы (или выбранного абзаца) и сохраняет
+   * его как `proposed`. `previewText` и `baseHash` пересчитываются здесь, а не
+   * берутся у модели или адаптера: доверять можно лишь операциям, проверенным
+   * схемой.
    */
-  async function propose(authorId: string, rawInstruction: string): Promise<EditProposeResult> {
+  async function propose(
+    authorId: string,
+    rawInstruction: string,
+    paragraphIndex?: number,
+  ): Promise<EditProposeResult> {
     const instruction = rawInstruction.trim();
     if (instruction === "") {
       return { kind: "instruction-empty" };
@@ -207,14 +228,34 @@ export function createEditService(deps: EditServiceDeps): EditService {
       return { kind: "no-active-chapter" };
     }
 
+    // Индекс проверяется по фактическим абзацам главы до вызова LLM: правка
+    // несуществующего абзаца или пустой главы не тратит модель и не создаётся.
+    if (
+      paragraphIndex !== undefined &&
+      !paragraphExists(chapter.text, paragraphIndex)
+    ) {
+      logger.warn("правка отклонена: абзац вне главы", {
+        status: "scope-invalid",
+        paragraphIndex,
+        paragraphs: splitParagraphs(chapter.text).length,
+        chapterChars: chapter.text.length,
+      });
+      return { kind: "scope-invalid" };
+    }
+
     let candidate: EditPlan;
     try {
-      candidate = await llm.planEdit({ instruction, chapterText: chapter.text });
+      candidate = await llm.planEdit({
+        instruction,
+        chapterText: chapter.text,
+        ...(paragraphIndex === undefined ? {} : { paragraphIndex }),
+      });
     } catch (error) {
       if (error instanceof PlanningError) {
         logger.warn("правка: план не построен", {
           status: "planning-failed",
           reason: error.reason,
+          ...(paragraphIndex === undefined ? {} : { paragraphIndex }),
           chapterChars: chapter.text.length,
           instructionChars: instruction.length,
         });
@@ -233,9 +274,38 @@ export function createEditService(deps: EditServiceDeps): EditService {
       logger.warn("правка: план не прошёл схему", {
         status: "planning-failed",
         reason: "invalid-schema",
+        ...(paragraphIndex === undefined ? {} : { paragraphIndex }),
         chapterChars: chapter.text.length,
       });
       return { kind: "planning-failed", reason: "invalid-schema" };
+    }
+
+    // Повторная проверка области после схемы: подменённый порт мог вернуть
+    // план вне выбранного абзаца, а план с чужой областью не сохраняется.
+    if (paragraphIndex !== undefined) {
+      try {
+        validateEditParagraphScope(
+          chapter.text,
+          checked.data.operations,
+          paragraphIndex,
+        );
+      } catch (error) {
+        if (
+          error instanceof EditPlanApplicationError &&
+          error.reason === "scope-violation"
+        ) {
+          logger.warn("правка: план выходит за выбранный абзац", {
+            status: "planning-failed",
+            reason: "scope-violation",
+            paragraphIndex,
+            operations: checked.data.operations.length,
+            chapterChars: chapter.text.length,
+          });
+          return { kind: "planning-failed", reason: "scope-violation" };
+        }
+        // Остальные причины (например, отсутствие вхождения) отклонит
+        // применение плана ниже — с прежним `inapplicable-plan`.
+      }
     }
 
     let previewText: string;
@@ -300,20 +370,39 @@ export function createEditService(deps: EditServiceDeps): EditService {
   async function handleTextInstruction(
     author: Author,
     instruction: string,
+    paragraphIndex?: number,
   ): Promise<EditProposeResult> {
-    return propose(author.id, instruction);
+    return propose(author.id, instruction, paragraphIndex);
   }
 
-  /** Без активной главы инструкцию некуда применить: приём аудио и ASR не тратим. */
-  async function hasActiveChapter(authorId: string): Promise<boolean> {
+  /**
+   * Проверка активной главы и области до приёма аудио и ASR: без главы или
+   * выбранного абзаца загрузка не принимается и провайдеры не вызываются.
+   */
+  async function audioGate(
+    authorId: string,
+    paragraphIndex: number | undefined,
+  ): Promise<"ok" | "no-active-chapter" | "scope-invalid"> {
     const chapter = await chapters.getActiveChapter(authorId);
-    if (chapter !== null) {
-      return true;
+    if (chapter === null) {
+      logger.debug("голосовая правка отклонена: нет активной главы", {
+        status: "no-active-chapter",
+      });
+      return "no-active-chapter";
     }
-    logger.debug("голосовая правка отклонена: нет активной главы", {
-      status: "no-active-chapter",
-    });
-    return false;
+    if (
+      paragraphIndex !== undefined &&
+      !paragraphExists(chapter.text, paragraphIndex)
+    ) {
+      logger.warn("голосовая правка отклонена: абзац вне главы", {
+        status: "scope-invalid",
+        paragraphIndex,
+        paragraphs: splitParagraphs(chapter.text).length,
+        chapterChars: chapter.text.length,
+      });
+      return "scope-invalid";
+    }
+    return "ok";
   }
 
   /**
@@ -324,6 +413,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
     audioFile: AudioFile,
     data: Uint8Array,
     ttlHours: number,
+    paragraphIndex?: number,
   ): Promise<EditProposeResult> {
     const lookup = await audio.getForTranscription(authorId, audioFile.id);
     if (lookup.kind === "unavailable") {
@@ -358,7 +448,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
     if (transcript.text.trim() === "") {
       return { kind: "instruction-empty" };
     }
-    return propose(authorId, transcript.text);
+    return propose(authorId, transcript.text, paragraphIndex);
   }
 
   /**
@@ -368,9 +458,11 @@ export function createEditService(deps: EditServiceDeps): EditService {
   async function handleAudioInstruction(
     author: Author,
     upload: AudioUploadInput,
+    paragraphIndex?: number,
   ): Promise<EditUploadProposeResult> {
-    if (!(await hasActiveChapter(author.id))) {
-      return { kind: "no-active-chapter" };
+    const gate = await audioGate(author.id, paragraphIndex);
+    if (gate !== "ok") {
+      return { kind: gate };
     }
 
     const received = await intake.handleAudioUpload(author, upload);
@@ -383,6 +475,7 @@ export function createEditService(deps: EditServiceDeps): EditService {
       received.audioFile,
       received.data,
       received.ttlHours,
+      paragraphIndex,
     );
   }
 

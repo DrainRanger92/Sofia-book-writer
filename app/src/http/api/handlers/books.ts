@@ -1,7 +1,7 @@
 /**
  * Обработчики книг TMA (specs/003-tma/plan.md §4.2):
  * `GET /api/books`, `POST /api/books`, `POST /api/books/:bookId/activate`,
- * `DELETE /api/books/:bookId`.
+ * `PATCH /api/books/:bookId`, `DELETE /api/books/:bookId`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
  * (`context.author()`), операции выполняет `BookService`, поэтому HTTP-слой и
@@ -11,15 +11,19 @@
  *
  * Чужой и несуществующий `bookId` неотличимы: `BookService` ищет книгу с
  * `ownerId`, а невалидный UUID отклоняется до запроса в базу. Оба случая дают
- * одинаковый `404 not_found` без названий и id. `DELETE` не требует
- * `Idempotency-Key`: удаление книги владельца каскадно снимает её главы и
- * сбрасывает активные настройки схемой, а повтор даёт тот же `404`.
+ * одинаковый `404 not_found` без названий и id. `PATCH` переименовывает книгу
+ * владельца без смены активной книги/главы, глав и черновиков, а `DELETE`
+ * каскадно снимает главы и сбрасывает активные настройки схемой. Оба не требуют
+ * `Idempotency-Key`: повтор переименования идемпотентен, повтор удаления даёт
+ * тот же `404`.
  */
 import {
   bookIdParamSchema,
   createBookRequestSchema,
+  renameBookRequestSchema,
   type BookResponse,
   type BooksResponse,
+  type RenameBookResponse,
 } from "../../../api/contracts.js";
 import type { Book } from "../../../domain/types.js";
 import type { BookService } from "../../../services/books.js";
@@ -65,6 +69,11 @@ export function createBookRoutes({ books }: BookHandlersDeps): ApiRoute[] {
       method: "POST",
       pattern: "/api/books/:bookId/activate",
       handler: (context) => activateBook(requireBooks(), context),
+    },
+    {
+      method: "PATCH",
+      pattern: "/api/books/:bookId",
+      handler: (context) => renameBook(requireBooks(), context),
     },
     {
       method: "DELETE",
@@ -114,6 +123,27 @@ async function activateBook(
   const author = await context.author();
   const book = await books.switchActiveBook(author.id, bookId);
   return { status: 200, body: toBookResponse(book) };
+}
+
+/**
+ * `PATCH /api/books/:bookId`: переименование книги владельца. Владелец — только
+ * из `initData`; чужой, несуществующий и невалидный id дают одинаковый
+ * `404 not_found`. Название проверяется схемой `renameBookRequestSchema`
+ * (1…200 символов после `trim`), сервис нормализует пробелы. Активность книги
+ * не меняется и возвращается фактической (`isActive`), `activeBookId`,
+ * главы и черновики в ответ не входят и не меняются. `Idempotency-Key` не
+ * требуется: повтор с тем же названием идемпотентен.
+ */
+async function renameBook(
+  books: BookService,
+  context: ApiRequestContext,
+): Promise<{ status: number; body: RenameBookResponse }> {
+  const bookId = requireBookId(context.params["bookId"]);
+  const input = parseApiInput(renameBookRequestSchema, await context.jsonBody());
+  const author = await context.author();
+  const book = await books.renameBook(author.id, bookId, input.title);
+  const active = await books.getActiveBook(author.id);
+  return { status: 200, body: { book: toApiBook(book, active?.id ?? null) } };
 }
 
 /**

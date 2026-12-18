@@ -30,7 +30,10 @@ import {
 
 export const EDITS_PATH = "/api/edits";
 
-/** `POST /api/edits/text`: `{ instruction }` под `Idempotency-Key`. */
+/** Заголовок голосовой правки: 0-based индекс выбранного абзаца. */
+export const EDIT_PARAGRAPH_INDEX_HEADER = "X-Edit-Paragraph-Index";
+
+/** `POST /api/edits/text`: `{ instruction, paragraphIndex? }` под `Idempotency-Key`. */
 export const EDITS_TEXT_PATH = `${EDITS_PATH}/text`;
 
 /** `POST /api/edits/audio`: сырое аудио, заголовки ставит загрузчик. */
@@ -62,7 +65,7 @@ export interface EditsApi {
   proposeText(
     instruction: string,
     idempotencyKey: string,
-    options?: RequestOptions,
+    options?: RequestOptions & { paragraphIndex?: number },
   ): Promise<EditPreviewResponse>;
   /** `GET /api/edits/:editId`: тот же предпросмотр после перезагрузки. */
   preview(editId: string, options?: RequestOptions): Promise<EditPreviewResponse>;
@@ -76,15 +79,19 @@ export interface EditsApi {
 
 export function createEditsApi(client: ApiClient): EditsApi {
   return {
-    proposeText: (instruction, idempotencyKey, options = {}) =>
-      client.post<EditPreviewResponse>(
+    proposeText: (instruction, idempotencyKey, options = {}) => {
+      const { paragraphIndex, ...requestOptions } = options;
+      return client.post<EditPreviewResponse>(
         EDITS_TEXT_PATH,
-        { instruction },
+        paragraphIndex === undefined
+          ? { instruction }
+          : { instruction, paragraphIndex },
         {
-          ...options,
+          ...requestOptions,
           headers: { [IDEMPOTENCY_HEADER]: idempotencyKey },
         },
-      ),
+      );
+    },
     preview: (editId, options = {}) =>
       client.get<EditPreviewResponse>(editPath(editId), options),
     apply: (editId, options = {}) =>

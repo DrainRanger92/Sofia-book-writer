@@ -49,6 +49,11 @@ export interface BookRepository {
   /** Книги автора в порядке создания; пустой массив — валидное состояние. */
   list(ownerId: string): Promise<Book[]>;
   findById(ownerId: string, bookId: string, executor?: SqlExecutor): Promise<Book | null>;
+  /**
+   * Меняет название книги владельца и её `updated_at`. `null` — книга чужая
+   * или не найдена: чужие данные не читаются и не меняются.
+   */
+  updateTitle(ownerId: string, bookId: string, title: string): Promise<Book | null>;
   /** `true` — книга удалена; `false` — не найдена или чужая. */
   delete(ownerId: string, bookId: string): Promise<boolean>;
   /** Активная книга автора из `author_settings`; `null` — выбор не сделан. */
@@ -458,6 +463,23 @@ export interface DictationTextRepository {
    * `null` — записи нет или она чужая, без раскрытия деталей.
    */
   findById(ownerId: string, textId: string): Promise<DictationText | null>;
+  /**
+   * Переименовывает активную запись владельца (`deleted_at is null and
+   * confirmed_at is null`) и обновляет `updated_at`. `null` — записи нет, она
+   * чужая, подтверждена или удалена: данные не меняются.
+   */
+  renameTitle(
+    ownerId: string,
+    textId: string,
+    title: string | null,
+    updatedAt: Date,
+  ): Promise<DictationText | null>;
+  /**
+   * Активные (не подтверждённые и не удалённые) записи владельца, у которых
+   * название или сырой текст содержит запрос без учёта регистра; новые первыми
+   * (`created_at desc, id desc`).
+   */
+  searchActive(ownerId: string, query: string): Promise<DictationText[]>;
   /**
    * Переводит активную запись в `draft`, не сбрасывая `formatted_text` и этап
    * форматирования. `null` — записи нет, она чужая, подтверждена или удалена.

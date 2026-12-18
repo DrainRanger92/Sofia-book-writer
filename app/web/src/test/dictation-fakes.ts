@@ -92,6 +92,7 @@ export function recognizedTextDetail(
 ): DictationTextDetail {
   return {
     id: RECOGNIZED_TEXT_ID,
+    title: null,
     state: "unconfirmed",
     formatStatus: "idle",
     rawText: "сырая расшифровка",

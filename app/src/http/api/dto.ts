@@ -81,6 +81,7 @@ export function toApiDictationTextListItem(
 ): DictationTextListItem {
   return {
     id: text.id,
+    title: text.title,
     state: text.state,
     formatStatus: text.formatStatus,
     preview: toDictationTextPreview(text.rawText),
@@ -101,6 +102,7 @@ export function toApiDictationTextDetail(
 ): DictationTextDetail {
   return {
     id: text.id,
+    title: text.title,
     state: text.state,
     formatStatus: text.formatStatus,
     rawText: text.rawText,

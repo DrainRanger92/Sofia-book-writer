@@ -88,6 +88,8 @@ describe("порты репозиториев", () => {
         "create",
         "listActive",
         "findById",
+        "renameTitle",
+        "searchActive",
         "markDraft",
         "requestFormat",
         "claimFormatTask",

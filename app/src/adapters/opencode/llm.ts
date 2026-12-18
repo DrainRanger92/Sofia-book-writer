@@ -304,6 +304,13 @@ function parseFailureReason(
   return kind;
 }
 
+/** Поля лога области правки: только индекс или ничего. */
+function scopeLogFields(input: PlanEditInput): Record<string, unknown> {
+  return input.paragraphIndex === undefined
+    ? {}
+    : { paragraphIndex: input.paragraphIndex };
+}
+
 export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort {
   const { config, logger } = deps;
   const fetchImpl = deps.fetch;
@@ -328,9 +335,11 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
     operation: LlmOperation,
     inputChars: number,
     request: (requestDeps: OpenCodeLlmRequestDeps) => Promise<OpenCodeAttempt>,
+    extraFields: Record<string, unknown> = {},
   ): Promise<string> => {
     if (config.opencodeGoApiKey === undefined) {
       logger.error("LLM: ключ opencode-go не задан, запрос не отправлен", {
+        ...extraFields,
         provider: "opencode-go",
         model,
         operation,
@@ -357,6 +366,7 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
       const elapsedMs = now() - startedAt;
       if (elapsedMs + delayMs + config.llmTimeoutMs <= p95BudgetMs) {
         logger.warn("LLM: временная ошибка opencode-go, один повтор", {
+          ...extraFields,
           ...attemptFields(operation, model, attempt, inputChars, elapsedMs),
           status: "retry",
           delayMs,
@@ -367,6 +377,7 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
         logger.warn(
           "LLM: повтор opencode-go пропущен, бюджета p95 не хватает",
           {
+            ...extraFields,
             ...attemptFields(operation, model, attempt, inputChars, elapsedMs),
             status: "retry-skipped",
             budgetMs: p95BudgetMs,
@@ -377,6 +388,7 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
 
     if (attempt.kind === "ok") {
       logger.info("LLM: ответ opencode-go получен", {
+        ...extraFields,
         provider: "opencode-go",
         model,
         operation,
@@ -389,6 +401,7 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
     }
 
     logger.error("LLM: opencode-go не дал ответ", {
+      ...extraFields,
       ...attemptFields(operation, model, attempt, inputChars, now() - startedAt),
       status: attempt.kind,
     });
@@ -416,15 +429,18 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
     },
 
     async planEdit(input: PlanEditInput): Promise<EditPlan> {
+      const scopeFields = scopeLogFields(input);
       const text = await requestWithRetry(
         "plan",
         input.chapterText.length,
         (requestDeps) => requestOpenCodePlan(input, requestDeps),
+        scopeFields,
       );
 
       const parsed = parseModelEditPlan(text);
       if (parsed.kind !== "ok") {
         logger.error("LLM: план правки отклонён, схема не пройдена", {
+          ...scopeFields,
           provider: "opencode-go",
           model,
           operation: "plan",
@@ -440,8 +456,12 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
           summary: parsed.plan.summary,
           operations: parsed.plan.operations,
           chapterText: input.chapterText,
+          ...(input.paragraphIndex === undefined
+            ? {}
+            : { paragraphIndex: input.paragraphIndex }),
         });
         logger.info("LLM: план правки готов", {
+          ...scopeFields,
           provider: "opencode-go",
           model,
           operation: "plan",
@@ -453,15 +473,19 @@ export function createOpenCodeLlmAdapter(deps: OpenCodeLlmAdapterDeps): LlmPort 
         return plan;
       } catch (error) {
         if (error instanceof EditPlanApplicationError) {
+          const scopeViolation = error.reason === "scope-violation";
           logger.error("LLM: план правки не применим к главе", {
+            ...scopeFields,
             provider: "opencode-go",
             model,
             operation: "plan",
-            status: "inapplicable-plan",
+            status: scopeViolation ? "scope-violation" : "inapplicable-plan",
             reason: error.reason,
             inputChars: input.chapterText.length,
           });
-          throw new PlanningError("inapplicable-plan");
+          throw new PlanningError(
+            scopeViolation ? "scope-violation" : "inapplicable-plan",
+          );
         }
         throw error;
       }

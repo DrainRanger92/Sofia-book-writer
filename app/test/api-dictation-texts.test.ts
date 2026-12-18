@@ -14,6 +14,9 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DICTATION_FORMAT_NOT_READY_MESSAGE,
+  DICTATION_SEARCH_QUERY_TOO_LONG_MESSAGE,
+  DICTATION_TITLE_MAX_LENGTH,
+  DICTATION_TITLE_TOO_LONG_MESSAGE,
   dictationTextConfirmResponseSchema,
   dictationTextDetailResponseSchema,
   dictationTextsListResponseSchema,
@@ -243,6 +246,7 @@ describe("HTTP API не подтверждённых текстов и черн�
     expect(list.items).toHaveLength(1);
     const item = list.items[0];
     expect(item?.id).toBe(created.id);
+    expect(item?.title).toBeNull();
     expect(item?.state).toBe("unconfirmed");
     expect(item?.formatStatus).toBe("idle");
     expect(item?.preview).toHaveLength(200);
@@ -267,6 +271,7 @@ describe("HTTP API не подтверждённых текстов и черн�
     expect(detailResponse.status).toBe(200);
     const detailJson = await jsonOf(detailResponse);
     const detail = dictationTextDetailResponseSchema.parse(detailJson);
+    expect(detail.text.title).toBeNull();
     expect(detail.text.rawText).toBe(raw);
     expect(detail.text.formattedText).toBeNull();
     expect(detail.text.target).toEqual(item?.target);
@@ -916,7 +921,13 @@ describe("HTTP API не подтверждённых текстов и черн�
     const textId = randomUUID();
     const requests: { path: string; method: string; body?: unknown }[] = [
       { path: "/api/dictation/texts", method: "GET" },
+      { path: "/api/dictation/texts?q=море", method: "GET" },
       { path: `/api/dictation/texts/${textId}`, method: "GET" },
+      {
+        path: `/api/dictation/texts/${textId}`,
+        method: "PATCH",
+        body: { title: "Новое название" },
+      },
       { path: `/api/dictation/texts/${textId}/format`, method: "POST" },
       { path: `/api/dictation/texts/${textId}/draft`, method: "POST" },
       {
@@ -939,7 +950,428 @@ describe("HTTP API не подтверждённых текстов и черн�
     }
   });
 
-  it("логи не содержат текста, initData, ключа и id в шаблоне пути", async () => {
+  it("PATCH переименовывает свой текст идемпотентно без ключа, null и пробелы очищают название", async () => {
+    const alice = await seedAuthor(ALICE);
+    const created = await service().createFromAsr(alice.authorId, RAW_SECRET);
+    await start();
+    expect(await countApiRequests()).toBe(0);
+
+    const before = dictationTextDetailResponseSchema.parse(
+      await jsonOf(await call(`/api/dictation/texts/${created.id}`)),
+    );
+    expect(before.text.title).toBeNull();
+
+    const first = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: "  Название черновика  " },
+    });
+    expect(first.status).toBe(200);
+    const firstJson = await jsonOf(first);
+    const renamed = dictationTextDetailResponseSchema.parse(firstJson);
+    expect(renamed.text.title).toBe("Название черновика");
+    expect(renamed.text.rawText).toBe(RAW_SECRET);
+    expect(renamed.text.state).toBe("unconfirmed");
+    expect(renamed.text.formatStatus).toBe("idle");
+    const serialized = JSON.stringify(firstJson);
+    expect(serialized).not.toContain("ownerId");
+    expect(serialized).not.toContain(alice.authorId);
+    expect(await countApiRequests()).toBe(0);
+
+    const list = dictationTextsListResponseSchema.parse(
+      await jsonOf(await call("/api/dictation/texts")),
+    );
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]?.id).toBe(created.id);
+    expect(list.items[0]?.title).toBe("Название черновика");
+
+    // Повтор без ключа идемпотентен и не пишет строку идемпотентности.
+    const repeated = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: "Название черновика" },
+    });
+    expect(repeated.status).toBe(200);
+    expect(await jsonOf(repeated)).toEqual(firstJson);
+    expect(await countApiRequests()).toBe(0);
+
+    const cleared = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: null },
+    });
+    expect(cleared.status).toBe(200);
+    expect(
+      dictationTextDetailResponseSchema.parse(await jsonOf(cleared)).text.title,
+    ).toBeNull();
+    expect(
+      dictationTextsListResponseSchema.parse(
+        await jsonOf(await call("/api/dictation/texts")),
+      ).items[0]?.title,
+    ).toBeNull();
+
+    const setAgain = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: "Снова название" },
+    });
+    expect(setAgain.status).toBe(200);
+    expect(
+      dictationTextDetailResponseSchema.parse(await jsonOf(setAgain)).text
+        .title,
+    ).toBe("Снова название");
+    for (const blank of ["", "   \n\t  "]) {
+      const response = await call(`/api/dictation/texts/${created.id}`, {
+        method: "PATCH",
+        body: { title: blank },
+      });
+      expect(response.status).toBe(200);
+      expect(
+        dictationTextDetailResponseSchema.parse(await jsonOf(response)).text
+          .title,
+      ).toBeNull();
+    }
+    const row = await app.database.pool.query<{ title: string | null }>(
+      "select title from dictation_texts where id = $1",
+      [created.id],
+    );
+    expect(row.rows[0]?.title).toBeNull();
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe("");
+  });
+
+  it("PATCH: отсутствие/неверный тип title — 400 validation_error, >200 — 400 title_too_long без потери текста", async () => {
+    const alice = await seedAuthor(ALICE);
+    const created = await service().createFromAsr(alice.authorId, RAW_SECRET);
+    await start();
+
+    const invalidBodies: unknown[] = [
+      {},
+      { title: 42 },
+      { title: ["Название"] },
+      { title: { value: "Название" } },
+      { title: true },
+      [],
+      "Название",
+    ];
+    for (const body of invalidBodies) {
+      const response = await call(`/api/dictation/texts/${created.id}`, {
+        method: "PATCH",
+        body,
+      });
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      const parsed = await jsonOf(response);
+      expect(errorCodeOf(parsed), JSON.stringify(body)).toBe("validation_error");
+      expect(String(errorMessageOf(parsed)), JSON.stringify(body)).toMatch(
+        /[А-Яа-яЁё]/u,
+      );
+    }
+
+    const intact = dictationTextDetailResponseSchema.parse(
+      await jsonOf(await call(`/api/dictation/texts/${created.id}`)),
+    );
+    expect(intact.text.title).toBeNull();
+    expect(intact.text.rawText).toBe(RAW_SECRET);
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe("");
+
+    const tooLong = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: "я".repeat(DICTATION_TITLE_MAX_LENGTH + 1) },
+    });
+    expect(tooLong.status).toBe(400);
+    const tooLongJson = await jsonOf(tooLong);
+    expect(errorCodeOf(tooLongJson)).toBe("title_too_long");
+    expect(errorMessageOf(tooLongJson)).toBe(DICTATION_TITLE_TOO_LONG_MESSAGE);
+    expect(String(errorMessageOf(tooLongJson))).toMatch(/[А-Яа-яЁё]/u);
+    expect(JSON.stringify(tooLongJson)).not.toContain(RAW_SECRET);
+
+    const afterTooLong = dictationTextDetailResponseSchema.parse(
+      await jsonOf(await call(`/api/dictation/texts/${created.id}`)),
+    );
+    expect(afterTooLong.text.title).toBeNull();
+    expect(afterTooLong.text.rawText).toBe(RAW_SECRET);
+    expect(
+      dictationTextsListResponseSchema.parse(
+        await jsonOf(await call("/api/dictation/texts")),
+      ).items.map((item) => item.id),
+    ).toEqual([created.id]);
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe("");
+
+    const maxTitle = "я".repeat(DICTATION_TITLE_MAX_LENGTH);
+    const accepted = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: maxTitle },
+    });
+    expect(accepted.status).toBe(200);
+    expect(
+      dictationTextDetailResponseSchema.parse(await jsonOf(accepted)).text.title,
+    ).toBe(maxTitle);
+  });
+
+  it("PATCH: чужой, несуществующий, удалённый, подтверждённый и невалидный id дают одинаковый 404", async () => {
+    const alice = await seedAuthor(ALICE, { bookTitle: "Книга Алисы" });
+    const bob = await seedAuthor(BOB, {
+      bookTitle: "СЕКРЕТНАЯ КНИГА БОБА",
+      chapterTitle: "СЕКРЕТНАЯ ГЛАВА БОБА",
+    });
+    const texts = service();
+    const aliceText = await texts.createFromAsr(alice.authorId, RAW_SECRET);
+    const bobSecret = "СЕКРЕТНЫЙ ТЕКСТ БОБА";
+    const bobText = await texts.createFromAsr(bob.authorId, bobSecret);
+    const toDelete = await texts.createFromAsr(alice.authorId, "Удаляемый текст.");
+    const toConfirm = await texts.createFromAsr(
+      alice.authorId,
+      "Подтверждаемый текст.",
+    );
+    await start({ dictationTexts: texts });
+
+    const nonexistent = await call(`/api/dictation/texts/${randomUUID()}`, {
+      method: "PATCH",
+      body: { title: "Новое название" },
+    });
+    expect(nonexistent.status).toBe(404);
+    const baseline = await jsonOf(nonexistent);
+    expect(baseline).toEqual({
+      error: { code: "not_found", message: NOT_FOUND_MESSAGE },
+    });
+
+    const bodies: Record<string, unknown>[] = [baseline];
+    const expectSameNotFound = async (response: Response, label: string) => {
+      expect(response.status, label).toBe(404);
+      const body = await jsonOf(response);
+      expect(body, label).toEqual(baseline);
+      bodies.push(body);
+    };
+
+    await expectSameNotFound(
+      await call(`/api/dictation/texts/${bobText.id}`, {
+        method: "PATCH",
+        body: { title: "Чужое название" },
+      }),
+      "чужой текст",
+    );
+    await expectSameNotFound(
+      await call("/api/dictation/texts/not-a-uuid", {
+        method: "PATCH",
+        body: { title: "Новое название" },
+      }),
+      "невалидный id",
+    );
+    // Невалидный id отсекается до схемы тела и до SQL: ответ тот же 404.
+    await expectSameNotFound(
+      await call("/api/dictation/texts/not-a-uuid", {
+        method: "PATCH",
+        body: {},
+      }),
+      "невалидный id с неверным телом",
+    );
+
+    const deleted = await call(`/api/dictation/texts/${toDelete.id}`, {
+      method: "DELETE",
+    });
+    expect(deleted.status).toBe(204);
+    await expectSameNotFound(
+      await call(`/api/dictation/texts/${toDelete.id}`, {
+        method: "PATCH",
+        body: { title: "После удаления" },
+      }),
+      "удалённый текст",
+    );
+
+    const confirmed = await call(
+      `/api/dictation/texts/${toConfirm.id}/confirm`,
+      {
+        method: "POST",
+        key: randomUUID(),
+        body: { variant: "raw" },
+      },
+    );
+    expect(confirmed.status).toBe(200);
+    const chapterBefore = await chapterText(alice.authorId, alice.chapterId);
+    await expectSameNotFound(
+      await call(`/api/dictation/texts/${toConfirm.id}`, {
+        method: "PATCH",
+        body: { title: "После подтверждения" },
+      }),
+      "подтверждённый текст",
+    );
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe(chapterBefore);
+
+    const serialized = JSON.stringify(bodies);
+    expect(serialized).not.toContain(bobText.id);
+    expect(serialized).not.toContain(bob.authorId);
+    expect(serialized).not.toContain(bobSecret);
+    expect(serialized).not.toContain("СЕКРЕТНАЯ");
+    expect(serialized).not.toContain("Чужое название");
+    expect(serialized).not.toContain("ownerId");
+
+    const own = dictationTextDetailResponseSchema.parse(
+      await jsonOf(await call(`/api/dictation/texts/${aliceText.id}`)),
+    );
+    expect(own.text.title).toBeNull();
+    expect(own.text.rawText).toBe(RAW_SECRET);
+    const bobRow = await app.repositories.dictationTexts.findById(
+      bob.authorId,
+      bobText.id,
+    );
+    expect(bobRow).toMatchObject({ title: null, rawText: bobSecret });
+  });
+
+  it("GET ?q=… ищет по названию и тексту без учёта регистра среди unconfirmed и draft", async () => {
+    const alice = await seedAuthor(ALICE, { bookTitle: "Книга Алисы" });
+    const bob = await seedAuthor(BOB, {
+      bookTitle: "СЕКРЕТНАЯ КНИГА БОБА",
+      chapterTitle: "СЕКРЕТНАЯ ГЛАВА БОБА",
+    });
+    const texts = service();
+    const byTitle = await texts.createFromAsr(alice.authorId, "Первый сырой.");
+    await texts.rename(alice.authorId, byTitle.id, "Повесть о Море");
+    const byRaw = await texts.createFromAsr(
+      alice.authorId,
+      "На море шумели ВОЛНЫ.",
+    );
+    const draftByTitle = await texts.createFromAsr(
+      alice.authorId,
+      "Тихий текст.",
+    );
+    await texts.rename(alice.authorId, draftByTitle.id, "Черновик о Море");
+    await texts.saveDraft(alice.authorId, draftByTitle.id);
+    const draftByRaw = await texts.createFromAsr(
+      alice.authorId,
+      "В черновике тоже море шумит.",
+    );
+    await texts.saveDraft(alice.authorId, draftByRaw.id);
+    const other = await texts.createFromAsr(alice.authorId, "Лес и деревья.");
+    await texts.rename(alice.authorId, other.id, "Лесная история");
+    const bobSecret = "ЧУЖОЕ МОРЕ";
+    const bobText = await texts.createFromAsr(bob.authorId, bobSecret);
+    await texts.rename(bob.authorId, bobText.id, "Чужое море");
+    await start({ dictationTexts: texts });
+
+    const ownIds = [
+      byTitle.id,
+      byRaw.id,
+      draftByTitle.id,
+      draftByRaw.id,
+      other.id,
+    ];
+    const searchPath = (q: string): string =>
+      `/api/dictation/texts?q=${encodeURIComponent(q)}`;
+    const listOf = async (path: string) =>
+      dictationTextsListResponseSchema.parse(
+        await jsonOf(await call(path)),
+      );
+
+    const all = await listOf("/api/dictation/texts");
+    expect(new Set(all.items.map((item) => item.id))).toEqual(new Set(ownIds));
+    const titles = new Map(all.items.map((item) => [item.id, item.title]));
+    expect(titles.get(byTitle.id)).toBe("Повесть о Море");
+    expect(titles.get(byRaw.id)).toBeNull();
+    expect(titles.get(draftByTitle.id)).toBe("Черновик о Море");
+    expect(titles.get(draftByRaw.id)).toBeNull();
+    expect(titles.get(other.id)).toBe("Лесная история");
+    const allIds = all.items.map((item) => item.id);
+
+    // Пустой/пробельный q и отсутствие q отдают весь активный список в том же порядке.
+    for (const path of [
+      "/api/dictation/texts",
+      searchPath(""),
+      searchPath("   "),
+      searchPath("\n\t "),
+    ]) {
+      const list = await listOf(path);
+      expect(list.items.map((item) => item.id), path).toEqual(allIds);
+      const text = JSON.stringify(list);
+      expect(text).not.toContain(bobSecret);
+      expect(text).not.toContain(bobText.id);
+      expect(text).not.toContain(bob.authorId);
+    }
+
+    const expectSearch = async (
+      query: string,
+      expectedIds: readonly string[],
+    ): Promise<void> => {
+      const list = await listOf(searchPath(query));
+      const expectedInListOrder = allIds.filter((id) =>
+        expectedIds.includes(id),
+      );
+      expect(list.items.map((item) => item.id), query).toEqual(
+        expectedInListOrder,
+      );
+      const text = JSON.stringify(list);
+      expect(text, query).not.toContain(bobSecret);
+      expect(text, query).not.toContain("Чужое море");
+      expect(text, query).not.toContain(bobText.id);
+    };
+
+    await expectSearch("море", [
+      byTitle.id,
+      byRaw.id,
+      draftByTitle.id,
+      draftByRaw.id,
+    ]);
+    await expectSearch("МОРЕ", [
+      byTitle.id,
+      byRaw.id,
+      draftByTitle.id,
+      draftByRaw.id,
+    ]);
+    await expectSearch("повесть", [byTitle.id]);
+    await expectSearch("ПОВЕСТЬ", [byTitle.id]);
+    await expectSearch("волны", [byRaw.id]);
+    await expectSearch("ВОЛНЫ", [byRaw.id]);
+    await expectSearch("ЧЕРНОВИК О МОРЕ", [draftByTitle.id]);
+    await expectSearch("черновике", [draftByRaw.id]);
+    await expectSearch("лесная", [other.id]);
+    await expectSearch("чужое", []);
+
+    // Поиск не меняет статусы, названия и тексты записей и не трогает главу.
+    for (const [id, state, title] of [
+      [byTitle.id, "unconfirmed", "Повесть о Море"],
+      [byRaw.id, "unconfirmed", null],
+      [draftByTitle.id, "draft", "Черновик о Море"],
+      [draftByRaw.id, "draft", null],
+      [other.id, "unconfirmed", "Лесная история"],
+    ] as const) {
+      const detail = dictationTextDetailResponseSchema.parse(
+        await jsonOf(await call(`/api/dictation/texts/${id}`)),
+      );
+      expect(detail.text.state).toBe(state);
+      expect(detail.text.formatStatus).toBe("idle");
+      expect(detail.text.title).toBe(title);
+    }
+    expect(await chapterText(alice.authorId, alice.chapterId)).toBe("");
+
+    // q длиннее 200 символов — русская ошибка 400, ровно 200 допустимо.
+    const tooLong = await call(searchPath("я".repeat(DICTATION_TITLE_MAX_LENGTH + 1)));
+    expect(tooLong.status).toBe(400);
+    const tooLongBody = await jsonOf(tooLong);
+    expect(errorCodeOf(tooLongBody)).toBe("validation_error");
+    expect(errorMessageOf(tooLongBody)).toBe(
+      DICTATION_SEARCH_QUERY_TOO_LONG_MESSAGE,
+    );
+    expect(errorMessageOf(tooLongBody)).toBe(
+      "Строка поиска не длиннее 200 символов.",
+    );
+    const maxQuery = await listOf(searchPath("я".repeat(DICTATION_TITLE_MAX_LENGTH)));
+    expect(maxQuery.items).toEqual([]);
+  });
+
+  it("неподдерживаемый метод на текстах отвечает 405 с Allow, включая PATCH", async () => {
+    await seedAuthor(ALICE);
+    await start();
+
+    const listPut = await call("/api/dictation/texts", { method: "PUT" });
+    expect(listPut.status).toBe(405);
+    expect(listPut.headers.get("allow")).toBe("GET");
+    expect(errorCodeOf(await jsonOf(listPut))).toBe("method_not_allowed");
+
+    const detailPut = await call(`/api/dictation/texts/${randomUUID()}`, {
+      method: "PUT",
+    });
+    expect(detailPut.status).toBe(405);
+    expect(detailPut.headers.get("allow")).toBe("GET, PATCH, DELETE");
+    const body = await jsonOf(detailPut);
+    expect(errorCodeOf(body)).toBe("method_not_allowed");
+    expect(String(errorMessageOf(body))).toMatch(/[А-Яа-яЁё]/u);
+  });
+
+  it("логи не содержат текста, названий, initData, ключа и id в шаблоне пути", async () => {
     const alice = await seedAuthor(ALICE);
     const serviceLogs: CapturingLogger = createCapturingLogger();
     const textService = service({ logger: serviceLogs });
@@ -947,9 +1379,26 @@ describe("HTTP API не подтверждённых текстов и черн�
     await setFormatted(alice.authorId, created.id, FORMATTED_SECRET);
     const started = await start({ dictationTexts: textService });
     const key = randomUUID();
+    const titleSecret = "СЕКРЕТНОЕ-НАЗВАНИЕ-ЧЕРНОВИКА";
+    const querySecret = "СЕКРЕТНЫЙ-ПОИСКОВЫЙ-ЗАПРОС";
 
     const detail = await call(`/api/dictation/texts/${created.id}`);
     expect(detail.status).toBe(200);
+    const renamed = await call(`/api/dictation/texts/${created.id}`, {
+      method: "PATCH",
+      body: { title: titleSecret },
+    });
+    expect(renamed.status).toBe(200);
+    expect(
+      dictationTextDetailResponseSchema.parse(await jsonOf(renamed)).text.title,
+    ).toBe(titleSecret);
+    const search = await call(
+      `/api/dictation/texts?q=${encodeURIComponent(querySecret)}`,
+    );
+    expect(search.status).toBe(200);
+    expect(
+      dictationTextsListResponseSchema.parse(await jsonOf(search)).items,
+    ).toEqual([]);
     const formatted = await call(
       `/api/dictation/texts/${created.id}/confirm`,
       {
@@ -963,12 +1412,17 @@ describe("HTTP API не подтверждённых текстов и черн�
     const dump = JSON.stringify([serviceLogs.entries, started.logs]);
     expect(dump).not.toContain(RAW_SECRET);
     expect(dump).not.toContain(FORMATTED_SECRET);
+    expect(dump).not.toContain(titleSecret);
+    expect(dump).not.toContain(querySecret);
     expect(dump).not.toContain(initDataFor(ALICE));
     expect(dump).not.toContain(key);
-    // Access-лог пишет шаблон маршрута, а не id записи.
+    expect(dump).not.toContain("ownerId");
+    expect(dump).not.toContain(alice.authorId);
+    // Access-лог пишет шаблон маршрута, а не id записи и не query.
     const routes = started.logs
       .filter((entry) => entry.message === "http-запрос")
       .map((entry) => entry.fields["route"]);
+    expect(routes).toContain("/api/dictation/texts");
     expect(routes).toContain("/api/dictation/texts/:textId");
     expect(routes).toContain("/api/dictation/texts/:textId/confirm");
     expect(

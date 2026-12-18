@@ -71,8 +71,10 @@ export class TranscriptionError extends Error {
  * Почему LLM-шаг не дал результата. Различие нужно для русского сообщения
  * автору и для логов (T-009, T-010): `empty-response`, `invalid-json` и
  * `invalid-schema` — модель ответила не по контракту; `inapplicable-plan` —
- * план синтаксически верный, но не применяется к тексту главы; `timeout` и
- * `provider-unavailable` — сбой провайдера; `quota-exhausted` — исчерпана
+ * план синтаксически верный, но не применяется к тексту главы;
+ * `scope-violation` — план пытается изменить текст вне выбранного абзаца или
+ * структуру главы; `timeout` и `provider-unavailable` — сбой провайдера;
+ * `quota-exhausted` — исчерпана
  * дневная квота LLM (`429` с маркером `generate_content_free_tier_requests`
  * или повторный `429` после единственного разрешённого повтора): диктовка
  * сохраняет сырой текст без форматирования, план правки не создаётся;
@@ -83,6 +85,7 @@ export type PlanningFailureReason =
   | "invalid-json"
   | "invalid-schema"
   | "inapplicable-plan"
+  | "scope-violation"
   | "timeout"
   | "provider-unavailable"
   | "quota-exhausted"

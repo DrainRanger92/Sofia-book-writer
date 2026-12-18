@@ -17,7 +17,13 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { editPreviewResponseSchema } from "../src/api/contracts.js";
+import {
+  EDIT_PARAGRAPH_INDEX_HEADER,
+  EDIT_PARAGRAPH_INDEX_MESSAGE,
+  EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+  EDIT_SCOPE_VIOLATION_MESSAGE,
+  editPreviewResponseSchema,
+} from "../src/api/contracts.js";
 import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
 import { splitParagraphs } from "../src/domain/edit-plan.js";
 import type { Author, Chapter, EditOperation, EditPlan } from "../src/domain/types.js";
@@ -124,6 +130,7 @@ function initDataFor(telegramId = ALICE): string {
 interface TextRequestOptions {
   telegramId?: number;
   key?: string;
+  paragraphIndex?: unknown;
 }
 
 function postTextInstruction(
@@ -131,6 +138,10 @@ function postTextInstruction(
   instruction: string,
   options: TextRequestOptions = {},
 ): Promise<Response> {
+  const payload: Record<string, unknown> = { instruction };
+  if ("paragraphIndex" in options) {
+    payload["paragraphIndex"] = options.paragraphIndex;
+  }
   return fetch(`${server.baseUrl}/api/edits/text`, {
     method: "POST",
     headers: {
@@ -139,7 +150,7 @@ function postTextInstruction(
       "content-type": "application/json",
       "idempotency-key": options.key ?? randomUUID(),
     },
-    body: JSON.stringify({ instruction }),
+    body: JSON.stringify(payload),
   });
 }
 
@@ -148,6 +159,7 @@ interface AudioRequestOptions {
   mimeType?: string;
   durationSec?: number;
   key?: string;
+  paragraphIndex?: string | number;
 }
 
 function postAudioInstruction(
@@ -155,15 +167,19 @@ function postAudioInstruction(
   body: Uint8Array,
   options: AudioRequestOptions = {},
 ): Promise<Response> {
+  const headers: Record<string, string> = {
+    "x-telegram-init-data": initDataFor(options.telegramId ?? ALICE),
+    origin: TEST_PUBLIC_URL,
+    "content-type": options.mimeType ?? "audio/webm",
+    "x-audio-duration-sec": String(options.durationSec ?? 42),
+    "idempotency-key": options.key ?? randomUUID(),
+  };
+  if (options.paragraphIndex !== undefined) {
+    headers[EDIT_PARAGRAPH_INDEX_HEADER] = String(options.paragraphIndex);
+  }
   return fetch(`${server.baseUrl}/api/edits/audio`, {
     method: "POST",
-    headers: {
-      "x-telegram-init-data": initDataFor(options.telegramId ?? ALICE),
-      origin: TEST_PUBLIC_URL,
-      "content-type": options.mimeType ?? "audio/webm",
-      "x-audio-duration-sec": String(options.durationSec ?? 42),
-      "idempotency-key": options.key ?? randomUUID(),
-    },
+    headers,
     body,
   });
 }
@@ -760,6 +776,370 @@ describe("HTTP API предпросмотра правки (T-011)", () => {
     expect(dump).toContain('"operations":1');
     expect(dump).toContain("/api/edits/text");
     expect(dump).toContain("/api/edits/:editId");
+  });
+
+  it("текстовая правка абзаца: paragraphIndex уходит в LLM, предпросмотр выбранного абзаца", async () => {
+    const llm = createFakeLlm(undefined, async (input): Promise<EditPlan> => {
+      if (input.instruction === "сократи абзац") {
+        return planEdit("Сокращает второй абзац.", [
+          { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй." },
+        ]);
+      }
+      if (input.instruction === "замени слово") {
+        return planEdit("Заменяет слово во втором абзаце.", [
+          { type: "replace_text", find: "Второй", replace: "Средний" },
+        ]);
+      }
+      throw new PlanningError("invalid-schema");
+    });
+    const harness = await createHarness({ llm });
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const shortened = await postTextInstruction(server, "сократи абзац", {
+      paragraphIndex: 1,
+    });
+    expect(shortened.status).toBe(201);
+    const shortenedBody = editPreviewResponseSchema.parse(await shortened.json());
+    expect(shortenedBody.fragment).toEqual({
+      paragraphIndex: 1,
+      before: "Второй абзац длинный.",
+      after: "Второй.",
+    });
+    expect(shortenedBody.summary).toBe("Сокращает второй абзац.");
+
+    const replaced = await postTextInstruction(server, "замени слово", {
+      paragraphIndex: 1,
+    });
+    expect(replaced.status).toBe(201);
+    const replacedBody = editPreviewResponseSchema.parse(await replaced.json());
+    expect(replacedBody.fragment).toEqual({
+      paragraphIndex: 1,
+      before: "Второй абзац длинный.",
+      after: "Средний абзац длинный.",
+    });
+
+    expect(harness.llm.plans).toEqual([
+      {
+        instruction: "сократи абзац",
+        chapterText: CHAPTER_TEXT,
+        paragraphIndex: 1,
+      },
+      {
+        instruction: "замени слово",
+        chapterText: CHAPTER_TEXT,
+        paragraphIndex: 1,
+      },
+    ]);
+    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
+    expect(await editRows(chapter.id)).toHaveLength(2);
+  });
+
+  it("невалидный paragraphIndex в теле — 400 validation_error без LLM и правки", async () => {
+    const harness = await createHarness();
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    for (const bad of [-1, 1.5, "1", null, true]) {
+      const response = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+        paragraphIndex: bad,
+      });
+      expect(response.status, String(bad)).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: "validation_error",
+          message: EDIT_PARAGRAPH_INDEX_MESSAGE,
+        },
+      });
+    }
+
+    expect(EDIT_PARAGRAPH_INDEX_MESSAGE).toBe(
+      "Номер абзаца для правки — целое число от 0.",
+    );
+    expect(await editRows(chapter.id)).toHaveLength(0);
+    expect(await countRows("api_requests")).toBe(0);
+    expect(harness.llm.plans).toHaveLength(0);
+  });
+
+  it("голосовая правка абзаца: заголовок X-Edit-Paragraph-Index уходит в LLM", async () => {
+    const asr = createFakeAsr(async () => ({
+      text: "сократи абзац",
+      model: "fake-asr",
+    }));
+    const llm = createFakeLlm(undefined, async (input): Promise<EditPlan> => {
+      expect(input.paragraphIndex).toBe(1);
+      return planEdit("Сокращает второй абзац.", [
+        { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй." },
+      ]);
+    });
+    const harness = await createHarness({ asr, llm });
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const response = await postAudioInstruction(
+      server,
+      new TextEncoder().encode(AUDIO_MARKER),
+      { paragraphIndex: 1 },
+    );
+
+    expect(response.status).toBe(201);
+    const body = editPreviewResponseSchema.parse(await response.json());
+    expect(body.fragment).toEqual({
+      paragraphIndex: 1,
+      before: "Второй абзац длинный.",
+      after: "Второй.",
+    });
+    expect(harness.llm.plans).toEqual([
+      {
+        instruction: "сократи абзац",
+        chapterText: CHAPTER_TEXT,
+        paragraphIndex: 1,
+      },
+    ]);
+    expect(harness.asr.calls).toHaveLength(1);
+    expect(await countRows("audio_files")).toBe(1);
+    expect(await readdir(harness.uploadDir)).toEqual([]);
+    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
+  });
+
+  it("невалидный X-Edit-Paragraph-Index — 400 до чтения тела без ASR/аудио/LLM", async () => {
+    const harness = await createHarness();
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+    const audio = new TextEncoder().encode(AUDIO_MARKER);
+
+    for (const bad of ["", "-1", "1.5", "abc", "1e2", "+1", "999999999999999999999"]) {
+      const response = await postAudioInstruction(server, audio, {
+        paragraphIndex: bad,
+      });
+      expect(response.status, bad).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: "validation_error",
+          message: EDIT_PARAGRAPH_INDEX_MESSAGE,
+        },
+      });
+    }
+
+    expect(EDIT_PARAGRAPH_INDEX_HEADER).toBe("x-edit-paragraph-index");
+    expect(await countRows("audio_files")).toBe(0);
+    expect(await readdir(harness.uploadDir)).toEqual([]);
+    expect(harness.asr.calls).toHaveLength(0);
+    expect(harness.llm.plans).toHaveLength(0);
+    expect(await editRows(chapter.id)).toHaveLength(0);
+    expect(await countRows("api_requests")).toBe(0);
+  });
+
+  it("несуществующий абзац и пустая глава — 400 invalid_paragraph без LLM/ASR/правки", async () => {
+    const harness = await createHarness();
+    const alice = await seedActiveChapter(ALICE);
+    const bob = await seedActiveChapter(BOB, "");
+    const server = await startServer(harness);
+
+    for (const [telegramId, paragraphIndex] of [
+      [ALICE, 3],
+      [ALICE, 99],
+      [BOB, 0],
+    ] as const) {
+      const response = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+        telegramId,
+        paragraphIndex,
+      });
+      expect(response.status, `${telegramId}:${paragraphIndex}`).toBe(400);
+      await expect(response.json()).resolves.toEqual({
+        error: {
+          code: "invalid_paragraph",
+          message: EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+        },
+      });
+    }
+
+    const audio = await postAudioInstruction(
+      server,
+      new TextEncoder().encode(AUDIO_MARKER),
+      { paragraphIndex: 4 },
+    );
+    expect(audio.status).toBe(400);
+    await expect(audio.json()).resolves.toEqual({
+      error: {
+        code: "invalid_paragraph",
+        message: EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+      },
+    });
+
+    expect(EDIT_PARAGRAPH_NOT_FOUND_MESSAGE).toBe(
+      "Такого абзаца в главе нет. Обновите главу и выберите абзац заново.",
+    );
+    expect(harness.llm.plans).toHaveLength(0);
+    expect(harness.asr.calls).toHaveLength(0);
+    expect(await countRows("edits")).toBe(0);
+    expect(await countRows("audio_files")).toBe(0);
+    expect(await readdir(harness.uploadDir)).toEqual([]);
+    expect(await countRows("api_requests")).toBe(0);
+    expect(await chapterText(alice.chapter.id)).toBe(CHAPTER_TEXT);
+    expect(await chapterText(bob.chapter.id)).toBe("");
+  });
+
+  it("план вне выбранного абзаца — 422 scope_violation, план не сохранён, повтор ключа", async () => {
+    let calls = 0;
+    const llm = createFakeLlm(undefined, async (input): Promise<EditPlan> => {
+      calls += 1;
+      expect(input.paragraphIndex).toBe(1);
+      if (calls === 1) {
+        return planEdit("Меняет первый абзац.", [
+          { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый." },
+        ]);
+      }
+      return planEdit("Сокращает второй абзац.", [
+        { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй." },
+      ]);
+    });
+    const harness = await createHarness({ llm });
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+    const key = randomUUID();
+
+    const violated = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+      key,
+      paragraphIndex: 1,
+    });
+    expect(violated.status).toBe(422);
+    await expect(violated.json()).resolves.toEqual({
+      error: {
+        code: "scope_violation",
+        message: EDIT_SCOPE_VIOLATION_MESSAGE,
+      },
+    });
+    expect(EDIT_SCOPE_VIOLATION_MESSAGE).toBe(
+      "Правка абзаца не может изменить другие абзацы или структуру главы. Глава не изменена.",
+    );
+    expect(await countRows("edits")).toBe(0);
+    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
+    // Ошибка освободила ключ: им можно повторить запрос.
+    expect(await countRows("api_requests")).toBe(0);
+
+    const retried = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+      key,
+      paragraphIndex: 1,
+    });
+    expect(retried.status).toBe(201);
+    expect(editPreviewResponseSchema.parse(await retried.json()).fragment).toEqual({
+      paragraphIndex: 1,
+      before: "Второй абзац длинный.",
+      after: "Второй.",
+    });
+    expect(await countRows("edits")).toBe(1);
+    expect(harness.llm.plans).toHaveLength(2);
+  });
+
+  it("голосовой план вне абзаца и PlanningError scope-violation — 422 без правки", async () => {
+    const asr = createFakeAsr(async () => ({
+      text: "сократи абзац",
+      model: "fake-asr",
+    }));
+    const outOfScope = createFakeLlm(undefined, async () =>
+      planEdit("Меняет первый абзац.", [
+        { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый." },
+      ]),
+    );
+    const harness = await createHarness({ asr, llm: outOfScope });
+    const { chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+
+    const audio = await postAudioInstruction(
+      server,
+      new TextEncoder().encode(AUDIO_MARKER),
+      { paragraphIndex: 1 },
+    );
+    expect(audio.status).toBe(422);
+    await expect(audio.json()).resolves.toEqual({
+      error: {
+        code: "scope_violation",
+        message: EDIT_SCOPE_VIOLATION_MESSAGE,
+      },
+    });
+    expect(await countRows("edits")).toBe(0);
+    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
+    expect(await countRows("api_requests")).toBe(0);
+    expect(await readdir(harness.uploadDir)).toEqual([]);
+
+    const adapted = await createHarness({
+      llm: createFakeLlm(undefined, async () => {
+        throw new PlanningError("scope-violation");
+      }),
+    });
+    const adaptedServer = await startServer(adapted);
+    const text = await postTextInstruction(adaptedServer, INSTRUCTIONS.shorten, {
+      paragraphIndex: 1,
+    });
+    expect(text.status).toBe(422);
+    await expect(text.json()).resolves.toEqual({
+      error: {
+        code: "scope_violation",
+        message: EDIT_SCOPE_VIOLATION_MESSAGE,
+      },
+    });
+    expect(await countRows("edits")).toBe(0);
+    expect(await chapterText(chapter.id)).toBe(CHAPTER_TEXT);
+  });
+
+  it("правка абзаца: применение, 409 edit_stale при смене главы и повтор", async () => {
+    const llm = createFakeLlm(undefined, async (input): Promise<EditPlan> => {
+      expect(input.paragraphIndex).toBe(1);
+      return planEdit("Сокращает второй абзац.", [
+        { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй." },
+      ]);
+    });
+    const harness = await createHarness({ llm });
+    const { author, chapter } = await seedActiveChapter(ALICE);
+    const server = await startServer(harness);
+    const postDecision = (path: string): Promise<Response> =>
+      fetch(`${server.baseUrl}${path}`, {
+        method: "POST",
+        headers: {
+          "x-telegram-init-data": initDataFor(ALICE),
+          origin: TEST_PUBLIC_URL,
+        },
+      });
+
+    const created = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+      paragraphIndex: 1,
+    });
+    expect(created.status).toBe(201);
+    const editId = editPreviewResponseSchema.parse(await created.json()).editId;
+
+    // Глава изменилась после предпросмотра (например, пришла диктовка).
+    const changedText = `${CHAPTER_TEXT}\n\nНовый абзац.`;
+    await app.chapters.appendToChapter(author.id, chapter.id, "Новый абзац.");
+    expect(await chapterText(chapter.id)).toBe(changedText);
+
+    const stale = await postDecision(`/api/edits/${editId}/apply`);
+    expect(stale.status).toBe(409);
+    const staleBody = await jsonOf(stale);
+    expect(errorCodeOf(staleBody)).toBe("edit_stale");
+    expect(await chapterText(chapter.id)).toBe(changedText);
+    expect((await editRows(chapter.id))[0]?.status).toBe("proposed");
+    // Устаревшая правка не изменяет текст и не теряет новый абзац.
+    expect((await editRows(chapter.id))[0]?.after_text).toBeNull();
+
+    const reproposed = await postTextInstruction(server, INSTRUCTIONS.shorten, {
+      paragraphIndex: 1,
+    });
+    expect(reproposed.status).toBe(201);
+    const newEditId = editPreviewResponseSchema.parse(await reproposed.json()).editId;
+    expect(newEditId).not.toBe(editId);
+
+    const applied = await postDecision(`/api/edits/${newEditId}/apply`);
+    expect(applied.status).toBe(200);
+    const expected = "Первый абзац.\n\nВторой.\n\nТретий абзац.\n\nНовый абзац.";
+    await expect(applied.json()).resolves.toEqual({
+      kind: "applied",
+      chapter: expect.objectContaining({ id: chapter.id, text: expected }),
+    });
+    expect(await chapterText(chapter.id)).toBe(expected);
+    const rows = await editRows(chapter.id);
+    expect(rows.map((row) => row.status)).toEqual(["proposed", "applied"]);
+    expect(harness.llm.plans).toHaveLength(2);
   });
 
   it("без сервиса правок маршруты отвечают 503 tma_unavailable", async () => {

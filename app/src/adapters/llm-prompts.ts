@@ -76,14 +76,29 @@ export function numberedChapterText(chapterText: string): string {
 export function planEditUserPrompt(input: {
   instruction: string;
   chapterText: string;
+  paragraphIndex?: number;
 }): string {
-  return [
+  const lines = [
     "Команда автора:",
     input.instruction,
     "",
+  ];
+  if (input.paragraphIndex !== undefined) {
+    const index = input.paragraphIndex;
+    lines.push(
+      `Ограничение области правки: правка только абзаца [${index}] (нумерация с 0, как в нумерованном тексте).`,
+      `Разрешены только операции внутри абзаца [${index}]:`,
+      `- shorten_paragraph с paragraphIndex = ${index} (text — один непустой абзац);`,
+      `- replace_text, первое вхождение find которого целиком внутри абзаца [${index}] и не меняет число абзацев.`,
+      `Запрещены move_block, delete_last, shorten_paragraph с другим paragraphIndex и replace_text вне абзаца [${index}].`,
+      "",
+    );
+  }
+  lines.push(
     "Текст главы (абзацы пронумерованы с 0):",
     numberedChapterText(input.chapterText),
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 /**

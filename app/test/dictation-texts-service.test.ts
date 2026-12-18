@@ -6,8 +6,10 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DICTATION_TITLE_MAX_LENGTH,
   DRAFT_SAVED_MESSAGE,
   DictationTextNotFoundError,
+  DictationTitleTooLongError,
   EmptyDictationTextError,
   FormatNotReadyError,
   isConfirmedDictationText,
@@ -304,6 +306,188 @@ describe("DictationTextService на pg-mem", () => {
 
     await expect(service.requestFormat(stranger.id, created.id)).resolves.toBeNull();
     await expect(service.requestFormat(author.id, randomUUID())).resolves.toBeNull();
+  });
+
+  it("rename нормализует название, идемпотентно, не меняет статусы и тексты и даёт null для чужих/решённых", async () => {
+    const author = await createAuthor(app, 960_024);
+    const stranger = await createAuthor(app, 960_025);
+    const target = await seedTarget(app, author.id);
+    await app.chapters.appendToChapter(author.id, target.chapterId, "Текст главы.");
+    const clock = createClock();
+    const service = createService(app, { now: clock.now });
+    const created = await service.createFromAsr(author.id, "Сырой текст.");
+    await setFormatted(app, author.id, created.id, "Готовый текст.");
+    const before = await service.get(author.id, created.id);
+
+    const renamed = await service.rename(author.id, created.id, "  Название главы  ");
+    expect(renamed).toMatchObject({
+      id: created.id,
+      title: "Название главы",
+      rawText: "Сырой текст.",
+      formattedText: "Готовый текст.",
+      state: "unconfirmed",
+      formatStatus: "ready",
+      confirmedAt: null,
+      deletedAt: null,
+    });
+    expect(renamed?.updatedAt).not.toEqual(before?.updatedAt);
+    expect(await chapterText(app, author.id, target.chapterId)).toBe("Текст главы.");
+
+    // Повтор с тем же названием идемпотентен, поля записи те же.
+    const repeated = await service.rename(author.id, created.id, "Название главы");
+    expect(repeated).toMatchObject({
+      id: created.id,
+      title: "Название главы",
+      rawText: "Сырой текст.",
+      formattedText: "Готовый текст.",
+      state: "unconfirmed",
+      formatStatus: "ready",
+    });
+
+    // Пустое/пробельное и null сбрасывают название в null.
+    expect(await service.rename(author.id, created.id, "   \n ")).toMatchObject({
+      id: created.id,
+      title: null,
+    });
+    expect(await service.rename(author.id, created.id, "Снова название")).toMatchObject({
+      title: "Снова название",
+    });
+    expect(await service.rename(author.id, created.id, null)).toMatchObject({
+      title: null,
+    });
+
+    // Название длиннее лимита отклоняется, запись не меняется.
+    const tooLong = await captureError(
+      service.rename(author.id, created.id, "x".repeat(DICTATION_TITLE_MAX_LENGTH + 1)),
+    );
+    expect(tooLong).toBeInstanceOf(DictationTitleTooLongError);
+    expect(tooLong.message).toContain("200");
+    expect(await service.get(author.id, created.id)).toMatchObject({
+      title: null,
+      rawText: "Сырой текст.",
+      state: "unconfirmed",
+      formatStatus: "ready",
+    });
+    const maxLength = await service.rename(
+      author.id,
+      created.id,
+      "я".repeat(DICTATION_TITLE_MAX_LENGTH),
+    );
+    expect(maxLength?.title).toBe("я".repeat(DICTATION_TITLE_MAX_LENGTH));
+
+    // Чужая и несуществующая запись — null и без изменений.
+    await expect(
+      service.rename(stranger.id, created.id, "Чужое"),
+    ).resolves.toBeNull();
+    await expect(
+      service.rename(author.id, randomUUID(), "Нет записи"),
+    ).resolves.toBeNull();
+    await expect(service.get(author.id, created.id)).resolves.toMatchObject({
+      title: "я".repeat(DICTATION_TITLE_MAX_LENGTH),
+    });
+
+    // Удалённую переименовать нельзя.
+    await expect(service.remove(author.id, created.id)).resolves.toBe(true);
+    await expect(
+      service.rename(author.id, created.id, "После удаления"),
+    ).resolves.toBeNull();
+
+    // Подтверждённую переименовать нельзя.
+    const toConfirm = await service.createFromAsr(author.id, "Подтверждаемый текст.");
+    await expect(
+      service.rename(author.id, toConfirm.id, "До подтверждения"),
+    ).resolves.toMatchObject({ title: "До подтверждения" });
+    const outcome = await service.confirm(author.id, toConfirm.id, {
+      variant: "raw",
+      chapterId: target.chapterId,
+    });
+    expect(outcome.kind).toBe("appended");
+    await expect(
+      service.rename(author.id, toConfirm.id, "После подтверждения"),
+    ).resolves.toBeNull();
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, toConfirm.id),
+    ).resolves.toMatchObject({
+      title: "До подтверждения",
+      confirmedAt: outcome.kind === "appended" ? outcome.confirmedAt : null,
+    });
+  });
+
+  it("searchActive ищет по названию и сырому тексту без учёта регистра, пустой запрос — listActive", async () => {
+    const author = await createAuthor(app, 960_026);
+    const stranger = await createAuthor(app, 960_027);
+    const target = await seedTarget(app, author.id);
+    const clock = createClock();
+    const service = createService(app, { now: clock.now });
+
+    const byTitle = await service.createFromAsr(author.id, "Первый сырой.");
+    await service.rename(author.id, byTitle.id, "Повесть о Море");
+    const byRaw = await service.createFromAsr(author.id, "На море шумели волны.");
+    const draft = await service.createFromAsr(author.id, "Черновой текст.");
+    await service.rename(author.id, draft.id, "Море в черновике");
+    await service.saveDraft(author.id, draft.id);
+    const other = await service.createFromAsr(author.id, "Лес и деревья.");
+    const foreign = await service.createFromAsr(stranger.id, "Чужое море.");
+
+    const before = await service.listActive(author.id);
+    const found = await service.searchActive(author.id, "  МОРЕ  ");
+    expect(found.map((text) => text.id)).toEqual([
+      draft.id,
+      byRaw.id,
+      byTitle.id,
+    ]);
+    expect(found.find((text) => text.id === draft.id)?.state).toBe("draft");
+    expect(found.find((text) => text.id === byTitle.id)).toMatchObject({
+      title: "Повесть о Море",
+      rawText: "Первый сырой.",
+      state: "unconfirmed",
+    });
+    expect(found.map((text) => text.id)).not.toContain(other.id);
+    expect(found.map((text) => text.id)).not.toContain(foreign.id);
+
+    expect(
+      (
+        await service.searchActive(author.id, "волны")
+      ).map((text) => text.id),
+    ).toEqual([byRaw.id]);
+    expect(
+      (
+        await service.searchActive(author.id, "повесть")
+      ).map((text) => text.id),
+    ).toEqual([byTitle.id]);
+    expect(
+      await service.searchActive(stranger.id, "повесть"),
+    ).toEqual([]);
+    expect(
+      await service.searchActive(stranger.id, "чужое"),
+    ).toMatchObject([{ id: foreign.id }]);
+
+    // Пустой, пробельный и undefined-запрос — весь активный список владельца.
+    const activeIds = before.map((text) => text.id);
+    expect(
+      (await service.searchActive(author.id, "")).map((text) => text.id),
+    ).toEqual(activeIds);
+    expect(
+      (await service.searchActive(author.id, "   \n\t ")).map((text) => text.id),
+    ).toEqual(activeIds);
+    expect(
+      (await service.searchActive(author.id, undefined)).map((text) => text.id),
+    ).toEqual(activeIds);
+
+    // Поиск не меняет статусы, тексты и формат записей.
+    for (const text of before) {
+      await expect(service.get(author.id, text.id)).resolves.toEqual(text);
+    }
+    expect(await chapterText(app, author.id, target.chapterId)).toBe("");
+
+    // Подтверждённая запись в поиск не попадает и статус не меняется.
+    await service.confirm(author.id, byTitle.id, {
+      variant: "raw",
+      chapterId: target.chapterId,
+    });
+    expect(
+      (await service.searchActive(author.id, "море")).map((text) => text.id),
+    ).toEqual([draft.id, byRaw.id]);
   });
 
   it("удаление очищает текст, идемпотентно, не меняет главу и скрывает запись", async () => {

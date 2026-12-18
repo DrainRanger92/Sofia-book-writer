@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NotFoundError, ValidationError } from "../src/domain/errors.js";
 import type { Author } from "../src/domain/types.js";
@@ -110,6 +111,124 @@ describe("BookService", () => {
     // Данные владельца не изменились.
     expect((await app.books.getActiveBook(author.id))?.id).toBe(book.id);
     expect(await app.books.listBooks(author.id)).toMatchObject({ activeBookId: book.id });
+  });
+
+  it("переименовывает книгу: обновляет title/updated_at, не трогая главы, активную книгу/главу и черновики", async () => {
+    const first = await app.books.createBook(author.id, "Первая");
+    const second = await app.books.createBook(author.id, "Вторая");
+    const added = await app.chapters.addChapter(author.id, {
+      title: "Глава",
+      bookId: first.id,
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+    const chapter = added.chapter;
+    await app.chapters.setActiveChapter(author.id, chapter.id);
+    const draft = await app.repositories.dictationTexts.create(author.id, {
+      rawText: "Текст черновика",
+      targetBookId: first.id,
+      targetChapterId: chapter.id,
+      createdAt: new Date("2026-12-12T10:00:00.000Z"),
+    });
+    // Отодвигаем updated_at, чтобы увидеть фактическое обновление метки.
+    await app.database.pool.query(
+      "update books set updated_at = now() - interval '1 minute' where id = $1",
+      [first.id],
+    );
+    const before = await app.repositories.books.findById(author.id, first.id);
+    if (before === null) {
+      throw new Error("книга не найдена");
+    }
+
+    const renamed = await app.books.renameBook(author.id, first.id, "  Новое\nназвание  ");
+
+    expect(renamed.id).toBe(first.id);
+    expect(renamed.title).toBe("Новое название");
+    expect(renamed.createdAt).toEqual(first.createdAt);
+    expect(renamed.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+    expect(
+      (await app.books.listBooks(author.id)).books.map((book) => [
+        book.id,
+        book.title,
+      ]),
+    ).toEqual([
+      [first.id, "Новое название"],
+      [second.id, "Вторая"],
+    ]);
+    // Активная книга — вторая (её сделало активной создание) — не сменилась.
+    expect((await app.books.getActiveBook(author.id))?.id).toBe(second.id);
+    // Глава, активная глава книги и черновик не изменились.
+    expect(
+      await app.repositories.chapters.findById(author.id, chapter.id),
+    ).toEqual(chapter);
+    expect(
+      await app.repositories.chapters.getActiveChapterId(author.id, first.id),
+    ).toBe(chapter.id);
+    expect(
+      await app.repositories.dictationTexts.findById(author.id, draft.id),
+    ).toEqual(draft);
+  });
+
+  it("повтор переименования с тем же названием идемпотентен", async () => {
+    const book = await app.books.createBook(author.id, "Исходное");
+    const first = await app.books.renameBook(author.id, book.id, "Новое");
+    const repeated = await app.books.renameBook(author.id, book.id, "  Новое  ");
+
+    expect(repeated.id).toBe(first.id);
+    expect(repeated.title).toBe("Новое");
+    const list = await app.books.listBooks(author.id);
+    expect(list.books.map((item) => [item.id, item.title])).toEqual([
+      [book.id, "Новое"],
+    ]);
+    expect(list.activeBookId).toBe(book.id);
+    const rows = await app.database.pool.query<{ n: number }>(
+      "select count(*)::int as n from books where owner_id = $1",
+      [author.id],
+    );
+    expect(rows.rows[0]?.n).toBe(1);
+  });
+
+  it("renameBook отклоняет пустое, пробельное и длинное название, не меняя книгу", async () => {
+    const book = await app.books.createBook(author.id, "Исходное");
+    for (const title of ["", "   ", " \n\t ", "x".repeat(201)]) {
+      await expect(
+        app.books.renameBook(author.id, book.id, title),
+      ).rejects.toBeInstanceOf(ValidationError);
+    }
+    const unchanged = await app.repositories.books.findById(author.id, book.id);
+    expect(unchanged).toEqual(book);
+
+    const long = await app.books.renameBook(author.id, book.id, "x".repeat(200));
+    expect(long.title).toHaveLength(200);
+  });
+
+  it("renameBook изолирован по владельцу: чужая/несуществующая книга даёт NotFoundError", async () => {
+    const other = await createAuthor(app, 200_003, "other");
+    const book = await app.books.createBook(author.id, "Книга A");
+    const otherBook = await app.books.createBook(other.id, "Книга B");
+    const beforeA = await app.repositories.books.findById(author.id, book.id);
+    const beforeB = await app.repositories.books.findById(other.id, otherBook.id);
+
+    await expect(
+      app.books.renameBook(other.id, book.id, "Чужое название"),
+    ).rejects.toBeInstanceOf(NotFoundError);
+    await expect(
+      app.books.renameBook(other.id, randomUUID(), "Нет книги"),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    // Прямой вызов репозитория тоже не находит чужую/несуществующую книгу.
+    expect(
+      await app.repositories.books.updateTitle(other.id, book.id, "Чужое"),
+    ).toBeNull();
+    expect(
+      await app.repositories.books.updateTitle(other.id, randomUUID(), "Нет"),
+    ).toBeNull();
+
+    expect(await app.repositories.books.findById(author.id, book.id)).toEqual(beforeA);
+    expect(await app.repositories.books.findById(other.id, otherBook.id)).toEqual(
+      beforeB,
+    );
   });
 
   it("отклоняет пустое и слишком длинное название", async () => {

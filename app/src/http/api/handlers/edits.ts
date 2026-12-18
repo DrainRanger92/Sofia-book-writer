@@ -31,8 +31,12 @@
  */
 import {
   EDIT_INSTRUCTION_REQUIRED_MESSAGE,
+  EDIT_PARAGRAPH_INDEX_HEADER,
+  EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+  EDIT_SCOPE_VIOLATION_MESSAGE,
   editIdParamSchema,
   editInstructionRequestSchema,
+  editParagraphIndexHeaderSchema,
   type EditApplyResponse,
   type EditPreviewFragment,
   type EditPreviewResponse,
@@ -130,20 +134,50 @@ async function proposeTextEdit(
     await context.jsonBody(),
   );
   const author = await context.author();
-  return proposedResponse(await edits.handleTextInstruction(author, input.instruction));
+  return proposedResponse(
+    await edits.handleTextInstruction(
+      author,
+      input.instruction,
+      input.paragraphIndex,
+    ),
+  );
 }
 
 /**
- * `POST /api/edits/audio`: инструкция голосом. Заголовки проверяются до чтения
- * тела, аудио проходит ASR и планирование правки активной главы.
+ * `POST /api/edits/audio`: инструкция голосом. Заголовки (включая
+ * необязательный `X-Edit-Paragraph-Index`) проверяются до чтения тела, аудио
+ * проходит ASR и планирование правки активной главы.
  */
 async function proposeAudioEdit(
   edits: EditService,
   context: ApiRequestContext,
 ): Promise<ApiResponse> {
+  let paragraphIndex: number | undefined;
+  try {
+    paragraphIndex = parseParagraphIndexHeader(context);
+  } catch (error) {
+    // Тело не читаем: дренируем его, чтобы клиент получил ответ на запрос.
+    context.request.resume();
+    throw error;
+  }
   const upload = await readAudioUpload(context);
   const author = await context.author();
-  return proposedResponse(await edits.handleAudioInstruction(author, upload));
+  return proposedResponse(
+    await edits.handleAudioInstruction(author, upload, paragraphIndex),
+  );
+}
+
+/**
+ * Необязательный заголовок области правки: целое ≥ 0. Повтор заголовка
+ * неоднозначен и даёт тот же `400 validation_error`.
+ */
+function parseParagraphIndexHeader(context: ApiRequestContext): number | undefined {
+  const header = context.request.headers[EDIT_PARAGRAPH_INDEX_HEADER];
+  if (header === undefined) {
+    return undefined;
+  }
+  const raw = Array.isArray(header) ? undefined : header;
+  return parseApiInput(editParagraphIndexHeaderSchema, raw);
 }
 
 /**
@@ -217,7 +251,18 @@ function proposedResponse(result: EditUploadProposeResult): ApiResponse {
     case "instruction-empty":
       // Пустая расшифровка или пустая инструкция: правка не создаётся.
       throw new ApiError(400, "validation_error", EDIT_INSTRUCTION_REQUIRED_MESSAGE);
+    case "scope-invalid":
+      // Индекс абзаца не найден в главе (или глава пуста): LLM не вызывался.
+      throw new ApiError(
+        400,
+        "invalid_paragraph",
+        EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+      );
     case "planning-failed":
+      if (result.reason === "scope-violation") {
+        // План вышел за выбранный абзац: правка не сохранена, глава не изменена.
+        throw new ApiError(422, "scope_violation", EDIT_SCOPE_VIOLATION_MESSAGE);
+      }
       throw new ApiError(502, "planning_failed", PLANNING_FAILED_MESSAGE);
     case "asr-failed":
       throw new ApiError(502, "asr_failed", ASR_FAILED_MESSAGE);

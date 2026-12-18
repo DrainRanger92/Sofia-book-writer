@@ -5,12 +5,17 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DICTATION_TITLE_MAX_LENGTH,
+  DICTATION_TITLE_TOO_LONG_MESSAGE,
+  DictationTitleTooLongError,
   activeDictationTexts,
   canRequestDictationFormatting,
   isActiveDictationText,
   isConfirmedDictationText,
   isFormattedDictationTextReady,
   markDictationTextDraft,
+  normalizeDictationSearchQuery,
+  normalizeDictationTitle,
   resolveDictationTextVariant,
   type DictationText,
 } from "../src/domain/dictation-texts.js";
@@ -28,6 +33,7 @@ function sampleText(overrides: Partial<DictationText> = {}): DictationText {
     ownerId: randomUUID(),
     targetBookId: null,
     targetChapterId: null,
+    title: null,
     rawText: "сырой текст",
     formattedText: null,
     state: "unconfirmed",
@@ -48,6 +54,38 @@ function sampleText(overrides: Partial<DictationText> = {}): DictationText {
 }
 
 describe("доменные правила текстов диктовки", () => {
+  it("нормализует название черновика: null, пусто, trim, 0…200 code points", () => {
+    expect(DICTATION_TITLE_MAX_LENGTH).toBe(200);
+    expect(normalizeDictationTitle(null)).toBeNull();
+    expect(normalizeDictationTitle("")).toBeNull();
+    expect(normalizeDictationTitle("   \n\t  ")).toBeNull();
+    expect(normalizeDictationTitle("  Первая глава  ")).toBe("Первая глава");
+    expect(normalizeDictationTitle("я")).toBe("я");
+    expect(normalizeDictationTitle("x".repeat(200))).toBe("x".repeat(200));
+    expect(normalizeDictationTitle("😀".repeat(200))).toBe("😀".repeat(200));
+
+    let error: unknown;
+    try {
+      normalizeDictationTitle("x".repeat(201));
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(DictationTitleTooLongError);
+    expect((error as DictationTitleTooLongError).code).toBe("title_too_long");
+    expect((error as Error).message).toBe(DICTATION_TITLE_TOO_LONG_MESSAGE);
+    expect(DICTATION_TITLE_TOO_LONG_MESSAGE).toContain("200");
+    expect(() => normalizeDictationTitle("😀".repeat(201))).toThrow(
+      DictationTitleTooLongError,
+    );
+  });
+
+  it("нормализует поисковый запрос: undefined и пробелы → пустая строка", () => {
+    expect(normalizeDictationSearchQuery(undefined)).toBe("");
+    expect(normalizeDictationSearchQuery("")).toBe("");
+    expect(normalizeDictationSearchQuery("  \n\t ")).toBe("");
+    expect(normalizeDictationSearchQuery("  Море  ")).toBe("Море");
+  });
+
   it("активный список исключает подтверждённые и удалённые записи", () => {
     const active = sampleText();
     const confirmed = sampleText({
@@ -138,6 +176,7 @@ describe("DictationTextRepository на pg-mem", () => {
     ownerId: string,
     options: {
       rawText?: string;
+      title?: string | null;
       targetBookId?: string | null;
       targetChapterId?: string | null;
       createdAt?: Date;
@@ -147,6 +186,7 @@ describe("DictationTextRepository на pg-mem", () => {
       rawText: options.rawText ?? "сырой текст",
       targetBookId: options.targetBookId ?? null,
       targetChapterId: options.targetChapterId ?? null,
+      ...(options.title === undefined ? {} : { title: options.title }),
       createdAt: options.createdAt ?? BASE_TIME,
     });
   }
@@ -178,6 +218,7 @@ describe("DictationTextRepository на pg-mem", () => {
       ownerId: author.id,
       targetBookId: target.bookId,
       targetChapterId: target.chapterId,
+      title: null,
       rawText: "распознанный текст",
       formattedText: null,
       state: "unconfirmed",
@@ -630,5 +671,248 @@ describe("DictationTextRepository на pg-mem", () => {
       confirmedAt: null,
       deletedAt: null,
     });
+  });
+
+  it("создаёт запись с переданным title и возвращает title из чтений", async () => {
+    const author = await createAuthor(app, 950_012);
+    const withTitle = await addText(author.id, {
+      title: "  Название  ",
+      createdAt: at(1),
+    });
+    const withoutTitle = await addText(author.id, { createdAt: at(2) });
+
+    expect(withTitle.title).toBe("  Название  ");
+    expect(withoutTitle.title).toBeNull();
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, withTitle.id),
+    ).resolves.toMatchObject({ title: "  Название  " });
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, withoutTitle.id),
+    ).resolves.toMatchObject({ title: null });
+    expect(
+      (await app.repositories.dictationTexts.listActive(author.id)).map((text) => [
+        text.id,
+        text.title,
+      ]),
+    ).toEqual([
+      [withoutTitle.id, null],
+      [withTitle.id, "  Название  "],
+    ]);
+  });
+
+  it("renameTitle меняет только title и updated_at, идемпотентно возвращает null для чужой/решённой", async () => {
+    const author = await createAuthor(app, 950_013);
+    const stranger = await createAuthor(app, 950_014);
+    const text = await addText(author.id, {
+      title: "Старое",
+      rawText: "важный текст",
+      createdAt: at(1),
+    });
+
+    const renamed = await app.repositories.dictationTexts.renameTitle(
+      author.id,
+      text.id,
+      "Новое название",
+      at(2),
+    );
+    expect(renamed).toMatchObject({
+      id: text.id,
+      title: "Новое название",
+      rawText: "важный текст",
+      state: "unconfirmed",
+      formatStatus: "idle",
+      createdAt: at(1),
+      updatedAt: at(2),
+      confirmedAt: null,
+      deletedAt: null,
+    });
+
+    // Повтор с тем же названием идемпотентен и двигает только updated_at.
+    const repeated = await app.repositories.dictationTexts.renameTitle(
+      author.id,
+      text.id,
+      "Новое название",
+      at(3),
+    );
+    expect(repeated).toMatchObject({
+      id: text.id,
+      title: "Новое название",
+      rawText: "важный текст",
+      state: "unconfirmed",
+      formatStatus: "idle",
+      updatedAt: at(3),
+    });
+
+    const cleared = await app.repositories.dictationTexts.renameTitle(
+      author.id,
+      text.id,
+      null,
+      at(4),
+    );
+    expect(cleared).toMatchObject({ title: null, updatedAt: at(4) });
+
+    // Чужая и несуществующая запись не меняются.
+    await expect(
+      app.repositories.dictationTexts.renameTitle(
+        stranger.id,
+        text.id,
+        "Чужое",
+        at(5),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      app.repositories.dictationTexts.renameTitle(
+        author.id,
+        randomUUID(),
+        "Нет записи",
+        at(5),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, text.id),
+    ).resolves.toMatchObject({
+      title: null,
+      rawText: "важный текст",
+      updatedAt: at(4),
+    });
+
+    // Удалённую запись переименовать нельзя, title и deleted_at сохраняются.
+    await app.repositories.dictationTexts.softDelete(author.id, text.id, at(6));
+    await expect(
+      app.repositories.dictationTexts.renameTitle(
+        author.id,
+        text.id,
+        "После удаления",
+        at(7),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, text.id),
+    ).resolves.toMatchObject({
+      title: null,
+      deletedAt: at(6),
+      updatedAt: at(6),
+    });
+
+    // Подтверждённую (tombsone с confirmed_at) переименовать тоже нельзя.
+    const confirmedCandidate = await addText(author.id, {
+      title: "До подтверждения",
+      createdAt: at(8),
+    });
+    await app.repositories.dictationTexts.claimConfirmation(
+      author.id,
+      confirmedCandidate.id,
+      at(9),
+    );
+    await expect(
+      app.repositories.dictationTexts.renameTitle(
+        author.id,
+        confirmedCandidate.id,
+        "После захвата",
+        at(10),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      app.repositories.dictationTexts.findById(author.id, confirmedCandidate.id),
+    ).resolves.toMatchObject({
+      title: "До подтверждения",
+      confirmedAt: at(9),
+      updatedAt: at(9),
+    });
+  });
+
+  it("searchActive ищет по title и raw_text без учёта регистра среди активных записей владельца", async () => {
+    const author = await createAuthor(app, 950_015);
+    const stranger = await createAuthor(app, 950_016);
+    const byTitle = await addText(author.id, {
+      title: "Повесть о море",
+      rawText: "обычный текст",
+      createdAt: at(1),
+    });
+    const byRaw = await addText(author.id, {
+      title: "Другое название",
+      rawText: "На море шумели волны",
+      createdAt: at(2),
+    });
+    const draft = await addText(author.id, {
+      title: "черновик: Море",
+      rawText: "сырой текст",
+      createdAt: at(3),
+    });
+    await app.repositories.dictationTexts.markDraft(author.id, draft.id, at(4));
+    const noMatch = await addText(author.id, {
+      title: "Лес",
+      rawText: "деревья",
+      createdAt: at(5),
+    });
+    const foreign = await addText(stranger.id, {
+      title: "Море чужого автора",
+      rawText: "море",
+      createdAt: at(6),
+    });
+    const deleted = await addText(author.id, {
+      title: "Удалённое море",
+      rawText: "море",
+      createdAt: at(7),
+    });
+    await app.repositories.dictationTexts.softDelete(author.id, deleted.id, at(8));
+    const confirmed = await addText(author.id, {
+      title: "Подтверждённое море",
+      rawText: "море",
+      createdAt: at(9),
+    });
+    await app.repositories.dictationTexts.claimConfirmation(
+      author.id,
+      confirmed.id,
+      at(10),
+    );
+
+    const before = await app.repositories.dictationTexts.listActive(author.id);
+    const found = await app.repositories.dictationTexts.searchActive(
+      author.id,
+      "МОРЕ",
+    );
+    expect(found.map((text) => text.id)).toEqual([
+      draft.id,
+      byRaw.id,
+      byTitle.id,
+    ]);
+    expect(found.find((text) => text.id === draft.id)).toMatchObject({
+      title: "черновик: Море",
+      state: "draft",
+      formatStatus: "idle",
+    });
+
+    // Поиск без учёта регистра в обе стороны: нижний запрос находит верхние.
+    expect(
+      (
+        await app.repositories.dictationTexts.searchActive(author.id, "повесть")
+      ).map((text) => text.id),
+    ).toEqual([byTitle.id]);
+    expect(
+      (
+        await app.repositories.dictationTexts.searchActive(author.id, "волны")
+      ).map((text) => text.id),
+    ).toEqual([byRaw.id]);
+    expect(
+      await app.repositories.dictationTexts.searchActive(author.id, "нет такого"),
+    ).toEqual([]);
+    expect(
+      found.map((text) => text.id),
+    ).not.toContain(foreign.id);
+    expect(
+      found.map((text) => text.id),
+    ).not.toContain(deleted.id);
+    expect(
+      found.map((text) => text.id),
+    ).not.toContain(confirmed.id);
+    expect(
+      found.map((text) => text.id),
+    ).not.toContain(noMatch.id);
+
+    // Поиск ничего не меняет: ни статусы, ни тексты, ни updated_at.
+    await expect(
+      app.repositories.dictationTexts.listActive(author.id),
+    ).resolves.toEqual(before);
   });
 });
