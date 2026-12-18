@@ -1014,6 +1014,7 @@ describe("вёрстка экранов «Книги», «Главы», «Гла
     expect(viewBody).toMatch(/border-radius:\s*var\(--radius-lg\)/);
 
     const titleBody = ruleBody(COMPONENTS, ".chapter-view__title");
+    expect(titleBody).toMatch(/font-family:\s*var\(--font-display\)/);
     expect(titleBody).toMatch(/font-size:\s*var\(--font-size-xl\)/);
     expect(titleBody).toMatch(/font-weight:\s*var\(--font-weight-bold\)/);
     expect(titleBody).toMatch(/overflow-wrap:\s*anywhere/);
@@ -1023,6 +1024,19 @@ describe("вёрстка экранов «Книги», «Главы», «Гла
     expect(textBody).toMatch(/overflow-wrap:\s*anywhere/);
     expect(textBody).toMatch(/line-height:/);
     expect(textBody).not.toMatch(/max-height|overflow:\s*hidden/);
+
+    const paragraphBody = ruleBody(COMPONENTS, ".chapter-view__paragraph");
+    expect(paragraphBody).toMatch(/font-family:\s*var\(--font-display\)/);
+    expect(paragraphBody).toMatch(/cursor:\s*pointer/);
+    expect(ruleBody(COMPONENTS, ".chapter-view__paragraph:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".chapter-view__all")).toMatch(
+      /min-height:\s*var\(--tap-min\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".chapter-view__all:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
   });
 
   it("оформляет вкладки и панели диктовки с явным активным состоянием", () => {

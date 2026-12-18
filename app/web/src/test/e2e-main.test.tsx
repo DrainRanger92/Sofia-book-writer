@@ -103,6 +103,8 @@ function renderAppHook(
   client: TmaE2EFixture["aliceClient"],
   telegram: ReturnType<typeof fakeTelegram>,
 ): RenderResult {
+  // Основной экран `/` теперь «Глава»; сценарий открывает TMA со списка книг.
+  window.history.replaceState({}, "", "/books");
   return render(<App telegram={telegram} client={client} />);
 }
 
@@ -218,7 +220,7 @@ describe("e2e TMA: основной путь автора через шесть 
         ],
         chapterText: input.chapterText,
       });
-    await user.click(screen.getByRole("link", { name: "Правка голосом" }));
+    await user.click(screen.getByRole("link", { name: "Правка главы" }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
     ).toBeInTheDocument();

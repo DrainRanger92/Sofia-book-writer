@@ -131,6 +131,7 @@ describe("маршруты мини-приложения", () => {
       return [route.path, ...(route.children ?? []).flatMap(paths)];
     });
     for (const path of [
+      "/",
       "/books",
       "/books/:bookId/chapters",
       "/chapters/:chapterId",
@@ -149,18 +150,47 @@ describe("маршруты мини-приложения", () => {
     await expectRedirect("/unknown/screen");
   });
 
-  it("корень и неполные пути ведут на /books", async () => {
-    await expectRedirect("/");
+  it("корень открывает основной экран «Глава» для активной главы из сессии", async () => {
+    await open(PATHS.home);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Глава" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Тестовая глава" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Позиция 1 · 2 слова")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Все главы →" })).toHaveAttribute(
+      "href",
+      PATHS.chapters(BOOK_ID),
+    );
+    // Корневой экран — основной: кнопки возврата у него нет.
+    expect(screen.queryByRole("link", { name: /Назад/u })).toBeNull();
+  });
+
+  it("неполные пути ведут на /books", async () => {
     await expectRedirect("/chapters");
     await expectRedirect("/edits");
   });
 
   it("невалидный или отсутствующий id ведёт на родительский экран", async () => {
     await expectRedirect("/books/not-a-uuid/chapters");
-    await expectRedirect("/chapters/not-a-uuid");
-    await expectRedirect("/chapters/not-a-uuid/dictate");
-    await expectRedirect("/chapters/not-a-uuid/edit");
     await expectRedirect("/edits/not-a-uuid");
+
+    // Невалидный id главы ведёт на основной экран «Глава» (`/`).
+    for (const path of [
+      "/chapters/not-a-uuid",
+      "/chapters/not-a-uuid/dictate",
+      "/chapters/not-a-uuid/edit",
+    ]) {
+      const router = await open(path);
+      await waitFor(() => expect(router.state.location.pathname).toBe(PATHS.home));
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { level: 1, name: "Глава" }),
+          path,
+        ).toBeInTheDocument();
+      });
+      cleanup();
+    }
   });
 
   it("открывает экран «Главы» с возвратом к книгам", async () => {
@@ -280,16 +310,16 @@ describe("маршруты мини-приложения", () => {
     );
   });
 
-  it("показывает ссылку «Черновики» на экранах «Книги», «Глава» и «Диктовка»", async () => {
-    for (const path of [
-      PATHS.books,
-      PATHS.chapter(CHAPTER_ID),
-      PATHS.dictate(CHAPTER_ID),
-    ]) {
+  it("показывает ссылку «Черновики» на «Книгах» и «Диктовке», а на «Главе» — «Правка главы»", async () => {
+    for (const path of [PATHS.books, PATHS.dictate(CHAPTER_ID)]) {
       await open(path);
       const link = await screen.findByRole("link", { name: "Черновики" });
       expect(link).toHaveAttribute("href", PATHS.drafts);
+      cleanup();
     }
+    await open(PATHS.chapter(CHAPTER_ID));
+    const editLink = await screen.findByRole("link", { name: "Правка главы" });
+    expect(editLink).toHaveAttribute("href", PATHS.edit(CHAPTER_ID));
   });
 
   it("оборачивает экраны оболочкой TMA и открывает меню-переплёт со счётчиком черновиков", async () => {
@@ -338,6 +368,7 @@ describe("маршруты мини-приложения", () => {
 
   it("не выводит initData в DOM на старых маршрутах", async () => {
     for (const path of [
+      PATHS.home,
       PATHS.books,
       PATHS.chapters(BOOK_ID),
       PATHS.chapter(CHAPTER_ID),
@@ -350,6 +381,7 @@ describe("маршруты мини-приложения", () => {
       await open(path);
       expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
       expect(document.documentElement.outerHTML).not.toContain("test-init-data");
+      cleanup();
     }
   });
 });

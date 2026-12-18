@@ -53,7 +53,7 @@ function RequireBookId({ children }: GuardProps): ReactNode {
 function RequireChapterId({ children }: GuardProps): ReactNode {
   const { chapterId } = useParams<{ chapterId: string }>();
   return (
-    <RequireUuid value={chapterId} fallback={PATHS.books}>
+    <RequireUuid value={chapterId} fallback={PATHS.home}>
       {children}
     </RequireUuid>
   );
@@ -100,7 +100,7 @@ export const routes: RouteObject[] = [
   {
     element: <TmaLayoutRoute />,
     children: [
-      { path: "/", element: <Navigate to={PATHS.books} replace /> },
+      { path: PATHS.home, element: <ChapterScreen /> },
       { path: PATHS.books, element: <BooksScreen /> },
       // Без экрана у самой книги — возврат к списку книг, а не пустая страница.
       {

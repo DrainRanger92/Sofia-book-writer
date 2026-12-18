@@ -36,7 +36,7 @@ const requestUrl = (call: readonly unknown[] | undefined): string =>
 
 describe("App: корень приложения", () => {
   it("открывает книги, запрашивает сессию, показывает шапку и переключает лампу без сети", async () => {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", "/books");
     const telegram = fakeContext(TEST_INIT_DATA);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -97,7 +97,7 @@ describe("App: корень приложения", () => {
   });
 
   it("при ошибке сессии показывает фолбэк «София» и не ломает экран", async () => {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", "/books");
     const telegram = fakeContext(TEST_INIT_DATA);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -121,7 +121,7 @@ describe("App: корень приложения", () => {
   });
 
   it("без initData не запрашивает данные и сразу просит открыть из бота", async () => {
-    window.history.replaceState({}, "", "/");
+    window.history.replaceState({}, "", "/books");
     const telegram = fakeContext("");
     const fetchMock = vi.fn<typeof fetch>();
 

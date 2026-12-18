@@ -1,12 +1,16 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import type { ChapterStructure, ChapterTextResponse } from "@contracts";
 import { App } from "../App";
 import { ApiClient, INIT_DATA_HEADER } from "../api/client";
 import { ApiClientProvider } from "../api/context";
-import { createAppQueryClient } from "../api/query";
+import { createAppQueryClient, queryKeys } from "../api/query";
+import type { SessionInfo } from "../api/session";
 import { ChapterScreen } from "./ChapterScreen";
 import {
   apiError,
@@ -25,17 +29,24 @@ import {
   type TestBook,
   type TestChapter,
 } from "../test/dictation-fakes";
-import { withTestSession } from "../test/session";
+import {
+  TEST_SESSION_INFO,
+  testSessionResponse,
+  withTestSession,
+} from "../test/session";
 import { TelegramProvider } from "../telegram/context";
 
 /**
- * Компонентные тесты экрана «Глава» (T-009) на фейковом API.
+ * Компонентные тесты экрана «Глава» (T-009, T-010) на фейковом API.
  *
  * Сеть не используется: `ApiClient` получает `fetchImpl`, который ведёт себя
  * как `GET /api/chapters/:chapterId` — отдаёт книгу главы, полный текст и объём
- * только владельцу, чужой id получает такой же `404`. Проверяются загрузка,
- * длинный и пустой текст, ошибка с повтором, «Не найдено.» и возврат к главам
- * книги — и ссылкой в шапке, и кнопкой Telegram.
+ * только владельцу, чужой id получает такой же `404`; `GET /api/session` идёт
+ * через общий ответ сессии (`withTestSession`). Проверяются основной маршрут
+ * `/` с активной главой из сессии, явный маршрут `/chapters/:chapterId`,
+ * загрузка-скелетон, абзацы и переход в правку абзаца по тапу/Enter/Space,
+ * подсказка, ссылки действий, пустое состояние, ошибки с повтором, `404`,
+ * отмена последней правки с обновлением кэшей и отсутствие `innerHTML`.
  */
 
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
@@ -208,6 +219,8 @@ class FakeChapterServer {
 interface RenderOptions {
   path?: string;
   telegram?: ControllableTelegram;
+  /** Переопределения общего ответа `GET /api/session`. */
+  session?: Partial<SessionInfo>;
 }
 
 /** Открывает мини-приложение на экране главы с фейковым API и Telegram. */
@@ -218,36 +231,53 @@ function renderChapter(
   const telegram = options.telegram ?? fakeTelegramWithBack(TEST_INIT_DATA);
   const client = new ApiClient({
     getInitData: () => telegram.initData,
-    fetchImpl: withTestSession(server.fetch as typeof fetch),
+    fetchImpl: withTestSession(server.fetch as typeof fetch, options.session ?? {}),
   });
   window.history.pushState({}, "", options.path ?? `/chapters/${CHAPTER_ID}`);
   render(<App telegram={telegram} client={client} />);
   return telegram;
 }
 
+interface QueryRenderOptions {
+  path?: string;
+  session?: Partial<SessionInfo>;
+  structure?: ChapterStructure;
+}
+
 /**
- * Рендер экрана вне маршрута с `:chapterId` — сценарий «глава не выбрана»:
- * `routes.tsx` такого маршрута не объявляет, но экран обязан объяснить, что
- * делать без главы, а не показать пустоту и запрос в никуда.
+ * Рендер экрана с доступом к `QueryClient`: так проверяется, что отмена правки
+ * кладёт главу и объём в кэши `chapter`/`structure` без второго `GET`.
  */
-function renderWithoutChapter(server: FakeChapterServer): void {
+function renderWithQueryClient(
+  server: FakeChapterServer,
+  options: QueryRenderOptions = {},
+): ReturnType<typeof createAppQueryClient> {
+  const queryClient = createAppQueryClient();
+  if (options.structure) {
+    queryClient.setQueryData(queryKeys.structure(BOOK_ID), options.structure);
+  }
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: withTestSession(server.fetch as typeof fetch),
+    fetchImpl: withTestSession(server.fetch as typeof fetch, options.session ?? {}),
   });
   render(
     <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>
       <ApiClientProvider client={client}>
-        <QueryClientProvider client={createAppQueryClient()}>
-          <MemoryRouter initialEntries={["/chapters"]}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter
+            initialEntries={[options.path ?? `/chapters/${CHAPTER_ID}`]}
+          >
             <Routes>
-              <Route path="/chapters" element={<ChapterScreen />} />
+              <Route path="/chapters/:chapterId" element={<ChapterScreen />} />
+              <Route path="/" element={<ChapterScreen />} />
+              <Route path="/books" element={<p>Книги</p>} />
             </Routes>
           </MemoryRouter>
         </QueryClientProvider>
       </ApiClientProvider>
     </TelegramProvider>,
   );
+  return queryClient;
 }
 
 /** Блок с текстом главы: `white-space: pre-wrap` объявлен в components.css. */
@@ -259,8 +289,13 @@ function textBlock(): HTMLElement {
   return element;
 }
 
+/** Кнопки-абзацы внутри блока текста в порядке главы. */
+function paragraphButtons(): HTMLElement[] {
+  return within(textBlock()).getAllByRole("button");
+}
+
 describe("экран «Глава»: чтение", () => {
-  it("загружает главу и показывает книгу, название, объём и полный текст", async () => {
+  it("загружает главу по активной из сессии на /: скелетон, книга, позиция, абзацы и текст", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
       chapter: chapter({
@@ -272,10 +307,11 @@ describe("экран «Глава»: чтение", () => {
     });
     server.gate = deferred<void>();
 
-    renderChapter(server);
+    const telegram = renderChapter(server, { path: "/" });
 
-    // До ответа сервера видно состояние загрузки, а не пустой экран.
+    // До ответа сервера видно состояние загрузки со скелетоном, а не пустой экран.
     expect(screen.getByRole("status")).toHaveTextContent("Загрузка главы…");
+    expect(document.querySelector(".loading__skeleton")).not.toBeNull();
     server.gate.resolve();
 
     expect(
@@ -286,8 +322,12 @@ describe("экран «Глава»: чтение", () => {
     expect(screen.getByText("Позиция 3 · 4 слова")).toBeInTheDocument();
     // Переводы строк сохранены, текст не обрезан и не нормализован.
     expect(textBlock().textContent).toBe("Первая строка.\n\nВторая строка.");
+    expect(paragraphButtons()).toHaveLength(2);
+    expect(
+      screen.getByText("Нажмите на абзац, чтобы поправить текст"),
+    ).toBeInTheDocument();
 
-    // Запрошен ровно один адрес и владелец не передаётся из UI.
+    // Запрошен ровно один адрес главы и владелец не передаётся из UI.
     expect(server.calls).toHaveLength(1);
     const [call] = server.calls;
     expect(call?.method).toBe("GET");
@@ -295,22 +335,27 @@ describe("экран «Глава»: чтение", () => {
     expect(call?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
     expect(call?.url).not.toMatch(/owner|author|user/u);
 
-    // Только чтение: полей ввода и редактируемых блоков нет. Действия ведут
-    // на свои экраны (T-014, T-015), а не редактируют текст на месте.
+    // Только чтение: полей ввода и редактируемых блоков нет.
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(document.querySelector("[contenteditable]")).toBeNull();
-    // Действие «Диктовать» ведёт на экран диктовки (T-014).
+
+    // Действия и ссылки ведут на свои экраны (T-014, T-015, T-016).
+    expect(screen.getByRole("link", { name: "Все главы →" })).toHaveAttribute(
+      "href",
+      `/books/${BOOK_ID}/chapters`,
+    );
+    expect(screen.getByRole("link", { name: "Правка главы" })).toHaveAttribute(
+      "href",
+      `/chapters/${CHAPTER_ID}/edit`,
+    );
     expect(screen.getByRole("link", { name: "Диктовать" })).toHaveAttribute(
       "href",
       `/chapters/${CHAPTER_ID}/dictate`,
     );
-    // «Правка голосом» открывает экран инструкции (T-015).
-    expect(screen.getByRole("link", { name: "Правка голосом" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Правка" })).toHaveAttribute(
       "href",
       `/chapters/${CHAPTER_ID}/edit`,
     );
-    // «Экспорт» открывает экран экспорта с предвыбором книги и главы (T-016);
-    // активные книга и глава при этом не меняются.
     expect(screen.getByRole("link", { name: "Экспорт" })).toHaveAttribute(
       "href",
       `/export?bookId=${BOOK_ID}&chapterId=${CHAPTER_ID}`,
@@ -318,6 +363,66 @@ describe("экран «Глава»: чтение", () => {
     expect(
       screen.getByRole("button", { name: "Отменить последнюю правку" }),
     ).toBeEnabled();
+
+    // На основном экране нет возврата: это корневой экран приложения.
+    expect(telegram.isBackVisible()).toBe(false);
+    expect(screen.queryByRole("link", { name: /Назад/u })).toBeNull();
+  });
+
+  it("рендерит абзацы и открывает правку с индексом по тапу, Enter и Space", async () => {
+    const text = "Первый абзац.\n\nВторой абзац.\n\nТретий абзац.";
+    const cases: ReadonlyArray<{
+      how: "tap" | "Enter" | "Space";
+      index: number;
+      key: string;
+    }> = [
+      { how: "tap", index: 0, key: "" },
+      { how: "Enter", index: 1, key: "{Enter}" },
+      { how: "Space", index: 2, key: " " },
+    ];
+
+    for (const scenario of cases) {
+      cleanup();
+      const server = new FakeChapterServer({
+        book: testBook(BOOK_ID, "Повесть"),
+        chapter: chapter({ title: "Начало", text, wordCount: 6 }),
+      });
+      const user = userEvent.setup();
+      renderChapter(server, { path: "/" });
+
+      expect(
+        await screen.findByRole("heading", { level: 2, name: "Начало" }),
+      ).toBeInTheDocument();
+      const paragraphs = paragraphButtons();
+      expect(paragraphs.map((paragraph) => paragraph.textContent)).toEqual([
+        "Первый абзац.",
+        "Второй абзац.",
+        "Третий абзац.",
+      ]);
+      for (const paragraph of paragraphs) {
+        expect(paragraph).toHaveAttribute("role", "button");
+        expect(paragraph).toHaveAttribute("tabindex", "0");
+        expect(paragraph).toHaveClass("chapter-view__paragraph");
+      }
+      expect(textBlock()).toHaveClass("chapter-view__text");
+
+      const target = paragraphs[scenario.index];
+      if (!target) {
+        throw new Error(`Нет абзаца с индексом ${scenario.index}.`);
+      }
+      if (scenario.how === "tap") {
+        await user.click(target);
+      } else {
+        target.focus();
+        expect(target).toHaveFocus();
+        await user.keyboard(scenario.key);
+      }
+
+      await waitFor(() => {
+        expect(window.location.pathname).toBe(`/chapters/${CHAPTER_ID}/edit`);
+      });
+      expect(window.location.search).toBe(`?paragraph=${scenario.index}`);
+    }
   });
 
   it("длинный текст доступен целиком: 800 абзацев без обрезки", async () => {
@@ -332,7 +437,7 @@ describe("экран «Глава»: чтение", () => {
       chapter: chapter({ title: "Длинная глава", text, wordCount: 6_400 }),
     });
 
-    renderChapter(server);
+    renderChapter(server, { path: "/" });
 
     expect(
       await screen.findByRole("heading", { level: 2, name: "Длинная глава" }),
@@ -346,10 +451,11 @@ describe("экран «Глава»: чтение", () => {
     // Блок текста — область чтения; прокрутка и pre-wrap заданы в CSS
     // (проверяется в styles/tokens.test.ts).
     expect(block).toHaveClass("chapter-view__text");
+    expect(paragraphButtons()).toHaveLength(800);
     expect(screen.getByText("Позиция 1 · 6400 слов")).toBeInTheDocument();
   });
 
-  it("оформляет главу: заголовок, группа действий и блок полного текста", async () => {
+  it("оформляет главу: заголовок, литературная карточка, подсказка и группа действий", async () => {
     const longTitle =
       "Очень длинное название главы, которое переносится на узком экране";
     const server = new FakeChapterServer({
@@ -357,7 +463,7 @@ describe("экран «Глава»: чтение", () => {
       chapter: chapter({ title: longTitle, text: "Текст.", wordCount: 1 }),
     });
 
-    renderChapter(server);
+    renderChapter(server, { path: "/" });
 
     expect(
       await screen.findByRole("heading", { level: 2, name: longTitle }),
@@ -373,26 +479,34 @@ describe("экран «Глава»: чтение", () => {
     expect(screen.getByText("Позиция 1 · 1 слово")).toHaveClass(
       "chapter-view__meta",
     );
+    const allChapters = screen.getByRole("link", { name: "Все главы →" });
+    expect(allChapters).toHaveClass("chapter-view__all");
+    expect(allChapters).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
 
-    expect(article.querySelector(".chapter-view__actions")).not.toBeNull();
-    for (const label of ["Диктовать", "Правка голосом", "Экспорт"]) {
-      expect(screen.getByRole("link", { name: label })).toHaveClass(
-        "button",
-      );
+    expect(screen.getByText("Нажмите на абзац, чтобы поправить текст")).toHaveClass(
+      "chapter-view__hint",
+    );
+    expect(document.querySelector(".chapter-view__actions")).not.toBeNull();
+    for (const label of ["Диктовать", "Правка", "Экспорт"]) {
+      expect(screen.getByRole("link", { name: label })).toHaveClass("button");
     }
+    expect(screen.getByRole("link", { name: "Правка главы" })).toHaveClass(
+      "button",
+      "button--secondary",
+    );
     expect(
       screen.getByRole("button", { name: "Отменить последнюю правку" }),
     ).toHaveClass("button", "button--secondary");
     expect(textBlock()).toHaveClass("chapter-view__text");
   });
 
-  it("пустой текст показывает пустое состояние вместо пустой области", async () => {
+  it("пустой текст показывает «Глава пока пустая» вместо пустой области", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
       chapter: chapter({ title: "Новая глава", text: "", wordCount: 0 }),
     });
 
-    renderChapter(server);
+    renderChapter(server, { path: "/" });
 
     expect(await screen.findByText("Глава пока пустая")).toBeInTheDocument();
     expect(screen.getByText("Позиция 1 · 0 слов")).toBeInTheDocument();
@@ -405,22 +519,69 @@ describe("экран «Глава»: чтение", () => {
       book: testBook(BOOK_ID, "Повесть"),
       chapter: chapter({ title: "Новая глава", text: "  \n\t ", wordCount: 0 }),
     });
-    renderChapter(whitespaceServer);
+    renderChapter(whitespaceServer, { path: "/" });
 
     expect(await screen.findByText("Глава пока пустая")).toBeInTheDocument();
     expect(document.querySelector(".chapter-view__text")).toBeNull();
   });
 
-  it("без главы в маршруте предлагает открыть главу и не запрашивает данные", () => {
-    const server = new FakeChapterServer();
+  it("нет активной главы: пустое состояние с объяснением и ссылкой в «Оглавление»", async () => {
+    const cases: ReadonlyArray<Partial<SessionInfo>> = [
+      { activeBook: null, activeChapter: null },
+      { activeBook: null, activeChapter: TEST_SESSION_INFO.activeChapter },
+      { activeBook: TEST_SESSION_INFO.activeBook, activeChapter: null },
+    ];
 
-    renderWithoutChapter(server);
+    for (const session of cases) {
+      cleanup();
+      const server = new FakeChapterServer({
+        book: testBook(BOOK_ID, "Повесть"),
+        chapter: chapter({ title: "Начало" }),
+      });
+      renderChapter(server, { path: "/", session });
 
-    expect(screen.getByText("Глава не выбрана")).toBeInTheDocument();
+      expect(await screen.findByText("Глава не выбрана")).toBeInTheDocument();
+      expect(
+        screen.getByText(/Активная глава пока не выбрана/u),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { level: 1, name: "Глава" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Оглавление" })).toHaveAttribute(
+        "href",
+        "/books",
+      );
+      expect(document.querySelector(".chapter-view__text")).toBeNull();
+      // Главу не запрашиваем, пока активной главы нет.
+      expect(server.calls).toHaveLength(0);
+    }
+  });
+
+  it("глава по явному id открывается на /chapters/:chapterId с возвратом к главам книги", async () => {
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+
+    renderChapter(server, { path: `/chapters/${OTHER_CHAPTER_ID}` });
+    // Сервер не знает эту главу — экран показывает «Не найдено.».
+    expect(await screen.findByText("Не найдено.")).toBeInTheDocument();
+    expect(server.calls[0]?.url).toBe(`/api/chapters/${OTHER_CHAPTER_ID}`);
+
+    cleanup();
+    const ownServer = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    renderChapter(ownServer, { path: `/chapters/${CHAPTER_ID}` });
+
     expect(
-      screen.getByRole("link", { name: "Выбрать книгу" }),
-    ).toHaveAttribute("href", "/books");
-    expect(server.calls).toHaveLength(0);
+      await screen.findByRole("heading", { level: 2, name: "Начало" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Повесть")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: "Назад к главам книги" }),
+    ).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
   });
 });
 
@@ -433,16 +594,12 @@ describe("экран «Глава»: ошибки", () => {
     });
     server.textOverride = () => Promise.reject(new TypeError("Failed to fetch"));
 
-    renderChapter(server);
+    renderChapter(server, { path: "/" });
 
     expect(
       await screen.findByText("Нет соединения с сервером. Проверьте сеть."),
     ).toBeInTheDocument();
-    // Возврат есть и на ошибке: он ведёт к книгам, пока книга неизвестна.
-    expect(screen.getByRole("link", { name: "Назад к книгам" })).toHaveAttribute(
-      "href",
-      "/books",
-    );
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeInTheDocument();
     expect(server.calls).toHaveLength(1);
 
     server.textOverride = null;
@@ -452,6 +609,49 @@ describe("экран «Глава»: ошибки", () => {
       await screen.findByRole("heading", { level: 2, name: "Начало" }),
     ).toBeInTheDocument();
     expect(server.calls).toHaveLength(2);
+  });
+
+  it("ошибка загрузки сессии показывает русский текст с «Повторить» и повторяет запрос", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало" }),
+    });
+    let sessionCalls = 0;
+    const fetchImpl = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (
+        method === "GET" &&
+        (url === "/api/session" || url.endsWith("/api/session"))
+      ) {
+        sessionCalls += 1;
+        if (sessionCalls === 1) {
+          return apiError(500, "internal_error", "Сервер временно недоступен.");
+        }
+        return testSessionResponse();
+      }
+      return server.fetch(input, init);
+    }) as typeof fetch;
+    const client = new ApiClient({
+      getInitData: () => TEST_INIT_DATA,
+      fetchImpl,
+    });
+    window.history.pushState({}, "", "/");
+    render(<App telegram={fakeTelegramWithBack(TEST_INIT_DATA)} client={client} />);
+
+    expect(
+      await screen.findByText("Сервер временно недоступен."),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Повторить" }));
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Начало" }),
+    ).toBeInTheDocument();
+    expect(sessionCalls).toBeGreaterThanOrEqual(2);
   });
 
   it("чужая или несуществующая глава показывает «Не найдено.» без названий и id", async () => {
@@ -481,6 +681,26 @@ describe("экран «Глава»: ошибки", () => {
     expect(await screen.findByText("Не найдено.")).toBeInTheDocument();
     expect(screen.queryByText("Повторить")).toBeNull();
     expect(emptyServer.calls).toHaveLength(1);
+
+    // Активная глава из сессии, которой нет у сервера, на `/` тоже даёт 404.
+    cleanup();
+    const missingActiveServer = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+    });
+    renderChapter(missingActiveServer, {
+      path: "/",
+      session: {
+        activeChapter: {
+          id: OTHER_CHAPTER_ID,
+          title: "Чужая глава",
+          position: 0,
+        },
+      },
+    });
+
+    expect(await screen.findByText("Не найдено.")).toBeInTheDocument();
+    expect(screen.queryByText("Повторить")).toBeNull();
+    expect(screen.queryByText("Чужая глава")).toBeNull();
   });
 });
 
@@ -538,27 +758,57 @@ describe("экран «Глава»: возврат", () => {
 });
 
 describe("экран «Глава»: отмена последней правки", () => {
-  it("вызывает undo, показывает восстановленный текст и новый объём", async () => {
+  it("отменяет последнюю правку, показывает восстановленный текст и обновляет кэши chapter/structure", async () => {
     const user = userEvent.setup();
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),
-      chapter: chapter({ title: "Начало" }),
-      undoResult: { text: "Текст до правки.", wordCount: 4 },
+      chapter: chapter({
+        title: "Начало",
+        text: "Текст после правки.",
+        wordCount: 6,
+      }),
+      undoResult: { text: "Текст до правки.\n\nЕщё абзац.", wordCount: 5 },
+    });
+    const queryClient = renderWithQueryClient(server, {
+      structure: {
+        book: { ...server.book! },
+        activeChapterId: CHAPTER_ID,
+        chapters: [
+          {
+            id: CHAPTER_ID,
+            title: "Начало",
+            position: 0,
+            wordCount: 6,
+          },
+        ],
+        totalWords: 10,
+      },
     });
 
-    renderChapter(server);
-
-    await screen.findByRole("heading", { level: 2, name: "Начало" });
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Начало" }),
+    ).toBeInTheDocument();
     await user.click(
       screen.getByRole("button", { name: "Отменить последнюю правку" }),
     );
 
-    expect(await screen.findByText("Правка отменена. В главе снова 4 слова.")).toBeInTheDocument();
-    expect(screen.getByText("Позиция 1 · 4 слова")).toBeInTheDocument();
-    expect(textBlock().textContent).toBe("Текст до правки.");
+    expect(
+      await screen.findByText("Правка отменена. В главе снова 5 слов."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Позиция 1 · 5 слов")).toBeInTheDocument();
+    expect(textBlock().textContent).toBe("Текст до правки.\n\nЕщё абзац.");
     expect(server.callsTo("/api/edits/undo")).toHaveLength(1);
-    // Глава уже активна: лишней активации нет.
-    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}/activate`)).toHaveLength(0);
+
+    const cachedChapter = queryClient.getQueryData<ChapterTextResponse>(
+      queryKeys.chapter(CHAPTER_ID),
+    );
+    expect(cachedChapter?.chapter.text).toBe("Текст до правки.\n\nЕщё абзац.");
+    expect(cachedChapter?.chapter.wordCount).toBe(5);
+    const cachedStructure = queryClient.getQueryData<ChapterStructure>(
+      queryKeys.structure(BOOK_ID),
+    );
+    expect(cachedStructure?.chapters[0]?.wordCount).toBe(5);
+    expect(cachedStructure?.totalWords).toBe(9);
   });
 
   it("перед отменой делает главу из URL активной", async () => {
@@ -740,5 +990,25 @@ describe("экран «Глава»: отмена последней правк�
     await user.click(screen.getByRole("button", { name: "Закрыть уведомление" }));
     expect(screen.queryByText("Нет соединения с сервером. Проверьте сеть.")).toBeNull();
     expect(textBlock().textContent).toBe(before);
+  });
+});
+
+describe("экран «Глава»: безопасность разметки", () => {
+  it("не использует innerHTML и dangerouslySetInnerHTML", async () => {
+    const source = readFileSync(join(import.meta.dirname, "ChapterScreen.tsx"), "utf8");
+    expect(source).not.toMatch(/dangerouslySetInnerHTML|innerHTML/u);
+
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: "Начало", text: "Первый абзац.\n\nВторой." }),
+    });
+    renderChapter(server, { path: "/" });
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Начало" }),
+    ).toBeInTheDocument();
+    // Абзацы — React-узлы с ролью кнопки, а не вставленный HTML.
+    expect(paragraphButtons()).toHaveLength(2);
+    expect(document.querySelector("[dangerouslysetinnerhtml]")).toBeNull();
   });
 });

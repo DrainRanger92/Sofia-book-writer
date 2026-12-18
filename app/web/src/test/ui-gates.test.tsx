@@ -87,6 +87,9 @@ const SCREENS: readonly ScreenGate[] = [
       "пустой текст",
       "ошибка сети показывает русский текст",
       "оформляет главу: заголовок",
+      "нет активной главы",
+      "абзацы",
+      "отменяет последнюю правку",
     ],
   },
   {
@@ -240,6 +243,7 @@ describe("initData не утекает в DOM и консоль", () => {
   const EDIT_ID = "33333333-3333-4333-8333-333333333333";
 
   const ROUTES: ReadonlyArray<{ name: string; path: string }> = [
+    { name: "Глава (основной экран)", path: PATHS.home },
     { name: "Книги", path: PATHS.books },
     { name: "Главы", path: PATHS.chapters(BOOK_ID) },
     { name: "Глава", path: PATHS.chapter(CHAPTER_ID) },

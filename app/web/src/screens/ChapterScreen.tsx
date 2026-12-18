@@ -1,7 +1,11 @@
-import type { ReactNode } from "react";
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { Fragment, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import type {
   ApiChapterText,
   ChapterStructure,
@@ -9,7 +13,12 @@ import type {
   EditUndoResponse,
 } from "@contracts";
 import { ApiError } from "../api/client";
-import { useBooksApi, useChaptersApi, useEditsApi } from "../api/context";
+import {
+  useBooksApi,
+  useChaptersApi,
+  useEditsApi,
+  useSessionApi,
+} from "../api/context";
 import { queryKeys } from "../api/query";
 import {
   Button,
@@ -22,11 +31,13 @@ import {
 } from "../components";
 import { putActivatedBook } from "../lib/books-cache";
 import { describeError, isNotFound } from "../lib/errors";
+import { splitParagraphs } from "../lib/paragraphs";
 import { wordsLabel } from "../lib/words";
 import { exportFromChapter, PATHS } from "../paths";
 
 const LOAD_FAILED_MESSAGE = "Не удалось загрузить главу. Попробуйте ещё раз.";
 const UNDO_FAILED_MESSAGE = "Не удалось отменить правку. Попробуйте ещё раз.";
+const PARAGRAPH_HINT = "Нажмите на абзац, чтобы поправить текст";
 
 /**
  * Понятные автору сообщения для трёх отказов `/api/edits/undo` (T-015):
@@ -41,70 +52,128 @@ const NO_ACTIVE_CHAPTER_MESSAGE =
   "Сначала выберите главу, затем повторите отмену.";
 
 /**
- * Экран «Глава» (specs/003-tma/plan.md §5.1, US-4): чтение выбранной главы.
+ * Экран «Глава» (specs/003-tma/plan.md §5.1, specs/009-tma-prototype-redesign
+ * plan §7.1): основной экран TMA на `/` для активной главы из сессии и экран
+ * явной главы на `/chapters/:chapterId`.
  *
- * `GET /api/chapters/:chapterId` отдаёт книгу главы, её полный текст и объём,
- * поэтому экран показывает название книги, название главы, объём и текст
- * целиком — без полей ручного редактирования и без обрезки. Владелец не
- * передаётся из UI: сервер берёт его из проверенного `initData`, а
+ * `GET /api/chapters/:chapterId` отдаёт книгу главы, её полный текст и объём.
+ * Без параметра маршрута экран берёт активную главу из `GET /api/session`;
+ * если активной книги/главы нет — объясняет это и ведёт в «Оглавление».
+ * Владелец не передаётся из UI: сервер берёт его из проверенного `initData`, а
  * чужой/несуществующий id даёт одинаковый `404` — экран показывает
  * «Не найдено.» без названий и id.
  *
- * Действия (T-015): «Диктовать» ведёт на экран диктовки (T-014), «Правка
- * голосом» — на экран инструкции, а «Отменить последнюю правку» вызывает
- * `POST /api/edits/undo`. Перед отменой книга главы делается активной (если она
- * не активна), а затем активной становится глава из URL: сервер ищет правку в
- * активной главе активной книги, поэтому одной активации главы мало. Ответ
- * обновляет текст и объём в кэше, а
- * `chapter_changed`/`nothing_to_undo`/`no_active_chapter` показываются
- * русским текстом без потери уже прочитанного текста.
+ * Текст разбивается на абзацы тем же правилом, что серверный
+ * `splitParagraphs` (`lib/paragraphs.ts`). Каждый абзац — доступная кнопка
+ * (`role="button"`, `tabIndex=0`, `Enter`/`Space`), тап открывает правку этого
+ * абзаца `/chapters/:id/edit?paragraph=N`; «Правка главы» в шапке и нижняя
+ * «Правка» открывают свободную правку по всей главе. «Диктовать» ведёт на
+ * экран диктовки, «Экспорт» — на `/export` с предвыбором книги и главы.
+ *
+ * «Отменить последнюю правку» сохраняет прежнюю семантику (T-015): перед
+ * отменой книга главы делается активной (если она не активна), затем активной
+ * становится глава из URL — сервер ищет правку в активной главе активной
+ * книги. Ответ обновляет кэши `chapter`/`structure`, а `chapter_changed`/
+ * `nothing_to_undo`/`no_active_chapter` показываются русским текстом без потери
+ * уже прочитанного текста.
  */
 export function ChapterScreen(): ReactNode {
   const { chapterId } = useParams<{ chapterId: string }>();
 
-  // Маршрут всегда содержит chapterId (`routes.tsx`), но экран умеет жить и без
-  // него: тогда автору предлагается открыть главу из книги, а не показывается
-  // пустой экран с запросом в никуда.
-  if (!chapterId) {
+  if (chapterId) {
+    return <ChapterReader chapterId={chapterId} mode="explicit" />;
+  }
+  return <ChapterHome />;
+}
+
+/** Рамка экрана для состояний, где данных главы ещё нет. */
+function ChapterFrame({ children }: { children: ReactNode }): ReactNode {
+  return (
+    <Screen labelledBy="chapter-title">
+      <Header title="Глава" titleId="chapter-title" />
+      {children}
+    </Screen>
+  );
+}
+
+/**
+ * Основной маршрут `/`: активная глава и книга из `GET /api/session`. Пока
+ * сессия не ответила — скелетон; ошибка — русский текст с «Повторить»; нет
+ * активной книги/главы — пустое состояние со ссылкой в «Оглавление».
+ */
+function ChapterHome(): ReactNode {
+  const sessionApi = useSessionApi();
+  const sessionQuery = useQuery({
+    queryKey: queryKeys.session,
+    queryFn: ({ signal }) => sessionApi.info({ signal }),
+  });
+
+  if (sessionQuery.isPending) {
     return (
-      <Screen labelledBy="chapter-title">
-        <Header
-          title="Глава"
-          titleId="chapter-title"
-          backTo={PATHS.books}
-          backLabel="Назад к книгам"
-          action={
-            <Link className="button button--secondary" to={PATHS.drafts}>
-              Черновики
-            </Link>
-          }
-        />
-        <EmptyState
-          title="Глава не выбрана"
-          description="Откройте главу из списка глав книги — текст и объём появятся здесь."
-          action={
-            <Link className="button button--secondary" to={PATHS.books}>
-              Выбрать книгу
-            </Link>
-          }
-        />
-      </Screen>
+      <ChapterFrame>
+        <Loading label="Загрузка главы…" />
+      </ChapterFrame>
     );
   }
 
-  return <ChapterReader chapterId={chapterId} />;
+  if (sessionQuery.isError) {
+    if (isNotFound(sessionQuery.error)) {
+      return (
+        <ChapterFrame>
+          <ErrorState
+            title="Не найдено."
+            message="Активная глава не найдена среди ваших глав."
+          />
+        </ChapterFrame>
+      );
+    }
+    return (
+      <ChapterFrame>
+        <ErrorState
+          message={describeError(sessionQuery.error, LOAD_FAILED_MESSAGE)}
+          onRetry={() => {
+            void sessionQuery.refetch();
+          }}
+        />
+      </ChapterFrame>
+    );
+  }
+
+  const activeBook = sessionQuery.data?.activeBook ?? null;
+  const activeChapter = sessionQuery.data?.activeChapter ?? null;
+
+  if (!activeBook || !activeChapter) {
+    return (
+      <ChapterFrame>
+        <EmptyState
+          title="Глава не выбрана"
+          description="Активная глава пока не выбрана. Откройте «Оглавление» и выберите книгу или главу — текст появится здесь."
+          action={
+            <Link className="button button--secondary" to={PATHS.books}>
+              Оглавление
+            </Link>
+          }
+        />
+      </ChapterFrame>
+    );
+  }
+
+  return <ChapterReader chapterId={activeChapter.id} mode="home" />;
 }
 
 interface ChapterReaderProps {
   chapterId: string;
+  /** `explicit` — глава открыта по id из URL и возвращает к главам книги. */
+  mode: "home" | "explicit";
 }
 
-/** Текст одной главы: запрос, действия правки и возврат к главам книги. */
-function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
+/** Текст одной главы: запрос, абзацы, действия правки и возврат к главам книги. */
+function ChapterReader({ chapterId, mode }: ChapterReaderProps): ReactNode {
   const booksApi = useBooksApi();
   const api = useChaptersApi();
   const editsApi = useEditsApi();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [notice, setNotice] = useState<string | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
@@ -161,10 +230,21 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
 
   // Пока книга главы неизвестна (загрузка, ошибка, 404), возврат ведёт к
   // списку книг: это единственный экран, гарантированно существующий. После
-  // загрузки — к главам книги из ответа. Ссылка в шапке и Telegram BackButton
+  // загрузки — к главам книги из ответа. На основном экране `/` возврата нет:
+  // это корневой экран приложения. Ссылка в шапке и Telegram BackButton
   // используют один и тот же адрес (`Header`).
   const backTo = data ? PATHS.chapters(data.book.id) : PATHS.books;
   const backLabel = data ? "Назад к главам книги" : "Назад к книгам";
+  const backProps: { backTo?: string; backLabel?: string } =
+    mode === "explicit" ? { backTo, backLabel } : {};
+  const headerAction = data ? (
+    <Link
+      className="button button--secondary"
+      to={PATHS.edit(data.chapter.id)}
+    >
+      Правка главы
+    </Link>
+  ) : undefined;
 
   return (
     <Screen labelledBy="chapter-title">
@@ -172,13 +252,8 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
         title="Глава"
         titleId="chapter-title"
         subtitle={data?.book.title}
-        backTo={backTo}
-        backLabel={backLabel}
-        action={
-          <Link className="button button--secondary" to={PATHS.drafts}>
-            Черновики
-          </Link>
-        }
+        action={headerAction}
+        {...backProps}
       />
 
       {chapterQuery.isPending ? <Loading label="Загрузка главы…" /> : null}
@@ -206,6 +281,9 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
           undoPending={undoMutation.isPending}
           notice={notice}
           undoError={undoError}
+          onOpenParagraph={(paragraphIndex) => {
+            navigate(PATHS.editParagraph(data.chapter.id, paragraphIndex));
+          }}
           onUndo={() => {
             setNotice(null);
             setUndoError(null);
@@ -224,48 +302,96 @@ function ChapterReader({ chapterId }: ChapterReaderProps): ReactNode {
 }
 
 interface ChapterTextViewProps {
-  /** Книга главы: нужна ссылке «Экспорт» для предвыбора цели. */
+  /** Книга главы: нужна ссылкам «Все главы →» и «Экспорт». */
   bookId: string;
   chapter: ChapterTextResponse["chapter"];
   undoPending: boolean;
   notice: string | null;
   undoError: string | null;
+  onOpenParagraph: (paragraphIndex: number) => void;
   onUndo: () => void;
   onCloseNotice: () => void;
   onCloseError: () => void;
 }
 
-/** Разметка прочитанной главы: заголовок, объём, действия и полный текст. */
+/** Разметка прочитанной главы по прототипу: мета, карточка с абзацами, действия. */
 function ChapterTextView({
   bookId,
   chapter,
   undoPending,
   notice,
   undoError,
+  onOpenParagraph,
   onUndo,
   onCloseNotice,
   onCloseError,
 }: ChapterTextViewProps): ReactNode {
-  // Пробельный текст считаем пустым: показывать пустую область вместо
-  // подсказки автору нечего, а сами пробелы не несут содержания.
-  const hasText = chapter.text.trim() !== "";
+  // Абзацы разбиваются тем же правилом, что на сервере: индекс в
+  // `?paragraph=N` совпадает с 0-основанным индексом валидации области правки.
+  const paragraphs = splitParagraphs(chapter.text);
+  const hasText = paragraphs.length > 0;
 
   return (
-    <article className="chapter-view" aria-labelledby="chapter-heading">
-      <div className="chapter-view__head">
-        <h2 className="chapter-view__title" id="chapter-heading">
-          {chapter.title}
-        </h2>
+    <>
+      <div className="chapter-view__top">
         <p className="chapter-view__meta">
           {`Позиция ${chapter.position + 1} · ${wordsLabel(chapter.wordCount)}`}
         </p>
+        <Link
+          className="chapter-view__all"
+          to={PATHS.chapters(bookId)}
+        >
+          Все главы →
+        </Link>
       </div>
+      <article className="chapter-view" aria-labelledby="chapter-heading">
+        <div className="chapter-view__head">
+          <h2 className="chapter-view__title" id="chapter-heading">
+            {chapter.title}
+          </h2>
+        </div>
+        {hasText ? (
+          <>
+            {/* `white-space: pre-wrap` (components.css) сохраняет переводы
+                строк рукописи; высота блока не ограничена — длинный текст
+                читается прокруткой страницы и не обрезается. Пустые строки
+                между абзацами остаются в текстовом содержимом контейнера. */}
+            <div className="chapter-view__text">
+              {paragraphs.map((paragraph, index) => (
+                <Fragment key={`${index}-${paragraph}`}>
+                  {index > 0 ? "\n\n" : null}
+                  <p
+                    className="chapter-view__paragraph"
+                    role="button"
+                    tabIndex={0}
+                    data-paragraph-index={index}
+                    onClick={() => {
+                      onOpenParagraph(index);
+                    }}
+                    onKeyDown={(event) => {
+                      handleParagraphKeyDown(event, index, onOpenParagraph);
+                    }}
+                  >
+                    {paragraph}
+                  </p>
+                </Fragment>
+              ))}
+            </div>
+            <p className="chapter-view__hint">{PARAGRAPH_HINT}</p>
+          </>
+        ) : (
+          <EmptyState
+            title="Глава пока пустая"
+            description="Текст появится здесь, когда вы запишете первую диктовку."
+          />
+        )}
+      </article>
       <div className="chapter-view__actions">
         <Link className="button button--primary" to={PATHS.dictate(chapter.id)}>
           Диктовать
         </Link>
         <Link className="button button--secondary" to={PATHS.edit(chapter.id)}>
-          Правка голосом
+          Правка
         </Link>
         {/* Открывает экран экспорта с предвыбором этой книги и главы (T-016):
             файл уйдёт в чат бота, активная глава при этом не меняется. */}
@@ -285,19 +411,24 @@ function ChapterTextView({
       </div>
       <Toast message={notice ?? undefined} onClose={onCloseNotice} />
       <Toast tone="error" message={undoError ?? undefined} onClose={onCloseError} />
-      {hasText ? (
-        // `white-space: pre-wrap` (components.css) сохраняет переводы строк
-        // рукописи; высота блока не ограничена — длинный текст читается
-        // прокруткой страницы и не обрезается.
-        <div className="chapter-view__text">{chapter.text}</div>
-      ) : (
-        <EmptyState
-          title="Глава пока пустая"
-          description="Текст появится здесь, когда вы запишете первую диктовку."
-        />
-      )}
-    </article>
+    </>
   );
+}
+
+/** `Enter`/`Space` активируют абзац так же, как тап. */
+function handleParagraphKeyDown(
+  event: KeyboardEvent<HTMLParagraphElement>,
+  paragraphIndex: number,
+  onOpenParagraph: (paragraphIndex: number) => void,
+): void {
+  if (
+    event.key === "Enter" ||
+    event.key === " " ||
+    event.key === "Spacebar"
+  ) {
+    event.preventDefault();
+    onOpenParagraph(paragraphIndex);
+  }
 }
 
 /**

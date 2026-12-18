@@ -6,11 +6,16 @@
  * `screens → routes → screens`.
  */
 export const PATHS = {
+  /** Основной экран «Глава» для активной главы из сессии (T-010). */
+  home: "/",
   books: "/books",
   chapters: (bookId: string) => `/books/${bookId}/chapters`,
   chapter: (chapterId: string) => `/chapters/${chapterId}`,
   dictate: (chapterId: string) => `/chapters/${chapterId}/dictate`,
   edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
+  /** Правка выбранного абзаца: 0-основанный индекс, как у сервера (T-010). */
+  editParagraph: (chapterId: string, paragraphIndex: number) =>
+    `/chapters/${chapterId}/edit?paragraph=${paragraphIndex}`,
   editPreview: (editId: string) => `/edits/${editId}`,
   export: "/export",
   drafts: "/drafts",
