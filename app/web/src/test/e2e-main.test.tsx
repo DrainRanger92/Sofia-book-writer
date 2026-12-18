@@ -222,24 +222,24 @@ describe("e2e TMA: основной путь автора через шесть 
       });
     await user.click(screen.getByRole("link", { name: "Правка главы" }));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
+      await screen.findByRole("dialog", { name: "Правка главы" }),
     ).toBeInTheDocument();
     await user.click(await screen.findByRole("tab", { name: "Текстом" }));
     await user.type(
       screen.getByRole("textbox", { name: "Что изменить в главе" }),
       EDIT_INSTRUCTION,
     );
-    await user.click(screen.getByRole("button", { name: "Отправить инструкцию" }));
+    await user.click(screen.getByRole("button", { name: "Составить план" }));
 
-    // --- Экран «Предпросмотр правки»: summary и фрагмент «до/после».
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
-    ).toBeInTheDocument();
-    expect(await screen.findByText(EDIT_SUMMARY)).toBeInTheDocument();
-    expect(screen.getByText("До")).toBeInTheDocument();
-    expect(screen.getByText(TEXT_FORMATTED)).toBeInTheDocument();
-    expect(screen.getByText("После")).toBeInTheDocument();
-    expect(screen.getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
+    // --- Шторка «Правка главы», шаг предпросмотра: summary и «ДО»/«ПОСЛЕ».
+    const preview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    expect(await within(preview).findByText(EDIT_SUMMARY)).toBeInTheDocument();
+    expect(within(preview).getByText("ДО")).toBeInTheDocument();
+    expect(within(preview).getByText(TEXT_FORMATTED)).toBeInTheDocument();
+    expect(within(preview).getByText("ПОСЛЕ")).toBeInTheDocument();
+    expect(within(preview).getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
 
     // «Применить» меняет текст главы.
     await user.click(screen.getByRole("button", { name: "Применить" }));

@@ -1668,6 +1668,39 @@ textarea.field__control {
 }
 
 /* Экран «Правка главы»: способ инструкции, таймер записи, состояние обработки. */
+.edit-sheet__scope {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--lamp-border);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.edit-sheet__scope-title {
+  margin: 0;
+  color: var(--accent);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
+.edit-sheet__scope-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+}
+
+.edit-sheet__waveform {
+  align-self: flex-start;
+}
+
 .edit__chapter {
   margin: 0;
   color: var(--muted);

@@ -1199,6 +1199,20 @@ describe("вёрстка экранов «Черновики», «Правка»
     const sending = ruleBody(COMPONENTS, ".edit__sending");
     expect(sending).toMatch(/border-radius:\s*var\(--radius-lg\)/);
     expect(sending).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
+
+    const scope = ruleBody(COMPONENTS, ".edit-sheet__scope");
+    expect(scope).toMatch(/border-radius:\s*var\(--radius\)/);
+    expect(scope).toMatch(/background:\s*var\(--accent-soft\)/);
+    expect(scope).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".edit-sheet__scope-title")).toMatch(
+      /font-weight:\s*var\(--font-weight-bold\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit-sheet__scope-title")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit-sheet__scope-text")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
   });
 
   it("оформляет блоки «до/после» и сохраняет прокрутку фрагмента", () => {
@@ -1317,6 +1331,8 @@ describe("вёрстка экранов «Черновики», «Правка»
       ".edit__chapter",
       ".edit__hint",
       ".edit__panel-title",
+      ".edit-sheet__scope-title",
+      ".edit-sheet__scope-text",
       ".edit-preview__title",
       ".edit-preview__summary",
       ".edit-preview__meta",

@@ -173,13 +173,13 @@ describe("маршруты мини-приложения", () => {
 
   it("невалидный или отсутствующий id ведёт на родительский экран", async () => {
     await expectRedirect("/books/not-a-uuid/chapters");
-    await expectRedirect("/edits/not-a-uuid");
 
-    // Невалидный id главы ведёт на основной экран «Глава» (`/`).
+    // Невалидный id главы или правки ведёт на основной экран «Глава» (`/`).
     for (const path of [
       "/chapters/not-a-uuid",
       "/chapters/not-a-uuid/dictate",
       "/chapters/not-a-uuid/edit",
+      "/edits/not-a-uuid",
     ]) {
       const router = await open(path);
       await waitFor(() => expect(router.state.location.pathname).toBe(PATHS.home));
@@ -225,40 +225,51 @@ describe("маршруты мини-приложения", () => {
     );
   });
 
-  it("открывает правку главы и предпросмотр правки", async () => {
+  it("открывает шторку правки главы поверх главы", async () => {
     await open(PATHS.edit(CHAPTER_ID));
+    const dialog = await screen.findByRole("dialog", { name: "Правка главы" });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
+      await within(dialog).findByRole("heading", { level: 2, name: "Правка главы" }),
     ).toBeInTheDocument();
+    // Шторка открыта поверх экрана «Глава».
+    expect(screen.getByRole("heading", { level: 1, name: "Глава" })).toBeInTheDocument();
     // Глава из URL активируется: инструкция относится именно к ней.
-    const textTab = await screen.findByRole("tab", { name: "Текстом" });
-    const voiceTab = screen.getByRole("tab", { name: "Голосом" });
-    expect(textTab.closest(".edit__tabs")).not.toBeNull();
-    expect(voiceTab).toHaveClass("edit__tab", "edit__tab--active");
-    expect(textTab).toHaveClass("edit__tab");
-    expect(document.getElementById("edit-voice-panel")).toHaveClass("edit__panel");
-    expect(document.getElementById("edit-text-panel")).toHaveAttribute("hidden");
-    expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
-      "href",
-      PATHS.chapter(CHAPTER_ID),
+    const textTab = await within(dialog).findByRole("tab", { name: "Текстом" });
+    const voiceTab = within(dialog).getByRole("tab", { name: "Голосом" });
+    expect(textTab.closest(".tabs--segmented")).not.toBeNull();
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(textTab).toHaveAttribute("aria-selected", "false");
+    const textPanelId = textTab.getAttribute("aria-controls") ?? "";
+    const voicePanelId = voiceTab.getAttribute("aria-controls") ?? "";
+    expect(document.getElementById(voicePanelId)).toHaveClass(
+      "tabs__panel",
+      "edit__panel",
     );
+    expect(document.getElementById(textPanelId)).toHaveAttribute("hidden");
+    expect(within(dialog).getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
   });
 
-  it("открывает предпросмотр правки по editId", async () => {
+  it("открывает шторку предпросмотра правки по editId", async () => {
     await open(PATHS.editPreview(EDIT_ID));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
+      await within(dialog).findByRole("heading", {
+        level: 2,
+        name: "Предпросмотр правки",
+      }),
     ).toBeInTheDocument();
-    const summary = await screen.findByText("Сократить первый абзац.");
+    const summary = await within(dialog).findByText("Сократить первый абзац.");
     expect(summary).toHaveClass("edit-preview__summary");
-    expect(document.querySelector(".edit-preview")).not.toBeNull();
+    expect(dialog.querySelector(".edit-preview")).not.toBeNull();
     expect(
-      document.querySelectorAll(".edit-preview__fragment-part--before"),
+      dialog.querySelectorAll(".edit-preview__fragment-part--before"),
     ).toHaveLength(1);
     expect(
-      document.querySelectorAll(".edit-preview__fragment-part--after"),
+      dialog.querySelectorAll(".edit-preview__fragment-part--after"),
     ).toHaveLength(1);
-    expect(document.querySelectorAll(".edit-preview__fragment-text")).toHaveLength(2);
+    expect(dialog.querySelectorAll(".edit-preview__fragment-text")).toHaveLength(2);
   });
 
   it("открывает экспорт", async () => {

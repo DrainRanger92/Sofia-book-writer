@@ -17,8 +17,8 @@
  *   транспортный слой, который отправляет запись в тот же реальный HTTP API
  *   (заголовки, `Idempotency-Key`, прогресс, `abort`), но без XHR.
  *
- * Два маршрута (диктовка и правка) получают элементы с инъекцией портов:
- * `routes.tsx` создаёт `<DictationScreen />`/`<EditScreen />` без пропсов, а
+ * Два маршрута (диктовка и шторка правки) получают элементы с инъекцией портов:
+ * `routes.tsx` создаёт `<DictationScreen />`/`<ChapterScreen />` без пропсов, а
  * e2e нужен фейковый микрофон и загрузчик. Для этих двух маршрутов не
  * дублируется guard UUID: сценарии используют реальные UUID, а невалидный id
  * всё равно даёт «Не найдено.» от сервера. Остальные маршруты, guard'ы и
@@ -89,7 +89,7 @@ import { PATHS } from "../paths";
 import { routes } from "../routes";
 import { OpenFromBotScreen } from "../screens/OpenFromBotScreen";
 import { DictationScreen } from "../screens/DictationScreen";
-import { EditScreen } from "../screens/EditScreen";
+import { ChapterScreen } from "../screens/ChapterScreen";
 import { TelegramProvider } from "../telegram/context";
 import type { TelegramContext } from "../telegram/adapter";
 import { LampProvider } from "../theme/context";
@@ -568,9 +568,9 @@ function e2eRoutes(
       next = {
         ...route,
         element: (
-          <EditScreen
-            recorder={fixture.recorder.recorder}
-            uploader={uploader}
+          <ChapterScreen
+            editRecorder={fixture.recorder.recorder}
+            editUploader={uploader}
           />
         ),
       };

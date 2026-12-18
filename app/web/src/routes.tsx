@@ -12,8 +12,6 @@ import { ChapterScreen } from "./screens/ChapterScreen";
 import { ChaptersScreen } from "./screens/ChaptersScreen";
 import { DictationScreen } from "./screens/DictationScreen";
 import { DraftsScreen } from "./screens/DraftsScreen";
-import { EditPreviewScreen } from "./screens/EditPreviewScreen";
-import { EditScreen } from "./screens/EditScreen";
 import { ExportScreen } from "./screens/ExportScreen";
 
 /**
@@ -62,7 +60,7 @@ function RequireChapterId({ children }: GuardProps): ReactNode {
 function RequireEditId({ children }: GuardProps): ReactNode {
   const { editId } = useParams<{ editId: string }>();
   return (
-    <RequireUuid value={editId} fallback={PATHS.books}>
+    <RequireUuid value={editId} fallback={PATHS.home}>
       {children}
     </RequireUuid>
   );
@@ -136,7 +134,7 @@ export const routes: RouteObject[] = [
         path: "/chapters/:chapterId/edit",
         element: (
           <RequireChapterId>
-            <EditScreen />
+            <ChapterScreen />
           </RequireChapterId>
         ),
       },
@@ -145,7 +143,7 @@ export const routes: RouteObject[] = [
         path: "/edits/:editId",
         element: (
           <RequireEditId>
-            <EditPreviewScreen />
+            <ChapterScreen />
           </RequireEditId>
         ),
       },

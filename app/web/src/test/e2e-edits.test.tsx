@@ -7,7 +7,7 @@
  * `/undo` восстанавливает `before_text`, а устаревший план и повторное решение
  * обрабатываются сервером и показываются в TMA.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { buildEditPlan } from "../../../src/domain/edit-plan.js";
@@ -70,7 +70,7 @@ describe("e2e TMA: правка главы", () => {
 
     openTma({ fixture: f, initialEntries: [PATHS.edit(chapterId)] });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
+      await screen.findByRole("dialog", { name: "Правка главы" }),
     ).toBeInTheDocument();
     // Инструкция голосом: фейковая запись → реальный `/api/edits/audio`.
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
@@ -78,14 +78,14 @@ describe("e2e TMA: правка главы", () => {
       await screen.findByRole("button", { name: "Остановить и отправить" }),
     );
 
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
-    ).toBeInTheDocument();
-    expect(await screen.findByText(EDIT_SUMMARY)).toBeInTheDocument();
-    expect(screen.getByText("До")).toBeInTheDocument();
-    expect(screen.getByText(SECOND_PARAGRAPH)).toBeInTheDocument();
-    expect(screen.getByText("После")).toBeInTheDocument();
-    expect(screen.getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
+    const preview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    expect(await within(preview).findByText(EDIT_SUMMARY)).toBeInTheDocument();
+    expect(within(preview).getByText("ДО")).toBeInTheDocument();
+    expect(within(preview).getByText(SECOND_PARAGRAPH)).toBeInTheDocument();
+    expect(within(preview).getByText("ПОСЛЕ")).toBeInTheDocument();
+    expect(within(preview).getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
     // До решения текст главы не изменился.
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(before);
 
@@ -124,9 +124,9 @@ describe("e2e TMA: правка главы", () => {
     const rejected = await proposeEditViaApi(f.aliceClient, EDIT_INSTRUCTION);
     await view.router.navigate(PATHS.editPreview(rejected.editId));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
+      await screen.findByRole("dialog", { name: "Предпросмотр правки" }),
     ).toBeInTheDocument();
-    await user.click(await screen.findByRole("button", { name: "Отменить" }));
+    await user.click(await screen.findByRole("button", { name: "Назад" }));
     await waitFor(() => {
       expect(view.router.state.location.pathname).not.toBe(
         PATHS.editPreview(rejected.editId),
@@ -143,11 +143,14 @@ describe("e2e TMA: правка главы", () => {
     const staleText = (await chapterText(f.aliceClient, chapterId)).chapter.text;
     expect(occurrences(staleText, ADDITION)).toBe(1);
     await view.router.navigate(PATHS.editPreview(stale.editId));
-    await screen.findByText(EDIT_SUMMARY);
+    const stalePreview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    await within(stalePreview).findByText(EDIT_SUMMARY);
     // Фрагмент сохранённого плана не теряется и у устаревшей правки.
-    expect(screen.getByText("До")).toBeInTheDocument();
-    expect(screen.getByText(SECOND_PARAGRAPH)).toBeInTheDocument();
-    expect(screen.getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
+    expect(within(stalePreview).getByText("ДО")).toBeInTheDocument();
+    expect(within(stalePreview).getByText(SECOND_PARAGRAPH)).toBeInTheDocument();
+    expect(within(stalePreview).getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Применить" }));
     expect(
       await screen.findByText(

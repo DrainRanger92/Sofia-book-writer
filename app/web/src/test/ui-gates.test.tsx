@@ -111,16 +111,9 @@ const SCREENS: readonly ScreenGate[] = [
   {
     name: "Правка (с предпросмотром)",
     components: [
-      { module: "screens/EditScreen.tsx", component: "EditScreen" },
-      {
-        module: "screens/EditPreviewScreen.tsx",
-        component: "EditPreviewScreen",
-      },
+      { module: "components/EditSheet.tsx", component: "EditSheet" },
     ],
-    tests: [
-      "screens/EditScreen.test.tsx",
-      "screens/EditPreviewScreen.test.tsx",
-    ],
+    tests: ["screens/EditSheet.test.tsx"],
     states: [
       "Загрузка главы",
       "пустая инструкция",
