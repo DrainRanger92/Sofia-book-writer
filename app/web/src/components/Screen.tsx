@@ -7,11 +7,15 @@ import type { ReactNode } from "react";
 export interface ScreenProps {
   children: ReactNode;
   labelledBy?: string;
+  className?: string | undefined;
 }
 
-export function Screen({ children, labelledBy }: ScreenProps): ReactNode {
+export function Screen({ children, labelledBy, className }: ScreenProps): ReactNode {
+  const classes = ["screen", className ?? ""]
+    .filter((value) => value !== "")
+    .join(" ");
   return (
-    <main className="screen" aria-labelledby={labelledBy}>
+    <main className={classes} aria-labelledby={labelledBy}>
       {children}
     </main>
   );

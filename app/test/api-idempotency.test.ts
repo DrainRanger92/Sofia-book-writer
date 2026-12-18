@@ -8,7 +8,7 @@
  * резервирования, TTL, изоляция авторов и отсутствие ключа/текста в логах.
  */
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EDIT_PARAGRAPH_INDEX_MESSAGE,
   EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
@@ -42,6 +42,40 @@ interface IdempotencyTestContext {
   app: TestApp;
   server: TestServer | undefined;
   current: Date;
+}
+
+/**
+ * Детерминированные UUID для теста области правки: у всех есть сегмент `-1`
+ * (`-1…` в последней группе), поэтому широкая проверка на подстроку `"-1"`
+ * падала бы всегда, а проверка именно отрицательного `paragraphIndex` — нет.
+ */
+const deterministicUuid = vi.hoisted(() => ({
+  enabled: false,
+  next: 0,
+}));
+
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...actual,
+    randomUUID: (): ReturnType<typeof actual.randomUUID> => {
+      if (!deterministicUuid.enabled) {
+        return actual.randomUUID();
+      }
+      deterministicUuid.next += 1;
+      const suffix = deterministicUuid.next.toString(16).padStart(11, "0");
+      return `00000000-0000-4000-8000-1${suffix}` as ReturnType<
+        typeof actual.randomUUID
+      >;
+    },
+  };
+});
+
+/** Отрицательный индекс абзаца как значение JSON, а не случайная подстрока. */
+const NEGATIVE_PARAGRAPH_INDEX = /"paragraphIndex"\s*:\s*-\d+\b/;
+
+function expectNoNegativeParagraphIndex(serialized: string): void {
+  expect(serialized).not.toMatch(NEGATIVE_PARAGRAPH_INDEX);
 }
 
 function routesOf(handler: ApiHandler): ApiRoute[] {
@@ -132,6 +166,8 @@ describe("HTTP: Idempotency-Key", () => {
 
   beforeEach(async () => {
     current = new Date("2026-12-12T10:00:00.000Z");
+    deterministicUuid.enabled = false;
+    deterministicUuid.next = 0;
     app = await createTestApp();
     context = contextFor(app, current);
   });
@@ -542,7 +578,30 @@ describe("HTTP: Idempotency-Key", () => {
     expect(new Set(rows.rows.map((row) => row.author_id)).size).toBe(2);
   });
 
+  it("проверка отрицательного индекса ловит paragraphIndex -1 и не реагирует на -1 в UUID и датах", () => {
+    const safe = JSON.stringify({
+      logs: [{ route: "/api/edits/text", durationMs: 12.1 }],
+      response: {
+        editId: "00000000-0000-4000-8000-100000000000",
+        createdAt: "2026-12-12T10:00:00.000Z",
+      },
+    });
+    expect(safe).toMatch(/-1/);
+    expect(() => expectNoNegativeParagraphIndex(safe)).not.toThrow();
+
+    const inLogs = JSON.stringify({ logs: [{ paragraphIndex: -1 }], response: {} });
+    expect(() => expectNoNegativeParagraphIndex(inLogs)).toThrow();
+
+    const inResponse = JSON.stringify({
+      logs: [],
+      response: { editId: "00000000-0000-4000-8000-100000000000", paragraphIndex: -1 },
+    });
+    expect(() => expectNoNegativeParagraphIndex(inResponse)).toThrow();
+  });
+
   it("область правки: ошибки 400/422 освобождают ключ, повтор и replay сохраняют ответ", async () => {
+    deterministicUuid.enabled = true;
+    deterministicUuid.next = 0;
     const author = await app.authors.ensureAuthor({
       telegramId: TEST_TELEGRAM_ID,
       username: "sofia",
@@ -643,6 +702,11 @@ describe("HTTP: Idempotency-Key", () => {
     const valid = await proposeText(key, { instruction, paragraphIndex: 0 });
     expect(valid.status).toBe(201);
     const validBody = await jsonOf(valid);
+    // Детерминированный editId содержит `-1`: старая проверка `forbidden`
+    // по подстроке ловила бы его всегда, а не только невалидный индекс.
+    expect(String(validBody["editId"])).toMatch(
+      /^00000000-0000-4000-8000-1[0-9a-f]{11}$/,
+    );
     expect(await rows("api_requests")).toBe(1);
     expect(await rows("edits")).toBe(1);
 
@@ -731,6 +795,8 @@ describe("HTTP: Idempotency-Key", () => {
     );
     expect(stored.rows[0]?.response).toEqual(validBody);
     const serialized = JSON.stringify([...server.logs, stored.rows[0]?.response]);
+    expect(serialized).toContain(String(validBody["editId"]));
+    expect(serialized).toContain("-1");
     for (const forbidden of [
       instruction,
       chapterText,
@@ -738,10 +804,10 @@ describe("HTTP: Idempotency-Key", () => {
       author.telegramId,
       "ownerId",
       key,
-      "-1",
     ]) {
       expect(serialized, String(forbidden)).not.toContain(String(forbidden));
     }
+    expectNoNegativeParagraphIndex(serialized);
   });
 
   it("в сохранённом ответе нет initData, токенов и аудио, логи без ключа и текста", async () => {

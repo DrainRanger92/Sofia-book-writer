@@ -1,6 +1,7 @@
 import { useEffect, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTelegram } from "../telegram/context";
+import { Icon } from "./Icon";
 
 /**
  * Заголовок экрана с возвратом. Возврат есть на каждом шаге: ссылка в шапке
@@ -35,7 +36,7 @@ function HeaderView({
     <header className="header">
       {backHref ? (
         <Link className="header__back" to={backHref} aria-label={backLabel}>
-          <span aria-hidden="true">←</span>
+          <Icon name="back" />
         </Link>
       ) : null}
       <div className="header__titles">

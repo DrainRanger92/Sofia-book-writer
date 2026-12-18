@@ -14,6 +14,7 @@ export interface FieldProps {
   required?: boolean;
   name?: string;
   inputMode?: "text" | "numeric" | "tel" | "url";
+  autoComplete?: string | undefined;
   /** Ссылка на поле ввода: экран может вернуть фокус, не теряя ввод. */
   inputRef?: Ref<HTMLInputElement | HTMLTextAreaElement>;
 }
@@ -37,6 +38,7 @@ export function Field({
   required = false,
   name,
   inputMode,
+  autoComplete,
   inputRef,
 }: FieldProps): ReactNode {
   const id = useId();
@@ -51,6 +53,7 @@ export function Field({
     maxLength,
     disabled,
     required,
+    autoComplete,
     "aria-invalid": error ? true : undefined,
     "aria-describedby": describedBy,
     className: "field__control",

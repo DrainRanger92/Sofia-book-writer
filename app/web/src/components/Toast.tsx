@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Icon } from "./Icon";
 
 export type ToastTone = "info" | "error";
 
@@ -26,7 +27,7 @@ export function Toast({ message, tone = "info", onClose }: ToastProps): ReactNod
           onClick={onClose}
           aria-label="Закрыть уведомление"
         >
-          <span aria-hidden="true">×</span>
+          <Icon name="close" />
         </button>
       ) : null}
     </div>

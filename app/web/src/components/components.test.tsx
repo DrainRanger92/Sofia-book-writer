@@ -1,25 +1,38 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { useState, type ReactNode } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import {
+  Badge,
+  BottomSheet,
   Button,
   Card,
   EmptyState,
   ErrorState,
   Field,
   Header,
+  Icon,
+  InlineConfirm,
   Loading,
   Screen,
+  SearchField,
+  SegmentedTabs,
+  StatusBadge,
+  Tabs,
+  TabsPanel,
   Toast,
+  Waveform,
 } from "./index";
 
 const COMPONENTS_CSS = readFileSync(
   join(import.meta.dirname, "../styles/components.css"),
   "utf8",
 ).replace(/\/\*[\s\S]*?\*\//gu, "");
+
+const bodyOverflow = (): string => document.body.style.overflow;
 
 /** Тело CSS-правила по точному селектору (без комментариев). */
 const rule = (selector: string): string => {
@@ -350,6 +363,443 @@ describe("стили базовых компонентов", () => {
     const reduced = COMPONENTS_CSS.slice(
       COMPONENTS_CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
     );
+    expect(reduced).toMatch(/animation:\s*none/u);
+    expect(reduced).toMatch(/transform:\s*none/u);
+  });
+});
+
+function SheetHarness(): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Открыть шторку
+      </button>
+      <BottomSheet open={open} title="Правка главы" onClose={() => setOpen(false)}>
+        <p>Содержимое шторки</p>
+        <button type="button">Действие</button>
+      </BottomSheet>
+    </div>
+  );
+}
+
+function TabsHarness(): ReactNode {
+  const [value, setValue] = useState("voice");
+  return (
+    <Tabs
+      items={[
+        { id: "voice", label: "Голосом" },
+        { id: "text", label: "Текстом" },
+      ]}
+      value={value}
+      onChange={setValue}
+      ariaLabel="Способ правки"
+    >
+      <TabsPanel tabId="voice">
+        <p>Голосовая форма</p>
+        <input aria-label="Инструкция голосом" />
+      </TabsPanel>
+      <TabsPanel tabId="text">
+        <p>Текстовая форма</p>
+        <input aria-label="Инструкция текстом" />
+      </TabsPanel>
+    </Tabs>
+  );
+}
+
+function SearchHarness(): ReactNode {
+  const [value, setValue] = useState("");
+  return <SearchField label="Поиск по черновикам" value={value} onChange={setValue} />;
+}
+
+const ICON_NAMES = [
+  "menu",
+  "lamp",
+  "mic",
+  "edit",
+  "export",
+  "close",
+  "back",
+  "search",
+  "delete",
+  "check",
+  "book",
+  "drafts",
+  "toc",
+] as const;
+
+const BADGE_TONES = [
+  "neutral",
+  "active",
+  "success",
+  "warning",
+  "danger",
+  "busy",
+] as const;
+
+describe("переиспользуемые компоненты", () => {
+  it("Icon рисует инлайновые декоративные SVG без внешних ресурсов", () => {
+    const { container } = render(
+      <div>
+        {ICON_NAMES.map((name) => (
+          <Icon key={name} name={name} />
+        ))}
+      </div>,
+    );
+    for (const name of ICON_NAMES) {
+      const svg = container.querySelector(`[data-icon="${name}"]`);
+      expect(svg, name).not.toBeNull();
+      expect(svg?.tagName.toLowerCase()).toBe("svg");
+      expect(svg).toHaveClass("icon");
+      expect(svg).toHaveAttribute("aria-hidden", "true");
+      expect(svg).toHaveAttribute("focusable", "false");
+      expect(svg?.querySelector("path, circle")).not.toBeNull();
+      expect(svg?.querySelector("use, image")).toBeNull();
+      expect(svg?.outerHTML ?? "").not.toMatch(/https?:/u);
+    }
+  });
+
+  it("BottomSheet открывается диалогом, блокирует прокрутку и закрывается кнопкой", async () => {
+    render(<SheetHarness />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Открыть шторку" });
+    await userEvent.click(trigger);
+
+    const dialog = screen.getByRole("dialog", { name: "Правка главы" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    const labelledBy = dialog.getAttribute("aria-labelledby");
+    expect(labelledBy).toBeTruthy();
+    expect(document.getElementById(labelledBy ?? "")).toHaveTextContent(
+      "Правка главы",
+    );
+    expect(dialog).toHaveTextContent("Содержимое шторки");
+    expect(document.body.style.overflow).toBe("hidden");
+    const close = screen.getByRole("button", { name: "Закрыть" });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(close).toHaveFocus();
+
+    await userEvent.click(close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("BottomSheet закрывается фоном, Escape и при размонтировании возвращает фокус", async () => {
+    const first = render(<SheetHarness />);
+    const trigger = screen.getByRole("button", { name: "Открыть шторку" });
+    await userEvent.click(trigger);
+    const backdrop = document.querySelector(".sheet__backdrop");
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop as Element);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+
+    await userEvent.click(trigger);
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+    expect(trigger).toHaveFocus();
+
+    await userEvent.click(trigger);
+    expect(bodyOverflow()).toBe("hidden");
+    first.unmount();
+    expect(bodyOverflow()).toBe("");
+  });
+
+  it("Tabs связывает вкладки и панели, оставляя неактивную панель в DOM с hidden", async () => {
+    render(<TabsHarness />);
+    const tablist = screen.getByRole("tablist", { name: "Способ правки" });
+    expect(tablist).toBeInTheDocument();
+    const voiceTab = screen.getByRole("tab", { name: "Голосом" });
+    const textTab = screen.getByRole("tab", { name: "Текстом" });
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(textTab).toHaveAttribute("aria-selected", "false");
+    expect(voiceTab).toHaveAttribute("tabindex", "0");
+    expect(textTab).toHaveAttribute("tabindex", "-1");
+
+    const voiceControls = voiceTab.getAttribute("aria-controls");
+    const textControls = textTab.getAttribute("aria-controls");
+    expect(voiceControls).toBeTruthy();
+    expect(textControls).toBeTruthy();
+    const voicePanel = document.getElementById(voiceControls ?? "");
+    const textPanel = document.getElementById(textControls ?? "");
+    expect(voicePanel).toHaveAttribute("role", "tabpanel");
+    expect(textPanel).toHaveAttribute("role", "tabpanel");
+    expect(voicePanel).toHaveAttribute("aria-labelledby", voiceTab.id);
+    expect(textPanel).toHaveAttribute("aria-labelledby", textTab.id);
+    expect(voicePanel).not.toHaveAttribute("hidden");
+    expect(textPanel).toHaveAttribute("hidden");
+    expect(screen.getByText("Текстовая форма")).toBeInTheDocument();
+    const voiceInput = screen.getByLabelText("Инструкция голосом");
+
+    await userEvent.click(textTab);
+    expect(textTab).toHaveAttribute("aria-selected", "true");
+    expect(voiceTab).toHaveAttribute("aria-selected", "false");
+    expect(textPanel).not.toHaveAttribute("hidden");
+    expect(voicePanel).toHaveAttribute("hidden");
+    expect(voiceInput).toBeInTheDocument();
+
+    fireEvent.keyDown(textTab, { key: "ArrowLeft" });
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(voiceTab).toHaveFocus();
+  });
+
+  it("SegmentedTabs добавляет сегментированный вариант вкладок", () => {
+    render(
+      <SegmentedTabs
+        items={[
+          { id: "raw", label: "Исходный" },
+          { id: "formatted", label: "Отформатированный" },
+        ]}
+        value="raw"
+        onChange={() => undefined}
+        ariaLabel="Вариант текста"
+      >
+        <TabsPanel tabId="raw">Исходный текст</TabsPanel>
+        <TabsPanel tabId="formatted">Отформатированный текст</TabsPanel>
+      </SegmentedTabs>,
+    );
+    const tablist = screen.getByRole("tablist", { name: "Вариант текста" });
+    expect(tablist.parentElement).toHaveClass("tabs", "tabs--segmented");
+    expect(screen.getByRole("tab", { name: "Исходный" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(document.querySelector(".tabs__panel[hidden]")).toHaveTextContent(
+      "Отформатированный текст",
+    );
+  });
+
+  it("Badge и StatusBadge поддерживают тона и декоративную точку", () => {
+    render(
+      <>
+        {BADGE_TONES.map((tone) => (
+          <Badge key={tone} tone={tone}>
+            {tone}
+          </Badge>
+        ))}
+        <StatusBadge tone="success">Готово</StatusBadge>
+        <StatusBadge tone="danger" dot={false}>
+          Ошибка
+        </StatusBadge>
+      </>,
+    );
+    for (const tone of BADGE_TONES) {
+      const badge = screen.getByText(tone);
+      expect(badge).toHaveClass("badge", `badge--${tone}`);
+    }
+    const status = screen.getByText("Готово");
+    expect(status).toHaveClass("badge", "status-badge", "badge--success");
+    expect(status.querySelector(".status-badge__dot")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(
+      screen
+        .getByText("Ошибка")
+        .querySelector(".status-badge__dot"),
+    ).toBeNull();
+  });
+
+  it("SearchField имеет доступную подпись, передаёт ввод и очищает значение", async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <SearchField label="Поиск по черновикам" value="" onChange={onChange} />,
+    );
+    const input = screen.getByLabelText("Поиск по черновикам");
+    expect(input).toHaveAttribute("type", "search");
+    expect(screen.queryByRole("button", { name: "Очистить поиск" })).toBeNull();
+    fireEvent.change(input, { target: { value: "глава" } });
+    expect(onChange).toHaveBeenCalledWith("глава");
+
+    rerender(
+      <SearchField
+        label="Поиск по черновикам"
+        value="глава"
+        onChange={onChange}
+        hideLabel
+        hint="Ищем по названию и тексту"
+      />,
+    );
+    expect(screen.getByText("Поиск по черновикам")).toHaveClass(
+      "visually-hidden",
+    );
+    expect(input).toHaveAttribute(
+      "aria-describedby",
+      screen.getByText("Ищем по названию и тексту").id,
+    );
+    const clear = screen.getByRole("button", { name: "Очистить поиск" });
+    expect(clear).toHaveClass("search-field__clear");
+    await userEvent.click(clear);
+    expect(onChange).toHaveBeenLastCalledWith("");
+  });
+
+  it("SearchField обновляет значение при вводе через управляемое состояние", async () => {
+    render(<SearchHarness />);
+    const input = screen.getByLabelText("Поиск по черновикам");
+    await userEvent.type(input, "письмо");
+    expect(input).toHaveValue("письмо");
+    await userEvent.click(
+      screen.getByRole("button", { name: "Очистить поиск" }),
+    );
+    expect(input).toHaveValue("");
+  });
+
+  it("Waveform скрыта от скринридеров, рисует полосы и умеет быть статичной", () => {
+    const { container } = render(
+      <>
+        <Waveform />
+        <Waveform bars={5} active={false} />
+      </>,
+    );
+    const waveforms = container.querySelectorAll(".waveform");
+    expect(waveforms).toHaveLength(2);
+    const first = waveforms[0];
+    expect(first).toHaveAttribute("aria-hidden", "true");
+    expect(first?.querySelectorAll(".waveform__bar")).toHaveLength(7);
+    const second = waveforms[1];
+    expect(second).toHaveAttribute("aria-hidden", "true");
+    expect(second).toHaveClass("waveform--static");
+    expect(second?.querySelectorAll(".waveform__bar")).toHaveLength(5);
+  });
+
+  it("InlineConfirm показывает «Удалить?»/«Да»/«Отмена» и блокируется на время запроса", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const { rerender } = render(
+      <InlineConfirm onConfirm={onConfirm} onCancel={onCancel} />,
+    );
+    const group = screen.getByRole("group", { name: "Удалить?" });
+    expect(group).toHaveTextContent("Удалить?");
+    await userEvent.click(screen.getByRole("button", { name: "Да" }));
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <InlineConfirm onConfirm={onConfirm} onCancel={onCancel} pending />,
+    );
+    const confirm = screen.getByRole("button", { name: "Да" });
+    const cancel = screen.getByRole("button", { name: "Отмена" });
+    expect(confirm).toBeDisabled();
+    expect(cancel).toBeDisabled();
+    expect(confirm).toHaveAttribute("aria-busy", "true");
+    expect(confirm).toHaveClass("button--loading");
+    fireEvent.click(confirm);
+    fireEvent.click(cancel);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("компоненты презентационные: без API, innerHTML и внешних ресурсов", () => {
+    const dir = import.meta.dirname;
+    const sources = readdirSync(dir).filter(
+      (name) =>
+        (name.endsWith(".ts") || name.endsWith(".tsx")) &&
+        !name.endsWith(".test.ts") &&
+        !name.endsWith(".test.tsx"),
+    );
+    expect(sources.length).toBeGreaterThan(0);
+    for (const name of sources) {
+      const source = readFileSync(join(dir, name), "utf8");
+      expect(source, name).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|axios/u);
+      expect(source, name).not.toMatch(
+        /dangerouslySetInnerHTML|innerHTML|outerHTML/u,
+      );
+      expect(source, name).not.toMatch(/https?:\/\//u);
+      expect(source, name).not.toMatch(/@import|url\(/u);
+      expect(source, name).not.toMatch(
+        /from\s+["'](?:\.\.\/api|\.\.\/lib\/validation)/u,
+      );
+    }
+  });
+});
+
+describe("стили переиспользуемых компонентов", () => {
+  it("оформляет нижнюю шторку с прокруткой, safe-area и появлением ~220 ms", () => {
+    const panel = rule(".sheet__panel");
+    expect(panel).toMatch(/animation:\s*sheet-in var\(--transition-base\)/u);
+    expect(panel).toMatch(/max-height:\s*var\(--sheet-max-height\)/u);
+    expect(panel).toMatch(/border-radius:\s*var\(--radius-xl\)/u);
+    expect(rule(".sheet")).toMatch(/z-index:\s*var\(--z-sheet\)/u);
+    expect(rule(".sheet__backdrop")).toMatch(/background:\s*var\(--backdrop\)/u);
+    expect(rule(".sheet__backdrop")).toMatch(
+      /animation:\s*backdrop-in var\(--transition-base\)/u,
+    );
+    const content = rule(".sheet__content");
+    expect(content).toMatch(/overflow-y:\s*auto/u);
+    expect(content).toContain("var(--safe-bottom)");
+    expect(content).toContain("var(--safe-left)");
+    expect(content).toContain("var(--safe-right)");
+    expect(rule(".sheet__close")).toMatch(/min-width:\s*var\(--tap-min\)/u);
+    expect(rule(".sheet__close")).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(rule(".sheet__close")).toMatch(/transition:/u);
+    expect(rule(".sheet__close:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(COMPONENTS_CSS).toMatch(/@keyframes sheet-in\s*\{/u);
+    expect(COMPONENTS_CSS).toMatch(/@keyframes backdrop-in\s*\{/u);
+  });
+
+  it("оформляет вкладки, бейджи, поиск, волну и инлайн-подтверждение из токенов", () => {
+    expect(rule(".tabs__tab")).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(rule(".tabs__tab")).toMatch(/transition:/u);
+    expect(rule('.tabs__tab[aria-selected="true"]')).toMatch(
+      /background:\s*var\(--surface-elevated\)/u,
+    );
+    expect(rule(".tabs__tab:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule(".tabs__panel[hidden]")).toMatch(/display:\s*none/u);
+
+    expect(rule(".badge")).toMatch(/border-radius:\s*var\(--radius-pill\)/u);
+    expect(rule(".badge")).toMatch(/font-variant-numeric:\s*tabular-nums/u);
+    for (const tone of BADGE_TONES) {
+      expect(rule(`.badge--${tone}`), tone).toMatch(/background:/u);
+    }
+    expect(rule(".status-badge__dot")).toMatch(
+      /border-radius:\s*var\(--radius-pill\)/u,
+    );
+
+    const clear = rule(".search-field__clear");
+    expect(clear).toMatch(/min-width:\s*var\(--tap-min\)/u);
+    expect(clear).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(rule(".search-field__clear:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule(".search-field__input")).toMatch(
+      /min-height:\s*var\(--tap-min\)/u,
+    );
+    expect(rule(".search-field__input:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+
+    expect(COMPONENTS_CSS).toMatch(/@keyframes wavePulse\s*\{/u);
+    expect(rule(".waveform__bar")).toMatch(
+      /animation:\s*wavePulse var\(--motion-wave\)/u,
+    );
+    expect(rule(".waveform--static .waveform__bar")).toMatch(
+      /animation:\s*none/u,
+    );
+
+    expect(rule(".inline-confirm")).toMatch(
+      /background:\s*var\(--danger-soft\)/u,
+    );
+    expect(rule(".inline-confirm__actions > .button")).toMatch(
+      /flex:\s*1 1 auto/u,
+    );
+  });
+
+  it("гасит движение новых компонентов при prefers-reduced-motion", () => {
+    const reduced = COMPONENTS_CSS.slice(
+      COMPONENTS_CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
+    expect(reduced).toContain(".sheet__panel");
+    expect(reduced).toContain(".sheet__backdrop");
+    expect(reduced).toContain(".waveform__bar");
+    expect(reduced).toContain(".tabs__tab:active:not(:disabled)");
+    expect(reduced).toContain(".search-field__clear:active:not(:disabled)");
     expect(reduced).toMatch(/animation:\s*none/u);
     expect(reduced).toMatch(/transform:\s*none/u);
   });

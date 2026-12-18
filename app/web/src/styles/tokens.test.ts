@@ -813,6 +813,129 @@ describe("вёрстка компонентов", () => {
   });
 });
 
+describe("переиспользуемые компоненты дизайн-системы", () => {
+  it("задаёт токены шторки и использует их в компонентах", () => {
+    for (const theme of THEMES) {
+      expect(theme.vars["--backdrop"], `${theme.name}: --backdrop`).toBeDefined();
+      expect(theme.vars["--z-sheet"], `${theme.name}: --z-sheet`).toBeDefined();
+      expect(
+        theme.vars["--sheet-max-height"],
+        `${theme.name}: --sheet-max-height`,
+      ).toBeDefined();
+    }
+    expect(EVENING_VARS["--backdrop"]).not.toBe(DAYLIGHT_VARS["--backdrop"]);
+    expect(ruleBody(COMPONENTS, ".sheet")).toMatch(
+      /z-index:\s*var\(--z-sheet\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".sheet__backdrop")).toMatch(
+      /background:\s*var\(--backdrop\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".sheet__panel")).toMatch(
+      /max-height:\s*var\(--sheet-max-height\)/,
+    );
+  });
+
+  it("оформляет шторку, вкладки, бейджи, поиск, волну и подтверждение из токенов", () => {
+    const sheetPanel = ruleBody(COMPONENTS, ".sheet__panel");
+    expect(sheetPanel).toMatch(/animation:\s*sheet-in var\(--transition-base\)/);
+    expect(sheetPanel).toMatch(/border-radius:\s*var\(--radius-xl\)/);
+    expect(ruleBody(COMPONENTS, ".sheet__backdrop")).toMatch(
+      /animation:\s*backdrop-in var\(--transition-base\)/,
+    );
+    const sheetContent = ruleBody(COMPONENTS, ".sheet__content");
+    expect(sheetContent).toMatch(/overflow-y:\s*auto/);
+    for (const edge of ["left", "right", "bottom"]) {
+      expect(sheetContent, `safe-${edge}`).toContain(`var(--safe-${edge})`);
+    }
+    expect(ruleBody(COMPONENTS, ".sheet__close")).toMatch(
+      /min-width:\s*var\(--tap-min\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".sheet__close")).toMatch(
+      /min-height:\s*var\(--tap-min\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".sheet__close:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    expect(COMPONENTS).toMatch(/@keyframes sheet-in\s*\{/);
+    expect(COMPONENTS).toMatch(/@keyframes backdrop-in\s*\{/);
+
+    expect(ruleBody(COMPONENTS, ".tabs__tab")).toMatch(
+      /min-height:\s*var\(--tap-min\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".tabs__tab")).toMatch(/transition:/);
+    expect(ruleBody(COMPONENTS, ".tabs__tab[aria-selected=\"true\"]")).toMatch(
+      /background:\s*var\(--surface-elevated\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".tabs__tab:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".tabs__panel[hidden]")).toMatch(
+      /display:\s*none/,
+    );
+    expect(COMPONENTS).toMatch(/\.tabs--segmented \.tabs__list/);
+
+    expect(ruleBody(COMPONENTS, ".badge")).toMatch(
+      /border-radius:\s*var\(--radius-pill\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".badge")).toMatch(
+      /font-variant-numeric:\s*tabular-nums/,
+    );
+    for (const tone of ["neutral", "active", "success", "warning", "danger", "busy"]) {
+      expect(ruleBody(COMPONENTS, `.badge--${tone}`), tone).toMatch(/background:/);
+    }
+    expect(ruleBody(COMPONENTS, ".status-badge__dot")).toMatch(
+      /border-radius:\s*var\(--radius-pill\)/,
+    );
+
+    for (const selector of [".search-field__clear", ".search-field__input"]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /min-height:\s*var\(--tap-min\)/,
+      );
+    }
+    expect(ruleBody(COMPONENTS, ".search-field__clear")).toMatch(
+      /min-width:\s*var\(--tap-min\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".search-field__clear:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+
+    expect(COMPONENTS).toMatch(/@keyframes wavePulse\s*\{/);
+    expect(ruleBody(COMPONENTS, ".waveform__bar")).toMatch(
+      /animation:\s*wavePulse var\(--motion-wave\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".waveform--static .waveform__bar")).toMatch(
+      /animation:\s*none/,
+    );
+
+    expect(ruleBody(COMPONENTS, ".inline-confirm")).toMatch(
+      /border:\s*1px solid var\(--danger\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".inline-confirm")).toMatch(
+      /background:\s*var\(--danger-soft\)/,
+    );
+  });
+
+  it("не задаёт длительности анимаций и переходов вне токенов движения", () => {
+    const css = stripComments(COMPONENTS);
+    expect(css).not.toMatch(/\b\d+(?:\.\d+)?m?s\b/u);
+    expect(css).not.toMatch(/animation-delay\s*:/u);
+  });
+
+  it("отключает движение новых компонентов в prefers-reduced-motion", () => {
+    const start = COMPONENTS.indexOf("@media (prefers-reduced-motion: reduce)");
+    const reduced = stripComments(COMPONENTS.slice(start));
+    for (const selector of [
+      ".sheet__panel",
+      ".sheet__backdrop",
+      ".waveform__bar",
+      ".tabs__tab:active:not(:disabled)",
+      ".search-field__clear:active:not(:disabled)",
+    ]) {
+      expect(reduced, selector).toContain(selector);
+    }
+  });
+});
+
 describe("вёрстка экранов «Книги», «Главы», «Глава», «Диктовка»", () => {
   it("оформляет карточки книг и глав: иерархия, активная и бейдж", () => {
     const cards = [
