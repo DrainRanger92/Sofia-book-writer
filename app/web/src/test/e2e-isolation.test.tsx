@@ -9,7 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type {
@@ -131,20 +131,38 @@ describe("e2e TMA: второй автор", () => {
 
     // Своя книга и глава: у Бориса появляется активная цель для проверки
     // «поддельные id не переключают и не меняют мои данные».
-    await user.type(screen.getByLabelText("Название книги"), "Книга Бориса");
-    await user.click(screen.getByRole("button", { name: "Создать" }));
+    await user.click(screen.getByRole("button", { name: "Новая книга" }));
+    const newBookDialog = await screen.findByRole("dialog", {
+      name: "Новая книга",
+    });
+    await user.type(
+      within(newBookDialog).getByLabelText("Название книги"),
+      "Книга Бориса",
+    );
+    await user.click(
+      within(newBookDialog).getByRole("button", { name: "Создать" }),
+    );
     const bobBookRow = (await screenMain().findByText("Книга Бориса")).closest(
       "li",
     ) as HTMLElement;
     await user.click(
-      within(bobBookRow).getByRole("link", { name: /Главы/u }),
+      await within(bobBookRow).findByRole("button", {
+        name: /^Добавить главу/u,
+      }),
     );
+    const newChapterDialog = await screen.findByRole("dialog", {
+      name: "Добавить главу",
+    });
     await user.type(
-      await screen.findByLabelText("Название главы"),
+      within(newChapterDialog).getByLabelText("Название главы"),
       "Глава Бориса",
     );
-    await user.click(screen.getByRole("button", { name: "Добавить главу" }));
-    await screen.findByText("Глава Бориса");
+    await user.click(
+      within(newChapterDialog).getByRole("button", {
+        name: "Добавить главу",
+      }),
+    );
+    await screenMain().findByText("Глава Бориса");
 
     const bobBooks = await bobClient.get<BooksResponse>("/api/books");
     expect(bobBooks.books.map((book) => book.title)).toEqual(["Книга Бориса"]);
@@ -299,11 +317,15 @@ describe("e2e TMA: второй автор", () => {
     );
     expect(bobApply.kind).toBe("none");
 
-    // --- UI: чужие id показывают «Не найдено.» без названий и id.
+    // --- UI: старый путь книги редиректит в своё «Оглавление» без чужих книг.
     await bobView.router.navigate(`/books/${bookId}/chapters`);
+    await waitFor(() => {
+      expect(bobView.router.state.location.pathname).toBe(PATHS.toc);
+    });
     expect(
-      await screen.findByText("Книга не найдена среди ваших книг."),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
+    expect(await screenMain().findByText("Книга Бориса")).toBeInTheDocument();
     expect(screenMain().queryByText("Книга Анны")).toBeNull();
 
     await bobView.router.navigate(`/chapters/${chapterId}`);

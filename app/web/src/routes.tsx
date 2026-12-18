@@ -6,21 +6,23 @@ import { dictationTextsQueryKey } from "./api/dictation-texts";
 import { queryKeys } from "./api/query";
 import { AppLayout } from "./components";
 import { isUuid } from "./lib/uuid";
-import { FALLBACK_PATH, PATHS } from "./paths";
-import { BooksScreen } from "./screens/BooksScreen";
+import { FALLBACK_PATH, LEGACY_PATHS, PATHS } from "./paths";
 import { ChapterScreen } from "./screens/ChapterScreen";
-import { ChaptersScreen } from "./screens/ChaptersScreen";
 import { DictationScreen } from "./screens/DictationScreen";
 import { DraftsScreen } from "./screens/DraftsScreen";
 import { ExportScreen } from "./screens/ExportScreen";
+import { TocScreen } from "./screens/TocScreen";
 
 /**
- * Маршруты мини-приложения (specs/003-tma/plan.md §5.1).
+ * Маршруты мини-приложения (specs/003-tma/plan.md §5.1,
+ * specs/009-tma-prototype-redesign/plan.md §7.3).
  *
- * - неизвестный маршрут ведёт на `/books`;
+ * - единое «Оглавление» живёт на `/toc`; прежние `/books`, `/books/:bookId`
+ *   и `/books/:bookId/chapters` (с любым id, включая невалидный) редиректят
+ *   на него;
+ * - неизвестный маршрут ведёт в «Оглавление»;
  * - id из URL проверяется до запроса: невалидный или отсутствующий id
- *   отправляет на ближайший родительский экран, а не показывает пустоту;
- * - у каждого экрана есть возврат к родителю.
+ *   отправляет на ближайший родительский экран, а не показывает пустоту.
  */
 export { FALLBACK_PATH, PATHS } from "./paths";
 
@@ -37,15 +39,6 @@ function RequireUuid({
     return <Navigate to={fallback} replace />;
   }
   return children;
-}
-
-function RequireBookId({ children }: GuardProps): ReactNode {
-  const { bookId } = useParams<{ bookId: string }>();
-  return (
-    <RequireUuid value={bookId} fallback={PATHS.books}>
-      {children}
-    </RequireUuid>
-  );
 }
 
 function RequireChapterId({ children }: GuardProps): ReactNode {
@@ -99,21 +92,22 @@ export const routes: RouteObject[] = [
     element: <TmaLayoutRoute />,
     children: [
       { path: PATHS.home, element: <ChapterScreen /> },
-      { path: PATHS.books, element: <BooksScreen /> },
-      // Без экрана у самой книги — возврат к списку книг, а не пустая страница.
+      { path: PATHS.toc, element: <TocScreen /> },
+      // Прежние экраны «Книги» и «Главы» объединены в «Оглавление»: старые
+      // адреса, включая невалидные id, ведут на `/toc`.
+      {
+        path: LEGACY_PATHS.books,
+        element: <Navigate to={PATHS.books} replace />,
+      },
       {
         path: "/books/:bookId",
         element: <Navigate to={PATHS.books} replace />,
       },
       {
         path: "/books/:bookId/chapters",
-        element: (
-          <RequireBookId>
-            <ChaptersScreen />
-          </RequireBookId>
-        ),
+        element: <Navigate to={PATHS.books} replace />,
       },
-      { path: "/chapters", element: <Navigate to={PATHS.books} replace /> },
+      { path: "/chapters", element: <Navigate to={PATHS.toc} replace /> },
       {
         path: "/chapters/:chapterId",
         element: (
@@ -138,7 +132,7 @@ export const routes: RouteObject[] = [
           </RequireChapterId>
         ),
       },
-      { path: "/edits", element: <Navigate to={PATHS.books} replace /> },
+      { path: "/edits", element: <Navigate to={PATHS.toc} replace /> },
       {
         path: "/edits/:editId",
         element: (
@@ -149,7 +143,7 @@ export const routes: RouteObject[] = [
       },
       { path: PATHS.export, element: <ExportScreen /> },
       { path: PATHS.drafts, element: <DraftsScreen /> },
-      { path: "*", element: <Navigate to={PATHS.books} replace /> },
+      { path: "*", element: <Navigate to={PATHS.toc} replace /> },
     ],
   },
 ];

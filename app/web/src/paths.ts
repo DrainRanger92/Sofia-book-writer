@@ -1,15 +1,23 @@
 /**
- * Пути экранов мини-приложения (specs/003-tma/plan.md §5.1).
+ * Пути экранов мини-приложения (specs/003-tma/plan.md §5.1,
+ * specs/009-tma-prototype-redesign/plan.md §7.3).
  *
  * Отдельный модуль без React и экранов: и `routes.tsx`, и экраны берут пути
- * отсюда, поэтому ссылка «Главы» не создаёт циклический импорт
+ * отсюда, поэтому ссылки не создают циклический импорт
  * `screens → routes → screens`.
  */
 export const PATHS = {
   /** Основной экран «Глава» для активной главы из сессии (T-010). */
   home: "/",
-  books: "/books",
-  chapters: (bookId: string) => `/books/${bookId}/chapters`,
+  /** Единое «Оглавление»: книги и главы, карточки и формы (009/T-012). */
+  toc: "/toc",
+  /**
+   * Прежние имена путей оставлены как ссылки на «Оглавление»: экраны главы,
+   * диктовки, черновиков, правки и экспорта ведут к списку книг и глав, а
+   * старые адреса `/books` и `/books/:bookId/chapters` редиректят на `/toc`.
+   */
+  books: "/toc",
+  chapters: (_bookId: string) => "/toc",
   chapter: (chapterId: string) => `/chapters/${chapterId}`,
   dictate: (chapterId: string) => `/chapters/${chapterId}/dictate`,
   edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
@@ -19,6 +27,15 @@ export const PATHS = {
   editPreview: (editId: string) => `/edits/${editId}`,
   export: "/export",
   drafts: "/drafts",
+} as const;
+
+/**
+ * Прежние адреса экранов «Книги» и «Главы» (спека 003): маршруты `/books` и
+ * `/books/:bookId/chapters` оставлены для совместимости и редиректят на `/toc`.
+ */
+export const LEGACY_PATHS = {
+  books: "/books",
+  chapters: (bookId: string) => `/books/${bookId}/chapters`,
 } as const;
 
 /**
@@ -33,4 +50,4 @@ export function exportFromChapter(bookId: string, chapterId: string): string {
 }
 
 /** Родительский экран для невалидного id — ближайший объявленный маршрут. */
-export const FALLBACK_PATH = PATHS.books;
+export const FALLBACK_PATH = PATHS.toc;

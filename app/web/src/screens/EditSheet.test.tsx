@@ -101,6 +101,7 @@ function renderSheet(options: RenderSheetOptions): {
       { path: "/chapters/:chapterId/edit", element: screenElement },
       { path: "/edits/:editId", element: screenElement },
       { path: "/books", element: <p>Книги</p> },
+      { path: "/toc", element: <p>Оглавление</p> },
     ],
     {
       initialEntries: [

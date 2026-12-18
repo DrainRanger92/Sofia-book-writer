@@ -1971,3 +1971,47 @@ safe-area под sticky-шапкой, фильтр фокуса `BottomSheet`).
 циклов 24–29 (`routes.tsx`-комментарий, дубль конфига сессии, ослабленный
 undo-тест, `TmaLayoutContext`, id меню, инвалидация сессии, safe-area под
 sticky-шапкой, фильтр фокуса `BottomSheet`).
+
+## Цикл 31 (009 T-012: единое «Оглавление»): `ISSUES` 3 → фикс → `APPROVE` + 4
+
+Ревью №1 `session-ed331c14…`: **`ISSUES` + 3 замечания**, **4,35M / 44 шага /
+69 инструментов** (40 `bash`, 27 `read`, 1 `glob`, 1 `grep`, 0 правок, 0
+`web_fetch`, 0 проб среды; `npm run lint` зелёный, `vitest` — `EACCES`
+`.vite-temp`/`/tmp`, 0 прогонов). Дифф — 28 файлов `app/web/` (26 tracked /
++387/−3 361 + 2 untracked `screens/TocScreen.tsx` 1 313 строк и
+`screens/TocScreen.test.tsx` 3 108 строк на 4 421 строку = 92% вставок; `git
+add -N` снова не сделан, ревьюер читал untracked через `git status`/`wc`/
+`read`/`sed`). Замечания: (1) `putSessionActiveBook` при активации книги без
+загруженной структуры оставляет `activeChapter` прежней книги в `["session"]`
+— `BindingDrawer` и `/` получают чужую главу (новая тема «сброс/синхронизация
+сессии при активации без структуры»); (2) `refreshAfterBookDelete` чистит
+`["chapter", id]` только по загруженной `structure` — без неё кэши книги
+остаются (новая тема «чистка кэшей глав без структуры»); (3) мелочи: нет `404`
+в сценарии добавления главы, устаревший комментарий «экран „Книги“» в
+`api/books.ts` (повторы). Фикс `session-857beb5b…` — **3,59M / 30 шагов**:
+11 `edit` + 1 python, 2 целевых `vitest` красных (`isInvalidated` при
+`setQueryData`), затем 50 passed, `lint`, полный `npm test` 1 453 passed /
+14 skipped, `build`.
+
+Ревью №2 `session-0c19d71d…`: **`APPROVE` + 4 неблокирующих**, **5,35M / 46
+шагов / 67 инструментов** (60 `bash`, 7 `read`, 0 правок, 0 `web_fetch`, 0
+проб среды; `npm run lint` зелёный, `vitest` — `EACCES`, 0 прогонов).
+Замечания: (1) `app/AGENTS.md` всё ещё ссылается на прежние экраны «Книги»/
+«Главы» (дрейф после объединения в «Оглавление»); (2) `LEGACY_PATHS.chapters`
+объявлен, но `routes.tsx` использует литералы `/books/:bookId/chapters`; (3)
+`applyBookSelection` дважды обновляет кэш `books` (`putBooksResponse` и
+`putActivatedBook`); (4) побочный эффект `applyBookSelection` внутри
+`mutationFn` `openChapterMutation` (лучше в `onSuccess`). Новых тем 2
+(дрейф `AGENTS.md` после объединения; двойное обновление кэша/эффект в
+`mutationFn`), остальные — повторы (мёртвая константа, дрейф доков).
+
+Счётчик серии: **305 замечаний / 63 APPROVE-цикла** (было 301/62 после цикла
+30; ревью №2 — +4 замечания, `APPROVE`; ревью №1 — `ISSUES`, 3 пункта в счёт
+не входят). Источник — `session-0c19d71d…`, факты `153`–`154`. Адресат — T-018
+(доки) и следующая задача волны 009: обновить `AGENTS.md` под «Оглавление»,
+удалить или задействовать `LEGACY_PATHS.chapters`, убрать двойное обновление
+`books` и побочный эффект из `mutationFn`; прежние долги циклов 24–30
+(`EditScreen`/`EditPreviewScreen`, лимит `sofia.edit.scope.*`, `routes.tsx`-
+комментарий, дубль конфига сессии, ослабленный undo-тест, `TmaLayoutContext`,
+id меню, инвалидация сессии, safe-area под sticky-шапкой, фильтр фокуса
+`BottomSheet`).

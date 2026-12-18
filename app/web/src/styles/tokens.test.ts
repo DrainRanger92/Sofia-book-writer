@@ -930,6 +930,7 @@ describe("переиспользуемые компоненты дизайн-с�
       ".waveform__bar",
       ".tabs__tab:active:not(:disabled)",
       ".search-field__clear:active:not(:disabled)",
+      ".toc__chapters",
     ]) {
       expect(reduced, selector).toContain(selector);
     }
@@ -990,6 +991,35 @@ describe("вёрстка экранов «Книги», «Главы», «Гла
       expect(ruleBody(COMPONENTS, button)).toMatch(/flex:\s*1 1 auto/);
       expect(ruleBody(COMPONENTS, deleteButton)).toMatch(/flex:\s*0 0 auto/);
     }
+  });
+
+  it("оформляет единое «Оглавление» и переносит длинные названия и группы действий", () => {
+    for (const selector of [
+      ".toc",
+      ".toc__book-head",
+      ".toc__book-main",
+      ".book__meta",
+      ".toc__chapters",
+      ".toc__form",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(/min-width:\s*0/);
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /overflow-wrap:\s*anywhere/,
+      );
+    }
+    expect(ruleBody(COMPONENTS, ".toc__book-head")).toMatch(
+      /flex-wrap:\s*wrap/,
+    );
+    expect(ruleBody(COMPONENTS, ".toc__chapters")).toMatch(
+      /display:\s*flex/,
+    );
+    const formActions = ruleBody(COMPONENTS, ".toc__form-actions");
+    expect(formActions).toMatch(/display:\s*flex/);
+    expect(formActions).toMatch(/flex-wrap:\s*wrap/);
+    expect(formActions).toMatch(/min-width:\s*0/);
+    expect(ruleBody(COMPONENTS, ".toc__form-actions > .button")).toMatch(
+      /flex:\s*1 1 auto/,
+    );
   });
 
   it("оформляет инлайн-подтверждение удаления в едином стиле", () => {

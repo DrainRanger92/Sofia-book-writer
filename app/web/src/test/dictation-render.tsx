@@ -53,6 +53,7 @@ export function renderDictation(options: RenderDictationOptions): TelegramContex
               />
               <Route path="/chapters/:chapterId" element={<p>Экран главы</p>} />
               <Route path="/books" element={<p>Книги</p>} />
+              <Route path="/toc" element={<p>Оглавление</p>} />
             </Routes>
           </MemoryRouter>
         </QueryClientProvider>

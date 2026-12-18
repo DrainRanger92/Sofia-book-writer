@@ -219,7 +219,7 @@ describe("e2e TMA: удаление книги", () => {
     const remaining = rowOf(OTHER_BOOK_TITLE);
     expect(within(remaining).queryByText("Активная")).toBeNull();
     expect(
-      within(remaining).getByRole("button", { name: /Сделать активной/u }),
+      within(remaining).getByRole("button", { name: /^Выбрать/u }),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(
@@ -394,7 +394,9 @@ describe("e2e TMA: удаление книги", () => {
     await waitFor(() => {
       expect(screen.queryByText("Удалить?")).toBeNull();
     });
-    expect(screenMain().getByText("Книга Бориса")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screenMain().getByText("Книга Бориса")).toBeInTheDocument();
+    });
     expect(deleteRequests(bobObserved.requests)).toEqual([
       { method: "DELETE", path: `/api/books/${aliceBook.id}`, status: 404 },
     ]);
@@ -443,7 +445,6 @@ describe("e2e TMA: удаление главы", () => {
       within(rowOf(CHAPTER_TITLE)).getByText("Активная"),
     ).toBeInTheDocument();
     view.queryClient.setQueryData(queryKeys.chapter(chapterId), { chapter: {} });
-    view.queryClient.setQueryData(queryKeys.books, { books: [], activeBookId: null });
     view.queryClient.setQueryData(dictationTextsQueryKey, { items: [] });
 
     await user.click(
@@ -481,7 +482,6 @@ describe("e2e TMA: удаление главы", () => {
           }),
         ],
       });
-      expect(view.queryClient.getQueryState(queryKeys.books)?.isInvalidated).toBe(true);
       expect(
         view.queryClient.getQueryState(dictationTextsQueryKey)?.isInvalidated,
       ).toBe(true);
@@ -490,6 +490,16 @@ describe("e2e TMA: удаление главы", () => {
     expect(
       requests.slice(deleteIndex + 1).some((entry) => entry.path.includes(chapterId)),
     ).toBe(false);
+    expect(
+      requests
+        .slice(deleteIndex + 1)
+        .some(
+          (entry) =>
+            entry.method === "GET" &&
+            entry.path === "/api/books" &&
+            entry.status === 200,
+        ),
+    ).toBe(true);
 
     // Удаление последней главы показывает пустое состояние книги.
     await user.click(

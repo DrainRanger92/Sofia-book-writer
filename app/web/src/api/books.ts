@@ -2,10 +2,14 @@
  * API книг мини-приложения (specs/003-tma/plan.md §4.2, §5.2).
  *
  * Тонкая обёртка над `ApiClient`: пути и обязательный `Idempotency-Key` живут
- * здесь, а экран «Книги» не собирает URL и заголовки вручную. Типы запросов и
+ * здесь, а экраны не собирают URL и заголовки вручную. Типы запросов и
  * ответов берутся из общих контрактов (`import type`, без серверного кода).
  */
-import type { BookResponse, BooksResponse } from "@contracts";
+import type {
+  BookResponse,
+  BooksResponse,
+  RenameBookResponse,
+} from "@contracts";
 import {
   IDEMPOTENCY_HEADER,
   type ApiClient,
@@ -36,6 +40,15 @@ export interface BooksApi {
   /** `POST /api/books/:bookId/activate`: выбирает книгу владельца. */
   activate(bookId: string, options?: RequestOptions): Promise<BookResponse>;
   /**
+   * `PATCH /api/books/:bookId`: переименование книги владельца; `Idempotency-Key`
+   * не нужен, повтор с тем же названием идемпотентен.
+   */
+  rename(
+    bookId: string,
+    title: string,
+    options?: RequestOptions,
+  ): Promise<RenameBookResponse>;
+  /**
    * `DELETE /api/books/:bookId`: удаляет книгу владельца (`204` без тела).
    * `Idempotency-Key` не нужен: повтор и чужой id дают одинаковый `404`.
    */
@@ -56,6 +69,8 @@ export function createBooksApi(client: ApiClient): BooksApi {
       ),
     activate: (bookId, options = {}) =>
       client.post<BookResponse>(bookActivatePath(bookId), undefined, options),
+    rename: (bookId, title, options = {}) =>
+      client.patch<RenameBookResponse>(bookPath(bookId), { title }, options),
     remove: (bookId, options = {}) =>
       client.delete<void>(bookPath(bookId), options),
   };

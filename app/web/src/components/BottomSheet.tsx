@@ -10,6 +10,8 @@ export interface BottomSheetProps {
   titleId?: string | undefined;
   closeLabel?: string | undefined;
   className?: string | undefined;
+  /** Поле/кнопка, на которое перевести фокус при открытии (например, поле формы). */
+  initialFocusRef?: { readonly current: HTMLElement | null } | undefined;
 }
 
 const FOCUSABLE_SELECTOR = [
@@ -42,6 +44,7 @@ export function BottomSheet({
   titleId,
   closeLabel = "Закрыть",
   className,
+  initialFocusRef,
 }: BottomSheetProps): ReactNode {
   const generatedId = useId();
   const headingId = titleId ?? `${generatedId}-title`;
@@ -65,7 +68,11 @@ export function BottomSheet({
 
     const panel = panelRef.current;
     if (panel) {
-      const initial = focusableWithin(panel)[0] ?? panel;
+      const preferred = initialFocusRef?.current;
+      const initial =
+        preferred && panel.contains(preferred)
+          ? preferred
+          : (focusableWithin(panel)[0] ?? panel);
       initial.focus();
     }
 

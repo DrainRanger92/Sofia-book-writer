@@ -185,7 +185,7 @@ describe("экран «Предпросмотр правки»: данные", (
     expect(screen.getByText("Правка не выбрана")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Выбрать книгу" })).toHaveAttribute(
       "href",
-      "/books",
+      "/toc",
     );
     expect(server.calls).toHaveLength(0);
   });
@@ -266,7 +266,7 @@ describe("экран «Предпросмотр правки»: решение",
     await user.click(await screen.findByRole("button", { name: "Отменить" }));
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/books");
+      expect(router.state.location.pathname).toBe("/toc");
     });
     expect(server.chapters[0]?.text).toBe(firstText);
   });

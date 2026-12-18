@@ -18,8 +18,8 @@ const EDIT_ID = "33333333-3333-4333-8333-333333333333";
 
 /**
  * Фейковый API: пустой список книг, пустая структура главам и текст одной главы,
- * сеть не используется. Ответ зависит от пути, поэтому экраны «Главы» и «Глава»
- * получают валидные данные, а не список книг.
+ * сеть не используется. Ответ зависит от пути, поэтому «Оглавление» и
+ * «Глава» получают валидные данные, а не пустоту.
  */
 const fakeClient = (textItems: unknown[] = []): ApiClient =>
   new ApiClient({
@@ -121,8 +121,10 @@ async function open(
 
 const expectRedirect = async (path: string): Promise<void> => {
   const router = await open(path);
-  await waitFor(() => expect(router.state.location.pathname).toBe(PATHS.books));
-  expect(await screen.findByRole("heading", { level: 1, name: "Книги" })).toBeInTheDocument();
+  await waitFor(() => expect(router.state.location.pathname).toBe(PATHS.toc));
+  expect(
+    await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
+  ).toBeInTheDocument();
 };
 
 describe("маршруты мини-приложения", () => {
@@ -132,7 +134,9 @@ describe("маршруты мини-приложения", () => {
     });
     for (const path of [
       "/",
+      "/toc",
       "/books",
+      "/books/:bookId",
       "/books/:bookId/chapters",
       "/chapters/:chapterId",
       "/chapters/:chapterId/dictate",
@@ -146,7 +150,7 @@ describe("маршруты мини-приложения", () => {
     }
   });
 
-  it("неизвестный маршрут ведёт на /books", async () => {
+  it("неизвестный маршрут ведёт в «Оглавление»", async () => {
     await expectRedirect("/unknown/screen");
   });
 
@@ -160,13 +164,13 @@ describe("маршруты мини-приложения", () => {
     expect(screen.getByText("Позиция 1 · 2 слова")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Все главы →" })).toHaveAttribute(
       "href",
-      PATHS.chapters(BOOK_ID),
+      PATHS.toc,
     );
     // Корневой экран — основной: кнопки возврата у него нет.
     expect(screen.queryByRole("link", { name: /Назад/u })).toBeNull();
   });
 
-  it("неполные пути ведут на /books", async () => {
+  it("неполные пути ведут в «Оглавление»", async () => {
     await expectRedirect("/chapters");
     await expectRedirect("/edits");
   });
@@ -193,14 +197,22 @@ describe("маршруты мини-приложения", () => {
     }
   });
 
-  it("открывает экран «Главы» с возвратом к книгам", async () => {
-    await open(PATHS.chapters(BOOK_ID));
-    expect(await screen.findByRole("heading", { level: 1, name: "Главы" })).toBeInTheDocument();
-    expect(await screen.findByText("Тестовая книга")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Назад к книгам" })).toHaveAttribute(
-      "href",
-      PATHS.books,
-    );
+  it("старые /books и /books/:bookId/chapters редиректят на /toc", async () => {
+    for (const path of [
+      "/books",
+      `/books/${BOOK_ID}`,
+      `/books/${BOOK_ID}/chapters`,
+      "/books/not-a-uuid/chapters",
+    ]) {
+      const router = await open(path);
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(PATHS.toc);
+      });
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
+      ).toBeInTheDocument();
+      cleanup();
+    }
   });
 
   it("открывает экран «Глава» с возвратом к главам книги", async () => {
@@ -212,7 +224,7 @@ describe("маршруты мини-приложения", () => {
     expect(screen.getByText("Тестовая книга")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Назад к главам книги" })).toHaveAttribute(
       "href",
-      PATHS.chapters(BOOK_ID),
+      PATHS.toc,
     );
   });
 
@@ -335,9 +347,9 @@ describe("маршруты мини-приложения", () => {
 
   it("оборачивает экраны оболочкой TMA и открывает меню-переплёт со счётчиком черновиков", async () => {
     const user = userEvent.setup();
-    const router = await open(PATHS.books, fakeClient([{ id: "1" }, { id: "2" }, { id: "3" }]));
+    const router = await open(PATHS.toc, fakeClient([{ id: "1" }, { id: "2" }, { id: "3" }]));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("Тихая книга")).toHaveClass(
       "tma-header__book",
@@ -364,6 +376,10 @@ describe("маршруты мини-приложения", () => {
       "aria-current",
       "page",
     );
+    expect(within(dialog).getByRole("link", { name: "Оглавление" })).toHaveAttribute(
+      "href",
+      PATHS.toc,
+    );
     expect(within(dialog).getByRole("link", { name: "Экспорт" })).toHaveAttribute(
       "href",
       PATHS.export,
@@ -374,14 +390,15 @@ describe("маршруты мини-приложения", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(menu).toHaveAttribute("aria-expanded", "false");
-    expect(router.state.location.pathname).toBe(PATHS.books);
+    expect(router.state.location.pathname).toBe(PATHS.toc);
   });
 
   it("не выводит initData в DOM на старых маршрутах", async () => {
     for (const path of [
       PATHS.home,
-      PATHS.books,
-      PATHS.chapters(BOOK_ID),
+      PATHS.toc,
+      "/books",
+      `/books/${BOOK_ID}/chapters`,
       PATHS.chapter(CHAPTER_ID),
       PATHS.dictate(CHAPTER_ID),
       PATHS.edit(CHAPTER_ID),

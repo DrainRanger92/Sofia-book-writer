@@ -966,6 +966,74 @@ textarea.field__control {
   flex: 1 1 auto;
 }
 
+/* Единое «Оглавление»: книги с главами, формы в шторке и перенос длинных
+   названий/групп действий на узких экранах 320–430 px. */
+.toc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toc__book-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toc__book-main {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.book__meta {
+  margin: 0;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+}
+
+.toc__chapters {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.toc__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toc__form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.toc__form-actions > .button {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
 /* Экран «Книги»: форма создания и список владельца. */
 .books {
   display: flex;
@@ -2428,6 +2496,7 @@ textarea.field__control {
 .chapters__form,
 .books__list,
 .chapters__list,
+.toc__chapters,
 .drafts__list {
   animation: enter-up var(--transition-base) var(--ease-standard) both;
 }
@@ -2844,6 +2913,7 @@ textarea.field__control {
   .chapters__form,
   .books__list,
   .chapters__list,
+  .toc__chapters,
   .drafts__list,
   .toast,
   .sheet__panel,

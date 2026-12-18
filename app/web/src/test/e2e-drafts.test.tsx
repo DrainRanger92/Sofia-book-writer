@@ -261,7 +261,7 @@ describe("e2e TMA: черновики голосовой диктовки", () =
       initialEntries: [PATHS.chapters(bookId)],
     });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Главы" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     // Дожидаемся структуры в кэше: иначе переход отменит запрос и проверять
     // обновление кэша структуры будет нечего.

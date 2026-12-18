@@ -78,6 +78,7 @@ export function renderEdit(options: RenderEditOptions): RenderedEdit {
       { path: "/edits/:editId", element: <EditPreviewScreen /> },
       { path: "/chapters/:chapterId", element: <p>Экран главы</p> },
       { path: "/books", element: <p>Книги</p> },
+      { path: "/toc", element: <p>Оглавление</p> },
     ],
     telegram,
   );
@@ -95,6 +96,7 @@ export function renderPreview(options: RenderEditOptions): RenderedEdit {
       { path: "/chapters/:chapterId", element: <ChapterScreen /> },
       { path: "/chapters/:chapterId/edit", element: <p>Экран правки</p> },
       { path: "/books", element: <p>Книги</p> },
+      { path: "/toc", element: <p>Оглавление</p> },
     ],
     telegram,
   );

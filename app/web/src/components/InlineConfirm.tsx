@@ -12,6 +12,8 @@ export interface InlineConfirmProps {
   pending?: boolean | undefined;
   className?: string | undefined;
   ariaLabel?: string | undefined;
+  /** Доп. класс вопроса: сохраняет прежние селекторы `book__confirm-text`/`chapter__confirm-text`. */
+  questionClassName?: string | undefined;
 }
 
 /**
@@ -27,13 +29,17 @@ export function InlineConfirm({
   pending = false,
   className,
   ariaLabel,
+  questionClassName,
 }: InlineConfirmProps): ReactNode {
   const classes = ["inline-confirm", className ?? ""]
     .filter((value) => value !== "")
     .join(" ");
+  const questionClasses = ["inline-confirm__question", questionClassName ?? ""]
+    .filter((value) => value !== "")
+    .join(" ");
   return (
     <div className={classes} role="group" aria-label={ariaLabel ?? question}>
-      <p className="inline-confirm__question">{question}</p>
+      <p className={questionClasses}>{question}</p>
       <div className="inline-confirm__actions">
         <Button variant="danger" onClick={onConfirm} loading={pending}>
           {confirmLabel}

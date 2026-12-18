@@ -270,7 +270,7 @@ function renderWithQueryClient(
             <Routes>
               <Route path="/chapters/:chapterId" element={<ChapterScreen />} />
               <Route path="/" element={<ChapterScreen />} />
-              <Route path="/books" element={<p>Книги</p>} />
+              <Route path="/toc" element={<p>Оглавление</p>} />
             </Routes>
           </MemoryRouter>
         </QueryClientProvider>
@@ -342,7 +342,7 @@ describe("экран «Глава»: чтение", () => {
     // Действия и ссылки ведут на свои экраны (T-014, T-015, T-016).
     expect(screen.getByRole("link", { name: "Все главы →" })).toHaveAttribute(
       "href",
-      `/books/${BOOK_ID}/chapters`,
+      `/toc`,
     );
     expect(screen.getByRole("link", { name: "Правка главы" })).toHaveAttribute(
       "href",
@@ -481,7 +481,7 @@ describe("экран «Глава»: чтение", () => {
     );
     const allChapters = screen.getByRole("link", { name: "Все главы →" });
     expect(allChapters).toHaveClass("chapter-view__all");
-    expect(allChapters).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
+    expect(allChapters).toHaveAttribute("href", `/toc`);
 
     expect(screen.getByText("Нажмите на абзац, чтобы поправить текст")).toHaveClass(
       "chapter-view__hint",
@@ -549,7 +549,7 @@ describe("экран «Глава»: чтение", () => {
       ).toBeInTheDocument();
       expect(screen.getByRole("link", { name: "Оглавление" })).toHaveAttribute(
         "href",
-        "/books",
+        "/toc",
       );
       expect(document.querySelector(".chapter-view__text")).toBeNull();
       // Главу не запрашиваем, пока активной главы нет.
@@ -581,7 +581,7 @@ describe("экран «Глава»: чтение", () => {
     expect(screen.getByText("Повесть")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Назад к главам книги" }),
-    ).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
+    ).toHaveAttribute("href", `/toc`);
   });
 });
 
@@ -720,15 +720,15 @@ describe("экран «Глава»: возврат", () => {
     ).toBeInTheDocument();
     expect(telegram.isBackVisible()).toBe(true);
     const link = screen.getByRole("link", { name: "Назад к главам книги" });
-    expect(link).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
+    expect(link).toHaveAttribute("href", `/toc`);
 
     await user.click(link);
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe(`/books/${BOOK_ID}/chapters`);
+      expect(window.location.pathname).toBe(`/toc`);
     });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Главы" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
 
     // Telegram BackButton — тот же адрес, что у ссылки.
@@ -749,10 +749,10 @@ describe("экран «Глава»: возврат", () => {
     });
 
     await waitFor(() => {
-      expect(window.location.pathname).toBe(`/books/${BOOK_ID}/chapters`);
+      expect(window.location.pathname).toBe(`/toc`);
     });
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Главы" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
   });
 });

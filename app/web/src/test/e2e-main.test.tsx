@@ -66,7 +66,7 @@ describe("e2e TMA: открытие мини-приложения и initData", 
 
     const valid = renderAppHook(aliceClient, fakeTelegram(aliceInitData));
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     expect(
       await screen.findByText("У вас пока нет книг"),
@@ -104,7 +104,7 @@ function renderAppHook(
   telegram: ReturnType<typeof fakeTelegram>,
 ): RenderResult {
   // Основной экран `/` теперь «Глава»; сценарий открывает TMA со списка книг.
-  window.history.replaceState({}, "", "/books");
+  window.history.replaceState({}, "", "/toc");
   return render(<App telegram={telegram} client={client} />);
 }
 
@@ -114,40 +114,59 @@ describe("e2e TMA: основной путь автора через шесть 
     const user = userEvent.setup();
     const view = openTma({ fixture: f });
 
-    // --- Экран «Книги»: TMA открывается с валидным initData.
+    // --- Единое «Оглавление»: TMA открывается с валидным initData.
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("У вас пока нет книг")).toBeInTheDocument();
 
-    await user.type(screen.getByLabelText("Название книги"), BOOK_TITLE);
-    await user.click(screen.getByRole("button", { name: "Создать" }));
-    const bookRow = await screenMain().findByText(BOOK_TITLE);
-    expect(within(bookRow.closest("li") as HTMLElement).getByText("Активная")).toBeInTheDocument();
-
-    // --- Экран «Главы»: три главы, активной становится последняя.
-    await user.click(
-      within(bookRow.closest("li") as HTMLElement).getByRole("link", {
-        name: /Главы/u,
-      }),
+    await user.click(screen.getByRole("button", { name: "Новая книга" }));
+    const newBookDialog = await screen.findByRole("dialog", {
+      name: "Новая книга",
+    });
+    await user.type(
+      within(newBookDialog).getByLabelText("Название книги"),
+      BOOK_TITLE,
     );
-    expect(
-      await screen.findByRole("heading", { level: 1, name: "Главы" }),
-    ).toBeInTheDocument();
+    await user.click(
+      within(newBookDialog).getByRole("button", { name: "Создать" }),
+    );
+    const bookRow = await screenMain().findByText(BOOK_TITLE);
+    const bookCard = bookRow.closest("li") as HTMLElement;
+    expect(bookCard.querySelector(".book__badge")).toHaveTextContent("Активная");
+
+    // --- Главы книги в карточке: три главы, активной становится последняя.
     for (const title of CHAPTER_TITLES) {
-      await screen.findByLabelText("Название главы");
-      await user.type(screen.getByLabelText("Название главы"), title);
-      await user.click(screen.getByRole("button", { name: "Добавить главу" }));
-      await screen.findByText(title);
+      await user.click(
+        await within(bookCard).findByRole("button", {
+          name: /^Добавить главу/u,
+        }),
+      );
+      const chapterDialog = await screen.findByRole("dialog", {
+        name: "Добавить главу",
+      });
+      await user.type(
+        within(chapterDialog).getByLabelText("Название главы"),
+        title,
+      );
+      await user.click(
+        within(chapterDialog).getByRole("button", { name: "Добавить главу" }),
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      await screenMain().findByText(title);
     }
-    expect(screen.getByText("Глав: 3 · Всего: 0 слов")).toBeInTheDocument();
-    const finaleRow = screen.getByText("Финал").closest("li") as HTMLElement;
+    expect(
+      await within(bookCard).findByText("Глав: 3 · Всего: 0 слов"),
+    ).toBeInTheDocument();
+    const finaleRow = screenMain().getByText("Финал").closest("li") as HTMLElement;
     expect(within(finaleRow).getByText("Активная")).toBeInTheDocument();
 
     // Переключение активной главы: активной становится «Начало».
-    const firstRow = screen.getByText("Начало").closest("li") as HTMLElement;
+    const firstRow = screenMain().getByText("Начало").closest("li") as HTMLElement;
     await user.click(
-      within(firstRow).getByRole("button", { name: /Сделать активной/u }),
+      within(firstRow).getByRole("button", { name: /^Сделать активной/u }),
     );
     await waitFor(() => {
       expect(within(firstRow).getByText("Активная")).toBeInTheDocument();
@@ -155,7 +174,7 @@ describe("e2e TMA: основной путь автора через шесть 
     expect(within(finaleRow).queryByText("Активная")).toBeNull();
 
     // --- Экран «Глава»: полный текст и действия.
-    await user.click(within(firstRow).getByRole("link", { name: /Открыть/u }));
+    await user.click(within(firstRow).getByRole("button", { name: /^Открыть/u }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "Глава" }),
     ).toBeInTheDocument();
@@ -298,8 +317,17 @@ describe("e2e TMA: основной путь автора через шесть 
 
     // Пустая книга: файл не создаётся, TMA показывает сообщение.
     await view.router.navigate(PATHS.books);
-    await user.type(await screen.findByLabelText("Название книги"), EMPTY_BOOK_TITLE);
-    await user.click(screen.getByRole("button", { name: "Создать" }));
+    await user.click(await screen.findByRole("button", { name: "Новая книга" }));
+    const emptyBookDialog = await screen.findByRole("dialog", {
+      name: "Новая книга",
+    });
+    await user.type(
+      within(emptyBookDialog).getByLabelText("Название книги"),
+      EMPTY_BOOK_TITLE,
+    );
+    await user.click(
+      within(emptyBookDialog).getByRole("button", { name: "Создать" }),
+    );
     expect(await screenMain().findByText(EMPTY_BOOK_TITLE)).toBeInTheDocument();
     await view.router.navigate(PATHS.export);
     await user.click(await screen.findByRole("radio", { name: "Markdown" }));
@@ -309,15 +337,15 @@ describe("e2e TMA: основной путь автора через шесть 
 
     // Переключение активной книги возвращает выбор на «Роман о Софии».
     await view.router.navigate(PATHS.books);
-    await screen.findByRole("heading", { level: 1, name: "Книги" });
+    await screen.findByRole("heading", { level: 1, name: "Оглавление" });
     const firstBookRow = (await screenMain().findByText(BOOK_TITLE)).closest(
       "li",
     ) as HTMLElement;
     await user.click(
-      within(firstBookRow).getByRole("button", { name: /Сделать активной/u }),
+      within(firstBookRow).getByRole("button", { name: /^Выбрать/u }),
     );
     await waitFor(() => {
-      expect(within(firstBookRow).getByText("Активная")).toBeInTheDocument();
+      expect(firstBookRow.querySelector(".book__badge")).not.toBeNull();
     });
     const booksAfterSwitch = await f.aliceClient.get<BooksResponse>("/api/books");
     expect(

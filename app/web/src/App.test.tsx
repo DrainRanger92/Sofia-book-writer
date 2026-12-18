@@ -35,8 +35,8 @@ const requestUrl = (call: readonly unknown[] | undefined): string =>
   String(call?.[0] ?? "");
 
 describe("App: корень приложения", () => {
-  it("открывает книги, запрашивает сессию, показывает шапку и переключает лампу без сети", async () => {
-    window.history.replaceState({}, "", "/books");
+  it("открывает «Оглавление», запрашивает сессию, показывает шапку и переключает лампу без сети", async () => {
+    window.history.replaceState({}, "", "/toc");
     const telegram = fakeContext(TEST_INIT_DATA);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -50,7 +50,7 @@ describe("App: корень приложения", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     expect(telegram.ready).toHaveBeenCalledTimes(1);
     expect(telegram.expand).toHaveBeenCalledTimes(1);
@@ -97,7 +97,7 @@ describe("App: корень приложения", () => {
   });
 
   it("при ошибке сессии показывает фолбэк «София» и не ломает экран", async () => {
-    window.history.replaceState({}, "", "/books");
+    window.history.replaceState({}, "", "/toc");
     const telegram = fakeContext(TEST_INIT_DATA);
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
@@ -114,14 +114,14 @@ describe("App: корень приложения", () => {
     );
 
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("София")).toHaveClass("tma-header__book");
     expect(screen.getByRole("button", { name: "Открыть меню блокнота" })).toBeInTheDocument();
   });
 
   it("без initData не запрашивает данные и сразу просит открыть из бота", async () => {
-    window.history.replaceState({}, "", "/books");
+    window.history.replaceState({}, "", "/toc");
     const telegram = fakeContext("");
     const fetchMock = vi.fn<typeof fetch>();
 

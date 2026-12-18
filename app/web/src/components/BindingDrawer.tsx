@@ -63,7 +63,7 @@ interface DrawerLink {
  * Выдвижное меню-переплёт (T-009): `role="dialog"`, `aria-modal="true"`,
  * `aria-label="Навигация по блокноту"`.
  *
- * Содержит разделы «Глава» (активная глава или `/books`), «Черновики» со
+ * Содержит разделы «Глава» (активная глава или `/toc`), «Черновики» со
  * счётчиком, «Оглавление» и «Экспорт». Закрывается выбором раздела, кликом по
  * фону, кнопкой закрытия и Escape; удерживает фокус внутри, возвращает его на
  * кнопку меню и в закрытом состоянии не попадает в дерево доступности.
@@ -148,11 +148,11 @@ export function BindingDrawer({
   const chapterHref =
     typeof activeChapterId === "string" && activeChapterId.trim() !== ""
       ? PATHS.chapter(activeChapterId)
-      : PATHS.books;
+      : PATHS.toc;
   const links: DrawerLink[] = [
     { section: "chapter", label: "Глава", href: chapterHref, icon: "book" },
     { section: "drafts", label: "Черновики", href: PATHS.drafts, icon: "drafts" },
-    { section: "toc", label: "Оглавление", href: PATHS.books, icon: "toc" },
+    { section: "toc", label: "Оглавление", href: PATHS.toc, icon: "toc" },
     { section: "export", label: "Экспорт", href: PATHS.export, icon: "export" },
   ];
   const hasCount = typeof draftsCount === "number" && Number.isFinite(draftsCount);

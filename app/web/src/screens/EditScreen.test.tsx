@@ -468,7 +468,7 @@ describe("экран «Правка главы»: активация и ошиб
     expect(screen.getByText("Глава не выбрана")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Выбрать книгу" })).toHaveAttribute(
       "href",
-      "/books",
+      "/toc",
     );
     expect(server.calls).toHaveLength(0);
   });

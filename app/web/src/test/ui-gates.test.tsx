@@ -1,8 +1,9 @@
 /**
  * UI-гейты мини-приложения (T-018).
  *
- * - семь пользовательских экранов (у T-015 два маршрута — «Правка» и
- *   «Предпросмотр правки») объявлены и покрыты компонентными тестами;
+ * - шесть пользовательских экранов (у T-015 два маршрута — «Правка» и
+ *   «Предпросмотр правки»; «Книги» и «Главы» объединены в «Оглавление»)
+ *   объявлены и покрыты компонентными тестами;
  * - названия `it` в тестах экранов закрепляют состояния loading/empty/error/
  *   pending и русские тексты: поведение проверяется в самих компонентных
  *   тестах, а гейт не даёт потерять сценарий при переписывании файла и не
@@ -52,30 +53,23 @@ interface ScreenGate {
   readonly states: readonly string[];
 }
 
-/** Семь экранов мини-приложения и их компонентные тесты. */
+/** Шесть экранов мини-приложения и их компонентные тесты. */
 const SCREENS: readonly ScreenGate[] = [
   {
-    name: "Книги",
-    components: [{ module: "screens/BooksScreen.tsx", component: "BooksScreen" }],
-    tests: ["screens/BooksScreen.test.tsx"],
+    name: "Оглавление",
+    components: [{ module: "screens/TocScreen.tsx", component: "TocScreen" }],
+    tests: ["screens/TocScreen.test.tsx"],
     states: [
       "загружает GET /api/books",
       "пустой список",
       "ошибка сети показывает повтор",
       "блокирует кнопку на время запроса",
+      "название книги, главы по порядку",
       "выделяет активную книгу",
-    ],
-  },
-  {
-    name: "Главы",
-    components: [{ module: "screens/ChaptersScreen.tsx", component: "ChaptersScreen" }],
-    tests: ["screens/ChaptersScreen.test.tsx"],
-    states: [
-      "показывает название книги, главы по порядку",
+      "активную главу",
       "пустая книга",
-      "ошибка сети показывает повтор",
-      "блокирует кнопку",
-      "выделяет активную главу",
+      "блокирует кнопки",
+      "ошибка загрузки глав",
     ],
   },
   {
@@ -180,9 +174,9 @@ function testTitles(path: string): string[] {
   return testCases(readSource(path)).map((test) => test.title);
 }
 
-describe("семь экранов: компонентные тесты и состояния", () => {
+describe("шесть экранов: компонентные тесты и состояния", () => {
   it("каждый экран объявлен и покрыт компонентным тестом", () => {
-    expect(SCREENS).toHaveLength(7);
+    expect(SCREENS).toHaveLength(6);
 
     for (const screen of SCREENS) {
       for (const component of screen.components) {
@@ -237,8 +231,9 @@ describe("initData не утекает в DOM и консоль", () => {
 
   const ROUTES: ReadonlyArray<{ name: string; path: string }> = [
     { name: "Глава (основной экран)", path: PATHS.home },
-    { name: "Книги", path: PATHS.books },
-    { name: "Главы", path: PATHS.chapters(BOOK_ID) },
+    { name: "Оглавление", path: PATHS.toc },
+    { name: "Старые книги (редирект)", path: "/books" },
+    { name: "Старые главы (редирект)", path: `/books/${BOOK_ID}/chapters` },
     { name: "Глава", path: PATHS.chapter(CHAPTER_ID) },
     { name: "Диктовка", path: PATHS.dictate(CHAPTER_ID) },
     { name: "Правка", path: PATHS.edit(CHAPTER_ID) },

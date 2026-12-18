@@ -102,14 +102,14 @@ describe("BindingDrawer: меню-переплёт", () => {
     expect(within(drafts).getByText("3")).toHaveClass("binding-drawer__count");
 
     const toc = within(dialog).getByRole("link", { name: "Оглавление" });
-    expect(toc).toHaveAttribute("href", "/books");
+    expect(toc).toHaveAttribute("href", "/toc");
     expect(toc).not.toHaveAttribute("aria-current");
     const exportLink = within(dialog).getByRole("link", { name: "Экспорт" });
     expect(exportLink).toHaveAttribute("href", "/export");
     expect(exportLink).not.toHaveAttribute("aria-current");
   });
 
-  it("без активной главы ведёт раздел «Глава» на /books и подсвечивает «Оглавление»", async () => {
+  it("без активной главы ведёт раздел «Глава» на /toc и подсвечивает «Оглавление»", async () => {
     const user = userEvent.setup();
     render(
       <DrawerHarness
@@ -121,7 +121,7 @@ describe("BindingDrawer: меню-переплёт", () => {
     );
 
     const chapter = within(drawer()).getByRole("link", { name: "Глава" });
-    expect(chapter).toHaveAttribute("href", "/books");
+    expect(chapter).toHaveAttribute("href", "/toc");
     const toc = within(drawer()).getByRole("link", { name: "Оглавление" });
     expect(toc).toHaveAttribute("aria-current", "page");
     expect(toc).toHaveClass("binding-drawer__link--active");
