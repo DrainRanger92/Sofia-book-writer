@@ -827,6 +827,144 @@ describe("вёрстка экранов «Черновики», «Правка»
   });
 });
 
+describe("переходы, микро-анимации и reduced-motion", () => {
+  it("плавно показывает экран, карточки и списки за ≤250 ms", () => {
+    expect(LIGHT_VARS["--motion-enter-y"]).toBeDefined();
+    expect(LIGHT_VARS["--motion-press-scale"]).toBeDefined();
+    const baseDuration = LIGHT_VARS["--transition-base"];
+    expect(baseDuration).toMatch(/^\d+ms$/u);
+    const durationMs = Number.parseInt(baseDuration ?? "", 10);
+    expect(durationMs).toBeGreaterThan(0);
+    expect(durationMs).toBeLessThanOrEqual(250);
+
+    const css = stripComments(COMPONENTS);
+    expect(css).toMatch(
+      /@keyframes enter-up\s*\{\s*from\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateY\(var\(--motion-enter-y\)\);[^}]*\}\s*to\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*none;[^}]*\}/su,
+    );
+    expect(css).not.toMatch(/animation-delay\s*:/u);
+
+    const entryRules = cssRules(COMPONENTS).filter((rule) =>
+      /animation:\s*enter-up\b/u.test(rule.body),
+    );
+    const animatedSelectors = entryRules.flatMap(selectorsOf);
+    for (const selector of [
+      ".screen",
+      ".card",
+      ".book",
+      ".chapter",
+      ".drafts__card",
+      ".state",
+      ".books__list",
+      ".chapters__list",
+      ".drafts__list",
+    ]) {
+      expect(animatedSelectors, `нет появления для ${selector}`).toContain(
+        selector,
+      );
+    }
+    for (const rule of entryRules) {
+      expect(rule.body).toMatch(
+        /animation:\s*enter-up var\(--transition-base\) var\(--ease-standard\)/u,
+      );
+    }
+  });
+
+  it("добавляет отклик нажатия, переходы вкладок/полей/тостов и раскрытие details", () => {
+    expect(ruleBody(COMPONENTS, ".button:active:not(:disabled)")).toMatch(
+      /transform:\s*translateY\([^)]*\)\s*scale\(var\(--motion-press-scale\)\)/u,
+    );
+    expect(ruleBody(COMPONENTS, ".header__back:active")).toMatch(
+      /transform:\s*translateY\([^)]*\)\s*scale\(var\(--motion-press-scale\)\)/u,
+    );
+    expect(
+      ruleBody(COMPONENTS, ".dictation__tab:active:not(:disabled)"),
+    ).toMatch(/transform:\s*scale\(var\(--motion-press-scale\)\)/u);
+    expect(ruleBody(COMPONENTS, ".edit__tab:active:not(:disabled)")).toMatch(
+      /transform:\s*scale\(var\(--motion-press-scale\)\)/u,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__summary:active")).toMatch(
+      /transform:\s*scale\(var\(--motion-press-scale\)\)/u,
+    );
+
+    expect(ruleBody(COMPONENTS, ".dictation__tab")).toMatch(
+      /transition:[\s\S]*transform/u,
+    );
+    expect(ruleBody(COMPONENTS, ".field__control")).toMatch(
+      /transition:[\s\S]*color/u,
+    );
+    expect(ruleBody(COMPONENTS, ".toast")).toMatch(/transition:/u);
+    expect(ruleBody(COMPONENTS, ".toast")).toMatch(
+      /animation:\s*toast-in var\(--transition-base\)/u,
+    );
+
+    const css = stripComments(COMPONENTS);
+    expect(css).toMatch(/@keyframes details-reveal\s*\{/u);
+    const detailsSelectors = cssRules(COMPONENTS)
+      .filter((rule) => /animation:\s*details-reveal\b/u.test(rule.body))
+      .flatMap(selectorsOf);
+    expect(detailsSelectors).toContain(".drafts__details[open] > :not(summary)");
+    expect(detailsSelectors).toContain(".drafts__picker[open] > :not(summary)");
+  });
+
+  it("в prefers-reduced-motion отключает движение и масштаб, оставляя индикатор загрузки", () => {
+    const globalStart = GLOBAL.indexOf("@media (prefers-reduced-motion: reduce)");
+    expect(globalStart).toBeGreaterThan(-1);
+    const globalReduced = stripComments(GLOBAL.slice(globalStart));
+    expect(globalReduced).toMatch(/animation:\s*none\s*!important/u);
+    expect(globalReduced).toMatch(/transition:\s*none\s*!important/u);
+    expect(globalReduced).toMatch(/transform:\s*none\s*!important/u);
+
+    const componentsStart = COMPONENTS.indexOf(
+      "@media (prefers-reduced-motion: reduce)",
+    );
+    expect(componentsStart).toBeGreaterThan(-1);
+    const componentsReduced = stripComments(COMPONENTS.slice(componentsStart));
+
+    for (const selector of [
+      ".button:active:not(:disabled)",
+      ".header__back:active",
+      ".dictation__tab:active:not(:disabled)",
+      ".edit__tab:active:not(:disabled)",
+      ".drafts__summary:active",
+    ]) {
+      expect(componentsReduced, selector).toContain(selector);
+    }
+    expect(componentsReduced).toMatch(/transform:\s*none/u);
+
+    for (const selector of [
+      ".screen",
+      ".card",
+      ".book",
+      ".chapter",
+      ".drafts__card",
+      ".state",
+      ".books__list",
+      ".chapters__list",
+      ".drafts__list",
+      ".toast",
+      ".drafts__details[open] > :not(summary)",
+      ".drafts__picker[open] > :not(summary)",
+    ]) {
+      expect(componentsReduced, selector).toContain(selector);
+    }
+    expect(componentsReduced).toMatch(
+      /\.button__spinner,\s*\.loading__skeleton-line\s*\{[^}]*animation:\s*none/su,
+    );
+    expect(componentsReduced).toMatch(
+      /\.loading__skeleton-line\s*\{[^}]*background:\s*var\(--surface-muted\)/su,
+    );
+
+    // Понятный индикатор загрузки остаётся: статичные полосы и подпись.
+    expect(COMPONENTS).toMatch(/\.loading__label\s*\{/u);
+    expect(componentsReduced).not.toMatch(
+      /\.loading__label\s*\{[^}]*display:\s*none/u,
+    );
+    expect(componentsReduced).not.toMatch(
+      /\.loading__label\s*\{[^}]*opacity:\s*0\b/u,
+    );
+  });
+});
+
 describe("index.html", () => {
   it("русский язык, viewport-fit=cover и нет Telegram SDK", () => {
     expect(INDEX_HTML).toContain('lang="ru"');

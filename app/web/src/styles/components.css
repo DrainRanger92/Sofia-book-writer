@@ -13,6 +13,7 @@
     calc(var(--space-4) + var(--safe-right))
     calc(var(--space-6) + var(--safe-bottom))
     calc(var(--space-4) + var(--safe-left));
+  animation: enter-up var(--transition-base) var(--ease-standard) both;
 }
 
 .screen__body {
@@ -64,7 +65,7 @@
 }
 
 .header__back:active {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(var(--motion-press-scale));
 }
 
 .header__back:focus-visible {
@@ -128,7 +129,7 @@
 }
 
 .button:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(var(--motion-press-scale));
   box-shadow: none;
 }
 
@@ -236,6 +237,7 @@
   transition:
     border-color var(--transition-fast) var(--ease-standard),
     background-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
     box-shadow var(--transition-fast) var(--ease-standard);
 }
 
@@ -401,17 +403,22 @@ textarea.field__control {
   box-shadow: var(--shadow-md);
   overflow-wrap: anywhere;
   animation: toast-in var(--transition-base) var(--ease-standard);
+  transition:
+    border-color var(--transition-fast) var(--ease-standard),
+    background-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard);
 }
 
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-6px);
+    transform: translateY(calc(var(--motion-enter-y) * -1));
   }
 
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 
@@ -446,23 +453,6 @@ textarea.field__control {
   background: var(--surface-muted);
   color: var(--text);
   box-shadow: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .button:active:not(:disabled),
-  .header__back:active {
-    transform: none;
-  }
-
-  .button__spinner,
-  .loading__skeleton-line,
-  .toast {
-    animation: none;
-  }
-
-  .loading__skeleton-line {
-    background: var(--surface-muted);
-  }
 }
 
 /* Экран «Книги»: форма создания и список владельца. */
@@ -820,7 +810,8 @@ textarea.field__control {
     background-color var(--transition-fast) var(--ease-standard),
     border-color var(--transition-fast) var(--ease-standard),
     color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    box-shadow var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
 }
 
 .dictation__tab:hover:not(:disabled):not([aria-selected="true"]),
@@ -845,6 +836,11 @@ textarea.field__control {
   outline: var(--focus-ring);
   outline-offset: var(--focus-ring-offset);
   box-shadow: var(--focus-ring-shadow);
+}
+
+.dictation__tab:active:not(:disabled),
+.edit__tab:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale));
 }
 
 .dictation__tab:disabled,
@@ -1616,7 +1612,8 @@ textarea.field__control {
   touch-action: manipulation;
   transition:
     color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard);
+    background-color var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
 }
 
 .drafts__summary:hover {
@@ -1628,6 +1625,10 @@ textarea.field__control {
   outline: var(--focus-ring);
   outline-offset: var(--focus-ring-offset);
   box-shadow: var(--focus-ring-shadow);
+}
+
+.drafts__summary:active {
+  transform: scale(var(--motion-press-scale));
 }
 
 .drafts__full,
@@ -1781,4 +1782,91 @@ textarea.field__control {
 .book__confirm .book__actions,
 .chapter__confirm .chapter__actions {
   width: 100%;
+}
+
+/* Появление экрана, карточек и списков: короткий fade-up ≤250 ms.
+   Анимации только визуальные: не блокируют ввод и не задерживают действия. */
+@keyframes enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-enter-y));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes details-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--motion-enter-y) * -1));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.card,
+.book,
+.chapter,
+.drafts__card,
+.state,
+.books__form,
+.chapters__form,
+.books__list,
+.chapters__list,
+.drafts__list {
+  animation: enter-up var(--transition-base) var(--ease-standard) both;
+}
+
+/* Раскрытие `details`: контент мягко появляется при открытии, без задержки. */
+.drafts__details[open] > :not(summary),
+.drafts__picker[open] > :not(summary) {
+  animation: details-reveal var(--transition-base) var(--ease-standard) both;
+}
+
+/* reduced-motion: убираем движение и масштаб, оставляя статичный индикатор
+   загрузки (полосы скелетона и подпись «Загрузка…»). */
+@media (prefers-reduced-motion: reduce) {
+  .button:active:not(:disabled),
+  .header__back:active,
+  .dictation__tab:active:not(:disabled),
+  .edit__tab:active:not(:disabled),
+  .drafts__summary:active {
+    transform: none;
+  }
+
+  .screen,
+  .card,
+  .book,
+  .chapter,
+  .drafts__card,
+  .state,
+  .books__form,
+  .chapters__form,
+  .books__list,
+  .chapters__list,
+  .drafts__list,
+  .toast,
+  .drafts__details[open] > :not(summary),
+  .drafts__picker[open] > :not(summary) {
+    animation: none;
+  }
+
+  .button__spinner,
+  .loading__skeleton-line {
+    animation: none;
+  }
+
+  .loading__skeleton-line {
+    background: var(--surface-muted);
+  }
+
+  .loading__label {
+    opacity: 1;
+  }
 }

@@ -78,6 +78,8 @@
   --transition-fast: 120ms;
   --transition-base: 200ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-enter-y: 4px;
+  --motion-press-scale: 0.98;
 
   /* Минимальная зона нажатия и ширина контента (mobile-first 320–430 px) */
   --tap-min: 44px;

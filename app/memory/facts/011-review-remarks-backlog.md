@@ -1684,3 +1684,27 @@ CSS-правил действий, `saveDictationDraftViaApi`, `authorIdOf`, voi
 `line-height`/`letter-spacing`, дубли CSS `.book*`/`.chapter*` и
 `.drafts*`/`.edit*`/`.export*`, `dictation__variants`, `saveDictationDraftViaApi`,
 `authorIdOf`, voice-хелперы `domain/audio.ts`, слабые маркеры docs-гейта).
+
+## Цикл 20 (008 T-010, переходы и микро-анимации): 2 неблокирующих
+
+Ревью `session-3c85b9c9…`: `APPROVE` + 2 неблокирующих, 0,38M / 17 шагов / 28
+инструментов / 22k на шаг (28 `bash`: `git diff 646884a`, `sed`/`grep` по
+`components.css`, `global.css`, `tokens.test.ts`, `tasks.md`, 2 `git show`;
+0 `read`/`grep`/`glob`-инструментов, 0 `web_fetch`, 0 проб среды; `npm run lint`
+зелёный, `SOFIA_TEST_BUILD=1 npm test` — `EACCES` read-only, 0 прогонов; 4 файла
+`app/web/src/styles/` / +252/−23; факт `129`). Замечания:
+1. Блок `@media (prefers-reduced-motion: reduce)` в `components.css` частично
+   дублирует универсальное правило `global.css` (`transition`/`transform: none
+   !important`) — повтор темы «лишние/дублирующие правила CSS» (факты `124`,
+   `126`).
+2. `.loading__label { opacity: 1; }` в reduced-motion — no-op (базовое правило
+   `opacity` не задаёт); новая мелкая тема «правило-пустышка».
+
+Счётчик серии: **275 замечаний / 53 APPROVE-цикла** (было 273/52 после цикла
+19; цикл 20 — +2 на первом раунде, фикса не было). Источник —
+`session-3c85b9c9…`, факт `129`. Адресат — следующая правка `styles/` (T-011 не
+трогает стили, T-012 — доки): почистить дубли reduced-motion и no-op правило, не
+ломая `tokens.test.ts`; прежние долги остаются (`1px` в `hr`, магические длины
+`line-height`/`letter-spacing`, дубли CSS `.book*`/`.chapter*` и
+`.drafts*`/`.edit*`/`.export*`, `dictation__variants`, `saveDictationDraftViaApi`,
+`authorIdOf`, voice-хелперы `domain/audio.ts`, слабые маркеры docs-гейта).
