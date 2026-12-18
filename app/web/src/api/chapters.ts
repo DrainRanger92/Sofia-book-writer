@@ -84,6 +84,11 @@ export interface ChaptersApi {
     chapterId: string,
     options?: RequestOptions,
   ): Promise<ChapterActivatedResponse>;
+  /**
+   * `DELETE /api/chapters/:chapterId`: удаляет главу владельца (`204` без тела).
+   * `Idempotency-Key` не нужен: перенумерация и сброс активной — на сервере.
+   */
+  remove(chapterId: string, options?: RequestOptions): Promise<void>;
 }
 
 export function createChaptersApi(client: ApiClient): ChaptersApi {
@@ -111,5 +116,7 @@ export function createChaptersApi(client: ApiClient): ChaptersApi {
       ),
     activate: (chapterId, options = {}) =>
       client.post<ChapterActivatedResponse>(chapterActivatePath(chapterId), undefined, options),
+    remove: (chapterId, options = {}) =>
+      client.delete<void>(chapterPath(chapterId), options),
   };
 }

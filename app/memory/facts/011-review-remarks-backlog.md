@@ -1539,3 +1539,34 @@ add -N` для новых ADR, `saveDictationDraftViaApi`, `authorIdOf`, voice-�
 `git add -N`/ADR-058 и долги T-005/T-006/T-007/T-008 (по-прежнему
 неиспользуемый `saveDictationDraftViaApi`, `authorIdOf`, voice-хелперы
 `domain/audio.ts`, устаревшие комментарии про бота, слабые маркеры docs-гейта).
+
+## Цикл 15 (008 T-005, удаление книги и главы в TMA с инлайн-подтверждением): 3 неблокирующих
+
+Ревью `session-d7a386fc…`: `APPROVE` + 3, 1,72M / 31 шаг / 40 инструментов /
+56k (28 `bash`: `git diff 9d21ef7`, `sed`/`grep`, `npm run lint` зелёный,
+`SOFIA_TEST_BUILD=1 npm test`/`vitest` — `EACCES` read-only, 0 прогонов;
+12 `read`; 0 `grep`/`glob`, 0 `web_fetch`, 0 проб среды; 7 файлов `app/web/` /
++1 010/−6; факт `119`). Замечания:
+
+1. `app/web/src/styles/components.css`: `.book__delete, .chapter__delete
+   { flex: 0 0 auto; }` (0-1-0) перебивается более специфичным
+   `.book__actions > .button` / `.chapter__actions > .button` (0-2-0) с
+   `flex: 1 1 auto` — мёртвое объявление; писать
+   `.book__actions > .button.book__delete` или убрать строку (новая тема
+   «специфичность CSS-правил действий», повтор темы `hidden` в цикле 14 —
+   закрепить в `tokens.test.ts`, если правило нужно).
+2. Там же: `min-width`/`min-height: var(--tap-min)` дублируют `.button`
+   (безвредно, избыточно; повтор темы «дубли CSS-контрактов»).
+3. Окружение ревью read-only: `npm test`/`build` — `EACCES`, `lint` зелёный,
+   тесты проверены статически; зелёный прогон — за владельцем/оркестратором
+   (процессный повтор).
+4. Пункт 4 ревьюера — дубль `NOT_FOUND_MESSAGE = "Не найдено."` в двух
+   экранах; сложившаяся конвенция проекта (`DraftsScreen`, `ExportScreen`),
+   не дефект и в счётчик не входит.
+
+Счётчик серии: **266 замечаний / 48 APPROVE-циклов** (было 263/47 после цикла
+14; цикл 15 — +3 на первом раунде, фикса не было). Источник —
+`session-d7a386fc…`, факт `119`. Адресат — следующая правка
+`styles/components.css`/`tokens.test.ts` и уборка долгов T-005/T-006/T-007/
+T-008 (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
+`authorIdOf`, voice-хелперы `domain/audio.ts`, слабые маркеры docs-гейта).

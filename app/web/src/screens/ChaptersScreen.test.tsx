@@ -13,7 +13,8 @@ import { describe, expect, it } from "vitest";
 import { App } from "../App";
 import { ApiClient, IDEMPOTENCY_HEADER, INIT_DATA_HEADER } from "../api/client";
 import { ApiClientProvider } from "../api/context";
-import { createAppQueryClient } from "../api/query";
+import { dictationTextsQueryKey } from "../api/dictation-texts";
+import { createAppQueryClient, queryKeys } from "../api/query";
 import { ChaptersScreen } from "./ChaptersScreen";
 import {
   apiError,
@@ -91,10 +92,14 @@ class FakeChaptersServer {
   structureOverride: (() => Promise<Response> | Response) | null = null;
   /** Пока не разрешена, `POST .../chapters` не отвечает: кнопка должна быть занята. */
   createGate: Deferred<void> | null = null;
+  /** Пока не разрешена, `DELETE /api/chapters/:chapterId` не отвечает. */
+  deleteGate: Deferred<void> | null = null;
   failCreates = false;
   failRenames = false;
   failMoves = false;
   failActivates = false;
+  failDeletes = false;
+  deleteOverride: (() => Promise<Response> | Response) | null = null;
   private nextId: number;
 
   constructor(options: ServerOptions = {}) {
@@ -254,6 +259,28 @@ class FakeChaptersServer {
           activeChapterId: chapter.id,
         });
       }
+      if (method === "DELETE" && chapterPath[2] === undefined) {
+        if (this.deleteGate) {
+          await this.deleteGate.promise;
+        }
+        if (this.deleteOverride) {
+          return this.deleteOverride();
+        }
+        if (this.failDeletes) {
+          return apiError(503, "tma_unavailable", "Сервис временно недоступен.");
+        }
+        const index = this.chapters.indexOf(chapter);
+        if (index >= 0) {
+          this.chapters.splice(index, 1);
+          if (this.activeChapterId === chapter.id) {
+            this.activeChapterId = null;
+          }
+          this.chapters.forEach((entry, position) => {
+            entry.position = position;
+          });
+        }
+        return jsonResponse(null, 204);
+      }
     }
 
     return apiError(404, "not_found", "Не найдено.");
@@ -296,6 +323,33 @@ function renderWithoutBook(server: FakeChaptersServer): void {
           <MemoryRouter initialEntries={["/chapters"]}>
             <Routes>
               <Route path="/chapters" element={<ChaptersScreen />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </ApiClientProvider>
+    </TelegramProvider>,
+  );
+}
+
+/**
+ * Рендер экрана «Главы» с доступом к `QueryClient` теста: проверяются
+ * удаление кэша главы и инвалидация списка книг и черновиков.
+ */
+function renderChaptersWithCache(
+  server: FakeChaptersServer,
+  queryClient: ReturnType<typeof createAppQueryClient>,
+): void {
+  const client = new ApiClient({
+    getInitData: () => TEST_INIT_DATA,
+    fetchImpl: server.fetch as typeof fetch,
+  });
+  render(
+    <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>
+      <ApiClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[`/books/${BOOK_ID}/chapters`]}>
+            <Routes>
+              <Route path="/books/:bookId/chapters" element={<ChaptersScreen />} />
             </Routes>
           </MemoryRouter>
         </QueryClientProvider>
@@ -765,6 +819,308 @@ describe("экран «Главы»: переход в главу", () => {
     expect(
       screen.getByRole("link", { name: "Назад к главам книги" }),
     ).toHaveAttribute("href", `/books/${BOOK_ID}/chapters`);
+  });
+});
+
+describe("экран «Главы»: удаление с инлайн-подтверждением", () => {
+  it("показывает «Удалить?» в строке, закрывает по «Отмене» и держит одно подтверждение", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: "Начало", wordCount: 10 },
+        { title: "Финал", wordCount: 20 },
+      ],
+      activeIndex: 0,
+    });
+
+    renderApp(server);
+    await screen.findByText("Начало");
+
+    const deleteFirst = within(chapterRow("Начало")).getByRole("button", {
+      name: "Удалить главу «Начало»",
+    });
+    expect(deleteFirst).toHaveClass("button--danger");
+
+    await user.click(deleteFirst);
+    const firstRow = chapterRow("Начало");
+    expect(within(firstRow).getByText("Удалить?")).toBeInTheDocument();
+    expect(within(firstRow).getByRole("button", { name: "Да" })).toBeInTheDocument();
+    expect(
+      within(firstRow).getByRole("button", { name: "Отмена" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(firstRow).queryByRole("textbox")).toBeNull();
+
+    await user.click(
+      within(chapterRow("Финал")).getByRole("button", {
+        name: "Удалить главу «Финал»",
+      }),
+    );
+    expect(screen.getAllByText("Удалить?")).toHaveLength(1);
+    expect(within(chapterRow("Начало")).queryByText("Удалить?")).toBeNull();
+    expect(within(chapterRow("Финал")).getByText("Удалить?")).toBeInTheDocument();
+
+    await user.click(
+      within(chapterRow("Финал")).getByRole("button", { name: "Отмена" }),
+    );
+    expect(screen.queryByText("Удалить?")).toBeNull();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(0);
+    expect(rowLabels()).toEqual(["Глава 1: Начало", "Глава 2: Финал"]);
+  });
+
+  it("удаляет главу по «Да», обновляет структуру с сервера и чистит кэши", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: "Начало", wordCount: 120 },
+        { title: "Финал", wordCount: 30 },
+      ],
+      activeIndex: 1,
+    });
+    const queryClient = createAppQueryClient();
+    queryClient.setQueryData(queryKeys.chapter(idFor(1)), { chapter: {} });
+    queryClient.setQueryData(queryKeys.books, { books: [], activeBookId: null });
+    queryClient.setQueryData(dictationTextsQueryKey, { texts: [] });
+
+    renderChaptersWithCache(server, queryClient);
+    await screen.findByText("Начало");
+    const initialStructureCalls = callsOf(server, "GET", /\/chapters$/u).length;
+
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", {
+        name: "Удалить главу «Начало»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Начало")).toBeNull();
+    });
+    expect(rowLabels()).toEqual(["Глава 1: Финал"]);
+    expect(within(chapterRow("Финал")).getByText("Позиция 1 · 30 слов")).toBeInTheDocument();
+    expect(within(chapterRow("Финал")).getByText("Активная")).toBeInTheDocument();
+    expect(screen.getByText("Глав: 1 · Всего: 30 слов")).toBeInTheDocument();
+    expect(screen.queryByText("Удалить?")).toBeNull();
+
+    const [deleteCall] = callsOf(server, "DELETE", /\/api\/chapters\//u);
+    expect(deleteCall?.url).toBe(`/api/chapters/${idFor(1)}`);
+    expect(deleteCall?.body).toBeUndefined();
+    expect(deleteCall?.headers.get(IDEMPOTENCY_HEADER)).toBeNull();
+    expect(deleteCall?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
+    expect(callsOf(server, "GET", /\/chapters$/u).length).toBeGreaterThan(
+      initialStructureCalls,
+    );
+
+    expect(queryClient.getQueryData(queryKeys.chapter(idFor(1)))).toBeUndefined();
+    expect(queryClient.getQueryState(queryKeys.books)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(dictationTextsQueryKey)?.isInvalidated).toBe(true);
+  });
+
+  it("удаление активной главы сбрасывает активную и позиции, последней — пустое состояние", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: "Начало", wordCount: 10 },
+        { title: "Финал", wordCount: 20 },
+      ],
+      activeIndex: 0,
+    });
+
+    renderApp(server);
+    await screen.findByText("Начало");
+
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", {
+        name: "Удалить главу «Начало»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText("Начало")).toBeNull();
+    });
+    expect(rowLabels()).toEqual(["Глава 1: Финал"]);
+    const remaining = chapterRow("Финал");
+    expect(within(remaining).getByText("Позиция 1 · 20 слов")).toBeInTheDocument();
+    expect(within(remaining).queryByText("Активная")).toBeNull();
+    expect(
+      within(remaining).getByRole("button", { name: /Сделать активной/u }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Глав: 1 · Всего: 20 слов")).toBeInTheDocument();
+
+    await user.click(
+      within(chapterRow("Финал")).getByRole("button", {
+        name: "Удалить главу «Финал»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Финал")).getByRole("button", { name: "Да" }),
+    );
+    expect(await screen.findByText("Добавьте первую главу")).toBeInTheDocument();
+    expect(screen.queryByRole("listitem")).toBeNull();
+  });
+
+  it("блокирует кнопки на время запроса и не отправляет повторное удаление", async () => {
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: "Начало", wordCount: 10 },
+        { title: "Финал", wordCount: 20 },
+      ],
+      activeIndex: 0,
+    });
+    server.deleteGate = deferred<void>();
+
+    renderApp(server);
+    await screen.findByText("Начало");
+    const row = chapterRow("Начало");
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Удалить главу «Начало»" }),
+    );
+    const yes = within(row).getByRole("button", { name: "Да" });
+
+    fireEvent.click(yes);
+    fireEvent.click(yes);
+
+    await waitFor(() => {
+      expect(within(row).getByRole("button", { name: "Да" })).toBeDisabled();
+    });
+    expect(within(row).getByRole("button", { name: "Да" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    expect(within(row).getByRole("button", { name: "Отмена" })).toBeDisabled();
+    expect(
+      within(row).getByRole("button", { name: "Удалить главу «Начало»" }),
+    ).toBeDisabled();
+    expect(
+      within(chapterRow("Финал")).getByRole("button", {
+        name: "Удалить главу «Финал»",
+      }),
+    ).toBeDisabled();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(1);
+
+    server.deleteGate.resolve();
+    await waitFor(() => {
+      expect(screen.queryByText("Начало")).toBeNull();
+    });
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(1);
+  });
+
+  it("404 показывает «Не найдено.», обновляет структуру и не предлагает повтор", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: "Начало", wordCount: 10 },
+        { title: "Финал", wordCount: 20 },
+      ],
+      activeIndex: 0,
+    });
+
+    renderApp(server);
+    await screen.findByText("Начало");
+
+    // Главу уже удалили в другой сессии: сервер ответит 404 и вернёт структуру
+    // без неё с перенумерованными позициями.
+    server.chapters = server.chapters.filter((entry) => entry.id !== idFor(1));
+    server.chapters.forEach((entry, position) => {
+      entry.position = position;
+    });
+    server.activeChapterId = null;
+
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", {
+        name: "Удалить главу «Начало»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+
+    expect(await screen.findByText("Не найдено.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("Начало")).toBeNull();
+    });
+    expect(rowLabels()).toEqual(["Глава 1: Финал"]);
+    expect(screen.queryByText("Удалить?")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(1);
+    expect(callsOf(server, "GET", /\/chapters$/u).length).toBeGreaterThan(1);
+  });
+
+  it("503 оставляет главу на месте и позволяет повторить удаление", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [{ title: "Начало", wordCount: 10 }],
+      activeIndex: 0,
+    });
+    server.failDeletes = true;
+
+    renderApp(server);
+    await screen.findByText("Начало");
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", {
+        name: "Удалить главу «Начало»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+
+    expect(await screen.findByText("Сервис временно недоступен.")).toBeInTheDocument();
+    expect(screen.getByText("Начало")).toBeInTheDocument();
+    expect(screen.getByText("Удалить?")).toBeInTheDocument();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(1);
+
+    server.failDeletes = false;
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+    expect(await screen.findByText("Добавьте первую главу")).toBeInTheDocument();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(2);
+  });
+
+  it("сетевая ошибка оставляет главу на месте и позволяет повторить удаление", async () => {
+    const user = userEvent.setup();
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [{ title: "Начало", wordCount: 10 }],
+      activeIndex: 0,
+    });
+    server.deleteOverride = () => Promise.reject(new TypeError("Failed to fetch"));
+
+    renderApp(server);
+    await screen.findByText("Начало");
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", {
+        name: "Удалить главу «Начало»",
+      }),
+    );
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+
+    expect(
+      await screen.findByText("Нет соединения с сервером. Проверьте сеть."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Начало")).toBeInTheDocument();
+    expect(screen.getByText("Удалить?")).toBeInTheDocument();
+
+    server.deleteOverride = null;
+    await user.click(
+      within(chapterRow("Начало")).getByRole("button", { name: "Да" }),
+    );
+    expect(await screen.findByText("Добавьте первую главу")).toBeInTheDocument();
+    expect(callsOf(server, "DELETE", /\/api\/chapters\//u)).toHaveLength(2);
   });
 });
 

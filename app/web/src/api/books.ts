@@ -14,9 +14,14 @@ import {
 
 export const BOOKS_PATH = "/api/books";
 
+/** `GET|DELETE /api/books/:bookId`; id кодируется, а не склеивается как есть. */
+export function bookPath(bookId: string): string {
+  return `${BOOKS_PATH}/${encodeURIComponent(bookId)}`;
+}
+
 /** `POST /api/books/:bookId/activate`; id кодируется, а не склеивается как есть. */
 export function bookActivatePath(bookId: string): string {
-  return `${BOOKS_PATH}/${encodeURIComponent(bookId)}/activate`;
+  return `${bookPath(bookId)}/activate`;
 }
 
 export interface BooksApi {
@@ -30,6 +35,11 @@ export interface BooksApi {
   ): Promise<BookResponse>;
   /** `POST /api/books/:bookId/activate`: выбирает книгу владельца. */
   activate(bookId: string, options?: RequestOptions): Promise<BookResponse>;
+  /**
+   * `DELETE /api/books/:bookId`: удаляет книгу владельца (`204` без тела).
+   * `Idempotency-Key` не нужен: повтор и чужой id дают одинаковый `404`.
+   */
+  remove(bookId: string, options?: RequestOptions): Promise<void>;
 }
 
 export function createBooksApi(client: ApiClient): BooksApi {
@@ -46,5 +56,7 @@ export function createBooksApi(client: ApiClient): BooksApi {
       ),
     activate: (bookId, options = {}) =>
       client.post<BookResponse>(bookActivatePath(bookId), undefined, options),
+    remove: (bookId, options = {}) =>
+      client.delete<void>(bookPath(bookId), options),
   };
 }

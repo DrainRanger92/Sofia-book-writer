@@ -1077,3 +1077,34 @@ textarea.field__control {
 .drafts__actions > .button {
   flex: 1 1 auto;
 }
+
+/* Удаление книги и главы: кнопка и инлайн-подтверждение «Удалить?». */
+.book__delete,
+.chapter__delete {
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  flex: 0 0 auto;
+  padding-inline: var(--space-3);
+}
+
+.book__confirm,
+.chapter__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.book__confirm-text,
+.chapter__confirm-text {
+  margin: 0;
+  font-weight: 600;
+}
+
+.book__confirm .book__actions,
+.chapter__confirm .chapter__actions {
+  width: 100%;
+}

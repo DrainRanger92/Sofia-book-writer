@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import type { BookResponse, BooksResponse } from "@contracts";
 import { useBooksApi } from "../api/context";
+import { dictationTextsQueryKey } from "../api/dictation-texts";
 import { queryKeys } from "../api/query";
 import {
   Button,
@@ -14,7 +15,7 @@ import {
   Screen,
   Toast,
 } from "../components";
-import { describeError } from "../lib/errors";
+import { describeError, isNotFound } from "../lib/errors";
 import {
   TITLE_MAX_LENGTH,
   validateBookTitle,
@@ -25,6 +26,8 @@ import { PATHS } from "../paths";
 const CREATE_FAILED_MESSAGE = "Не удалось создать книгу. Попробуйте ещё раз.";
 const LOAD_FAILED_MESSAGE = "Не удалось загрузить книги. Попробуйте ещё раз.";
 const ACTIVATE_FAILED_MESSAGE = "Не удалось переключить книгу. Попробуйте ещё раз.";
+const DELETE_FAILED_MESSAGE = "Не удалось удалить книгу. Попробуйте ещё раз.";
+const NOT_FOUND_MESSAGE = "Не найдено.";
 
 /**
  * Экран «Книги» (specs/003-tma/plan.md §5.1): список книг владельца, создание
@@ -45,8 +48,13 @@ export function BooksScreen(): ReactNode {
   const [createError, setCreateError] = useState<string | undefined>(undefined);
   const [activateError, setActivateError] = useState<string | undefined>(undefined);
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | undefined>(undefined);
+  // Инлайн-подтверждение открыто только у одного элемента списка.
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   // Синхронный guard: второй submit до перерисовки не отправляет запрос.
   const submitting = useRef(false);
+  const deleting = useRef(false);
   // Ключ переиспользуется при повторе после сетевой ошибки и сбрасывается,
   // когда автор меняет название или книга создана.
   const idempotencyKey = useRef<string | null>(null);
@@ -107,8 +115,41 @@ export function BooksScreen(): ReactNode {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (bookId: string) => api.remove(bookId),
+    onSuccess: (_response, bookId) => {
+      setConfirmDeleteId(null);
+      setDeleteError(undefined);
+      // Удалённая книга больше не нужна в кэше структуры; список и черновики
+      // перечитываются с сервера (порядок, активная книга и цели черновиков).
+      queryClient.removeQueries({ queryKey: queryKeys.structure(bookId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.books });
+      void queryClient.invalidateQueries({ queryKey: dictationTextsQueryKey });
+    },
+    onError: (error, bookId) => {
+      if (isNotFound(error)) {
+        // Чужая или уже удалённая книга: показываем «Не найдено.» и обновляем
+        // список с сервера, без падения экрана и без повтора.
+        setConfirmDeleteId(null);
+        setDeleteError(NOT_FOUND_MESSAGE);
+        queryClient.removeQueries({ queryKey: queryKeys.structure(bookId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.books });
+        void queryClient.invalidateQueries({ queryKey: dictationTextsQueryKey });
+        return;
+      }
+      // 503/сеть: элемент остаётся на месте, подтверждение открыто — можно
+      // повторить удаление.
+      setDeleteError(describeError(error, DELETE_FAILED_MESSAGE));
+    },
+    onSettled: () => {
+      deleting.current = false;
+      setDeletingId(null);
+    },
+  });
+
   const createPending = createMutation.isPending;
   const activatePending = activateMutation.isPending;
+  const deletePending = deleteMutation.isPending;
 
   function handleTitleChange(value: string): void {
     setTitle(value);
@@ -142,12 +183,39 @@ export function BooksScreen(): ReactNode {
   }
 
   function handleActivate(bookId: string): void {
-    if (activatePending) {
+    if (activatePending || deletePending) {
       return;
     }
     setActivatingId(bookId);
     setActivateError(undefined);
     activateMutation.mutate(bookId);
+  }
+
+  function handleStartDelete(bookId: string): void {
+    if (deletePending) {
+      return;
+    }
+    setConfirmDeleteId(bookId);
+    setDeleteError(undefined);
+  }
+
+  function handleCancelDelete(): void {
+    if (deletePending) {
+      return;
+    }
+    setConfirmDeleteId(null);
+  }
+
+  function handleDelete(bookId: string): void {
+    // Синхронный guard и `isPending`: двойное нажатие «Да» не отправит второй
+    // DELETE до перерисовки.
+    if (deleting.current || deletePending || activatePending) {
+      return;
+    }
+    deleting.current = true;
+    setDeletingId(bookId);
+    setDeleteError(undefined);
+    deleteMutation.mutate(bookId);
   }
 
   const books = booksQuery.data?.books ?? [];
@@ -246,7 +314,7 @@ export function BooksScreen(): ReactNode {
                     <Button
                       variant="secondary"
                       loading={activatingId === book.id}
-                      disabled={activatePending}
+                      disabled={activatePending || deletePending}
                       onClick={() => {
                         handleActivate(book.id);
                       }}
@@ -264,7 +332,48 @@ export function BooksScreen(): ReactNode {
                     Главы
                     <span className="visually-hidden">{` книги «${book.title}»`}</span>
                   </Link>
+                  <Button
+                    variant="danger"
+                    className="book__delete"
+                    disabled={deletePending || activatePending}
+                    onClick={() => {
+                      handleStartDelete(book.id);
+                    }}
+                  >
+                    Удалить{" "}
+                    <span className="visually-hidden">
+                      {`книгу «${book.title}»`}
+                    </span>
+                  </Button>
                 </div>
+                {confirmDeleteId === book.id ? (
+                  <div
+                    className="book__confirm"
+                    role="group"
+                    aria-label={`Удаление книги «${book.title}»`}
+                  >
+                    <p className="book__confirm-text">Удалить?</p>
+                    <div className="book__actions">
+                      <Button
+                        variant="danger"
+                        loading={deletingId === book.id}
+                        disabled={deletePending || activatePending}
+                        onClick={() => {
+                          handleDelete(book.id);
+                        }}
+                      >
+                        Да
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        disabled={deletePending}
+                        onClick={handleCancelDelete}
+                      >
+                        Отмена
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -276,6 +385,13 @@ export function BooksScreen(): ReactNode {
         message={activateError}
         onClose={() => {
           setActivateError(undefined);
+        }}
+      />
+      <Toast
+        tone="error"
+        message={deleteError}
+        onClose={() => {
+          setDeleteError(undefined);
         }}
       />
     </Screen>

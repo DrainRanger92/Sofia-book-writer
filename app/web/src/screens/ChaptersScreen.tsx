@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import type { ApiChapterSummary, ChapterStructure } from "@contracts";
 import { useChaptersApi } from "../api/context";
 import type { MoveDirection } from "../api/chapters";
+import { dictationTextsQueryKey } from "../api/dictation-texts";
 import { queryKeys } from "../api/query";
 import {
   Button,
@@ -26,6 +27,8 @@ const CREATE_FAILED_MESSAGE = "Не удалось добавить главу. 
 const RENAME_FAILED_MESSAGE = "Не удалось переименовать главу. Попробуйте ещё раз.";
 const MOVE_FAILED_MESSAGE = "Не удалось переставить главу. Попробуйте ещё раз.";
 const ACTIVATE_FAILED_MESSAGE = "Не удалось выбрать главу. Попробуйте ещё раз.";
+const DELETE_FAILED_MESSAGE = "Не удалось удалить главу. Попробуйте ещё раз.";
+const NOT_FOUND_MESSAGE = "Не найдено.";
 
 /**
  * Экран «Главы» (specs/003-tma/plan.md §5.1, US-3): структура книги владельца
@@ -83,9 +86,13 @@ function ChaptersBookView({ bookId }: ChaptersBookViewProps): ReactNode {
   const [renameError, setRenameError] = useState<string | undefined>(undefined);
   const [movingId, setMovingId] = useState<string | null>(null);
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  // Инлайн-подтверждение открыто только у одной строки главы.
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   // Синхронные guard'ы: второй submit до перерисовки не отправляет запрос.
   const creating = useRef(false);
   const renaming = useRef(false);
+  const deleting = useRef(false);
   // Ключ переиспользуется при повторе после сетевой ошибки и сбрасывается,
   // когда автор меняет название или глава создана.
   const idempotencyKey = useRef<string | null>(null);
@@ -171,13 +178,50 @@ function ChaptersBookView({ bookId }: ChaptersBookViewProps): ReactNode {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: (chapterId: string) => api.remove(chapterId),
+    onSuccess: (_response, chapterId) => {
+      setConfirmDeleteId(null);
+      setActionError(undefined);
+      // Кэш удалённой главы больше не нужен; структура книги, список книг и
+      // черновики перечитываются с сервера (позиции `0…N-1`, объём, активная
+      // глава и цели черновиков).
+      queryClient.removeQueries({ queryKey: queryKeys.chapter(chapterId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.structure(bookId) });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.books });
+      void queryClient.invalidateQueries({ queryKey: dictationTextsQueryKey });
+    },
+    onError: (error, chapterId) => {
+      if (isNotFound(error)) {
+        // Чужая или уже удалённая глава: «Не найдено.» и обновление структуры
+        // с сервера, без падения экрана и без повтора.
+        setConfirmDeleteId(null);
+        setActionError(NOT_FOUND_MESSAGE);
+        queryClient.removeQueries({ queryKey: queryKeys.chapter(chapterId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.structure(bookId) });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.books });
+        void queryClient.invalidateQueries({ queryKey: dictationTextsQueryKey });
+        return;
+      }
+      // 503/сеть: строка остаётся на месте, подтверждение открыто — можно
+      // повторить удаление.
+      setActionError(describeError(error, DELETE_FAILED_MESSAGE));
+    },
+    onSettled: () => {
+      deleting.current = false;
+      setDeletingId(null);
+    },
+  });
+
   const createPending = createMutation.isPending;
   const renamePending = renameMutation.isPending;
   const movePending = moveMutation.isPending;
   const activatePending = activateMutation.isPending;
+  const deletePending = deleteMutation.isPending;
   // Структуру меняет одна операция за раз: параллельные ответы перетёрли бы
   // друг друга в кэше, поэтому остальные действия заблокированы.
-  const busy = createPending || renamePending || movePending || activatePending;
+  const busy =
+    createPending || renamePending || movePending || activatePending || deletePending;
 
   function handleTitleChange(value: string): void {
     setTitle(value);
@@ -213,6 +257,7 @@ function ChaptersBookView({ bookId }: ChaptersBookViewProps): ReactNode {
   }
 
   function startRename(chapter: ApiChapterSummary): void {
+    setConfirmDeleteId(null);
     setRenamingId(chapter.id);
     setRenameTitle(chapter.title);
     setRenameError(undefined);
@@ -259,6 +304,33 @@ function ChaptersBookView({ bookId }: ChaptersBookViewProps): ReactNode {
     setActivatingId(chapterId);
     setActionError(undefined);
     activateMutation.mutate(chapterId);
+  }
+
+  function handleStartDelete(chapterId: string): void {
+    if (busy) {
+      return;
+    }
+    setConfirmDeleteId(chapterId);
+    setActionError(undefined);
+  }
+
+  function handleCancelDelete(): void {
+    if (deletePending) {
+      return;
+    }
+    setConfirmDeleteId(null);
+  }
+
+  function handleDelete(chapterId: string): void {
+    // Синхронный guard и `isPending`: двойное нажатие «Да» не отправит второй
+    // DELETE до перерисовки.
+    if (deleting.current || busy) {
+      return;
+    }
+    deleting.current = true;
+    setDeletingId(chapterId);
+    setActionError(undefined);
+    deleteMutation.mutate(chapterId);
   }
 
   // Порядок — данные сервера (`position`), сортировка защищает отображение от
@@ -493,7 +565,48 @@ function ChaptersBookView({ bookId }: ChaptersBookViewProps): ReactNode {
                             {` главу «${chapter.title}»`}
                           </span>
                         </Link>
+                        <Button
+                          variant="danger"
+                          className="chapter__delete"
+                          disabled={busy}
+                          onClick={() => {
+                            handleStartDelete(chapter.id);
+                          }}
+                        >
+                          Удалить{" "}
+                          <span className="visually-hidden">
+                            {`главу «${chapter.title}»`}
+                          </span>
+                        </Button>
                       </div>
+                      {confirmDeleteId === chapter.id ? (
+                        <div
+                          className="chapter__confirm"
+                          role="group"
+                          aria-label={`Удаление главы «${chapter.title}»`}
+                        >
+                          <p className="chapter__confirm-text">Удалить?</p>
+                          <div className="chapter__actions">
+                            <Button
+                              variant="danger"
+                              loading={deletingId === chapter.id}
+                              disabled={busy}
+                              onClick={() => {
+                                handleDelete(chapter.id);
+                              }}
+                            >
+                              Да
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              disabled={deletePending}
+                              onClick={handleCancelDelete}
+                            >
+                              Отмена
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
                     </>
                   )}
                 </li>
