@@ -25,6 +25,15 @@
  *   неизменность `pending_dictations`, TTL аудио 24 ч и retention, отсутствие
  *   обработки голосовых ботом, ADR-029/ADR-057 и неизменность ручного
  *   чек-листа владельца с чекбоксами;
+ * - T-012 спеки 008 добавила контракт удаления и визуального обновления:
+ *   `DELETE /api/books/:bookId` и `DELETE /api/chapters/:chapterId` (`204`,
+ *   без `Idempotency-Key`, `404 not_found`, `503 tma_unavailable`, каскад,
+ *   перенумерация `0…N-1`, сохранность `dictation_texts`), удаление книги и
+ *   главы в TMA с инлайн-подтверждением «Удалить?»/«Да»/«Отмена» и поведением
+ *   активной сущности, обязательный `type` в `PLAN_EDIT_SYSTEM_PROMPT` и
+ *   нормализацию однозначной обёртки в `parseModelEditPlan`, обновлённые
+ *   визуальный стиль, темы и `prefers-reduced-motion`, ADR-059/ADR-067 и
+ *   ссылку в `MEMORY.md`;
  * - в документацию не попали значения секретов и строк подключения.
  *
  * Поэтому текст README можно переписывать, не ломая тест: проверяются ключи,
@@ -57,6 +66,9 @@ const ADR_029 = readText(
 const ADR_057 = readText(
   "memory/decisions/057-dictation-confirmation-drafts-and-queue.md",
 );
+const ADR_067 = readText(
+  "memory/decisions/067-edit-plan-wrapper-delete-and-visual-direction.md",
+);
 const ADR_DOCS = [
   {
     name: "memory/decisions/034-tma-channel-initdata-and-origin.md",
@@ -88,6 +100,10 @@ const DOCS: ReadonlyArray<{ name: string; text: string }> = [
   {
     name: "memory/decisions/057-dictation-confirmation-drafts-and-queue.md",
     text: ADR_057,
+  },
+  {
+    name: "memory/decisions/067-edit-plan-wrapper-delete-and-visual-direction.md",
+    text: ADR_067,
   },
 ];
 
@@ -1020,6 +1036,109 @@ describe("ADR-029, ADR-057 и индекс памяти (007/T-009)", () => {
       "decisions/057-dictation-confirmation-drafts-and-queue.md",
     );
     expect(MEMORY).toContain("ADR-057");
+  });
+});
+
+describe("спека 008: удаление, план правки и визуальный слой (T-012)", () => {
+  it("README и AGENTS описывают DELETE-маршруты, удаление в TMA и активную сущность", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "DELETE /api/books/:bookId",
+        "DELETE /api/chapters/:chapterId",
+        "204",
+        "Idempotency-Key",
+        "404 not_found",
+        "503 tma_unavailable",
+        "dictation_texts",
+        "0…N-1",
+        "Удалить?",
+        "Да",
+        "Отмена",
+        "BooksScreen.tsx",
+        "ChaptersScreen.tsx",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/каскад/iu);
+      expect(doc).toMatch(/активн\p{L}*/iu);
+    }
+    expect(README).toContain("BooksApi.remove");
+    expect(README).toContain("ChaptersApi.remove");
+    expect(AGENTS).toContain("deleteBook");
+    expect(AGENTS).toContain("deleteChapter");
+  });
+
+  it("документирует обязательный type и правило разбора обёртки плана", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "PLAN_EDIT_SYSTEM_PROMPT",
+        "parseModelEditPlan",
+        "modelEditPlanSchema",
+        "adapters/llm-prompts.ts",
+        "type",
+        "shorten_paragraph",
+        "move_block",
+        "delete_last",
+        "replace_text",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/обёртк/iu);
+      expect(doc).toMatch(/строг\p{L}+ схем/iu);
+    }
+    expect(AGENTS).toContain("domain/edit-plan.ts");
+    expect(README).toContain("invalid-schema");
+  });
+
+  it("документирует визуальный стиль, темы и prefers-reduced-motion", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "prefers-reduced-motion",
+        "tokens.css",
+        "global.css",
+        "components.css",
+        "light/dark",
+        "--focus-ring",
+        "--transition-base",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/контраст/iu);
+      expect(doc).toMatch(/тем(?:а|ы|у)/iu);
+    }
+    expect(README).toContain("tokens.test.ts");
+    expect(AGENTS).toContain("web/src/styles/tokens.test.ts");
+  });
+
+  it("ADR-067 фиксирует решения спеки 008, индекс MEMORY.md ссылается на него", () => {
+    for (const marker of [
+      "PLAN_EDIT_SYSTEM_PROMPT",
+      "parseModelEditPlan",
+      "modelEditPlanSchema",
+      "type",
+      "DELETE /api/books/:bookId",
+      "DELETE /api/chapters/:chapterId",
+      "Idempotency-Key",
+      "204",
+      "404 not_found",
+      "503 tma_unavailable",
+      "dictation_texts",
+      "Удалить?",
+      "Да",
+      "Отмена",
+      "prefers-reduced-motion",
+      "light/dark",
+      "ADR-059",
+      "ADR-060",
+      "ADR-061",
+      "ADR-066",
+    ]) {
+      expect(ADR_067, marker).toContain(marker);
+    }
+    expect(MEMORY).toContain(
+      "decisions/067-edit-plan-wrapper-delete-and-visual-direction.md",
+    );
+    expect(MEMORY).toContain("ADR-067");
   });
 });
 

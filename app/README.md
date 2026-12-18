@@ -453,6 +453,20 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<туннель>/api/session  
   `telegram_id` и возвращает только публичные данные: имя/username, активные
   книгу и главу, `botUsername`, `publicUrl` и лимиты. Повторный запрос не
   создаёт второго автора.
+- Удаление книги и главы: `DELETE /api/books/:bookId` и
+  `DELETE /api/chapters/:chapterId` — тонкие обработчики поверх
+  `BookService.deleteBook`/`ChapterService.deleteChapter`. Владелец берётся
+  только из проверенного `initData`, id проверяется как UUID до SQL; успех —
+  `204` без тела. `Idempotency-Key` не требуется (`IDEMPOTENT_ROUTES` не
+  менялся): повтор, чужой, несуществующий и невалидный id дают одинаковый
+  `404 not_found` («Не найдено.») без названий и id; без сервиса или базы —
+  `503 tma_unavailable`. Удаление книги каскадно удаляет её главы и настройки
+  книги, сбрасывает активную книгу/главу автора (`on delete set null`) и не
+  затрагивает другие книги владельца. Удаление главы в той же транзакции
+  перенумеровывает оставшиеся главы в `0…N-1`, сбрасывает активную главу
+  книги и обнуляет `target_chapter_id`/`target_book_id` в `dictation_texts`;
+  сами записи и черновики владельца остаются активными. Ответы и логи не
+  содержат `ownerId`, названий, текста и внутренних ошибок.
 - Книги: `GET /api/books` возвращает книги только владельца —
   `{ books, activeBookId }`, у каждой книги `id`, `title`, `isActive` и
   `createdAt`; пустой список — валидное состояние, а не ошибка. `POST /api/books`
@@ -612,6 +626,20 @@ curl -sS -o /dev/null -w '%{http_code}\n' https://<туннель>/api/session  
   правку, параллельный дубль — `409 busy`. Схемы запроса и ответа —
   `editInstructionRequestSchema` и `editPreviewResponseSchema` в
   `src/api/contracts.ts`, общие с UI.
+- План правки от LLM: `PLAN_EDIT_SYSTEM_PROMPT` в
+  `src/adapters/llm-prompts.ts` требует плоский объект операции с обязательным
+  полем `type` (`shorten_paragraph`, `move_block`, `delete_last`,
+  `replace_text`) и запрещает обёртку `{"<тип>": {…}}`; примеры показывают
+  форму всех четырёх операций и итоговый ответ
+  `{ "summary": string, "operations": [ { "type": "…", … } ] }`. При этом
+  `parseModelEditPlan` в `domain/edit-plan.ts` до строгой схемы
+  `modelEditPlanSchema` (`zod`) терпимо нормализует только однозначную обёртку
+  `{"<тип>": {…}}` без собственного `type`: один ключ известного типа,
+  значение — обычный объект без вложенных `type` и имён операций; входной
+  payload не мутируется и поля верхнего уровня не меняются. Обёртки с
+  неизвестным типом, несколькими ключами, не-объектным значением или вложенным
+  `type` по-прежнему дают `invalid-schema` (`502 planning_failed`), а схема,
+  сохранённые планы и применение правки не ослаблены.
 - Решение по правке: `POST /api/edits/:editId/apply` применяет сохранённый план
   и возвращает `{ kind: "applied", chapter }` — обновлённую главу с полным
   текстом и объёмом; `POST /api/edits/:editId/reject` переводит правку в
@@ -746,6 +774,30 @@ npm run build:web             # только UI, если backend не меня�
   без названий и id. «Открыть» ведёт на `/chapters/<id>`, а возврат в шапке
   самого списка глав — на `/books`. Тесты — `web/src/screens/ChaptersScreen.test.tsx`
   на фейковом сервере глав без сети и токенов.
+- Удаление книги и главы в TMA (`web/src/screens/BooksScreen.tsx`,
+  `ChaptersScreen.tsx`, `web/src/api/books.ts`/`chapters.ts`): кнопка
+  «Удалить» с доступной подписью и зоной ≥44×44 px открывает внутри карточки
+  или строки инлайн-подтверждение «Удалить?» с кнопками «Да» и «Отмена» — без
+  модальных окон и ввода названия; одновременно открыто подтверждение только
+  одного элемента. «Отмена» скрывает подтверждение и ничего не вызывает.
+  «Да» отправляет `BooksApi.remove`/`ChaptersApi.remove`
+  (`DELETE /api/books/:bookId` или `DELETE /api/chapters/:chapterId`, без
+  `Idempotency-Key`), кнопки блокируются на время запроса (синхронный guard и
+  `isPending`), повторное удаление невозможно. После `204` экран перечитывает
+  данные с сервера: удаление книги убирает кэш структуры и инвалидирует список
+  книг и черновики, удаление главы убирает кэш главы, инвалидирует структуру
+  книги, список книг и черновики; позиции `0…N-1`, объёмы, активные
+  книга/глава и цели черновиков приходят из обновлённых данных. При удалении
+  активной книги/главы сервер сбрасывает активную сущность: список/структура
+  показывают оставшиеся элементы без бейджа «Активная» с кнопкой выбора, а
+  после удаления последней книги или главы — пустое состояние («У вас пока нет
+  книг» / «Добавьте первую главу»); диктовка и «Черновики» продолжают
+  работать. `404` (чужой или уже удалённый id) показывается как «Не найдено.»
+  с обновлением списка/структуры без повтора, а `503`/сетевая ошибка оставляют
+  элемент на месте и позволяют повторить удаление. Тесты —
+  `web/src/screens/BooksScreen.test.tsx`,
+  `web/src/screens/ChaptersScreen.test.tsx`,
+  `web/src/test/e2e-deletion.test.tsx`.
 - Экран «Глава» (`web/src/screens/ChapterScreen.tsx`, T-009, действия — T-015)
   открывается по `/chapters/:chapterId` и читает `GET /api/chapters/:chapterId`:
   показывает название книги, название главы, позицию, объём в словах и полный
@@ -874,12 +926,40 @@ npm run build:web             # только UI, если backend не меня�
   `/edits/:editId`, `/export`, `/drafts`. Неизвестный маршрут ведёт на
   `/books`, невалидный или отсутствующий id — на ближайший родительский экран;
   возврат есть на каждом шаге (ссылка в шапке и Telegram BackButton).
-- Дизайн-токены — `web/src/styles/tokens.css`: светлая и тёмная палитра
-  (`data-theme` из `colorScheme` Telegram, а при его отсутствии — из яркости
-  `themeParams.bg_color`), safe-area через `env(safe-area-inset-*)`, зона
-  нажатия не меньше 44×44 px, mobile-first вёрстка 320–430 px. Экраны и
-  компоненты не используют `innerHTML` и `dangerouslySetInnerHTML`, тексты
-  интерфейса на русском.
+- Визуальный стиль TMA (дизайн-система): тёплое направление «литературный
+  дневник» — мягкий бумажный фон с градиентом (`--bg-gradient`), поверхности
+  `--surface`/`--surface-elevated`/`--surface-muted`, терракотовый акцент в
+  светлой теме и тёплый янтарный в тёмной; обе темы light/dark задаются
+  `data-theme` (`colorScheme` Telegram, а при его отсутствии — яркость
+  `themeParams.bg_color`) и проверяются на WCAG-контраст в
+  `web/src/styles/tokens.test.ts`. `web/src/styles/tokens.css` задаёт шкалу
+  теней `--shadow-sm`/`--shadow-md`/`--shadow-lg`, радиусы
+  `--radius-sm`/`--radius`/`--radius-lg`/`--radius-pill`, типографику на
+  системных шрифтах (`--font-size-xs…xl`, `--font-weight-*`,
+  `--line-height`/`--line-height-tight`), видимый фокус
+  `--focus-ring`/`--focus-ring-offset`/`--focus-ring-shadow`, токены движения
+  `--transition-fast`/`--transition-base`/`--ease-standard`/`--motion-enter-y`/
+  `--motion-press-scale`, safe-area через `env(safe-area-inset-*)` и
+  `--tap-min: 44px` при mobile-first вёрстке 320–430 px. `global.css` задаёт
+  базовую типографику, фон-градиент, ссылки, `:focus-visible` и глобальный
+  блок `@media (prefers-reduced-motion: reduce)`, который отключает анимации,
+  переходы, трансформации и плавную прокрутку. `web/src/styles/components.css`
+  оформляет базовые компоненты (`Button` с вариантами primary/secondary/
+  danger/ghost, спиннером и состоянием загрузки, `Field` с ошибкой,
+  `Loading` со скелетоном и подписью, `Toast` с кнопкой закрытия и ролями
+  `alert`/`status`, `Header` с переносом длинного текста) и все семь экранов
+  TMA в едином языке: карточки книг/глав с бейджем активной, вкладки и панели
+  диктовки, блоки «до/после», тона статусов черновиков, квитанция экспорта,
+  стартовая карточка и инлайн-подтверждение удаления. Эффекты — только CSS:
+  `@keyframes enter-up` (появление экрана/карточек/списков ≤250 ms),
+  `details-reveal`, `loading-shimmer`, `toast-in`, `button-spin` и отклик
+  `:active`; блок `@media (prefers-reduced-motion: reduce)` в
+  `components.css` отключает движение и масштаб, оставляя статичный индикатор
+  загрузки и подпись «Загрузка…». CSS-контракты длинных текстов
+  (`.chapter-view__text` — `pre-wrap` без обрезки,
+  `.edit-preview__fragment-text` и `.drafts__full-text` — прокрутка без
+  обрезки) сохранены. Экраны и компоненты не используют `innerHTML` и
+  `dangerouslySetInnerHTML`, тексты интерфейса на русском.
 - В клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
   `GROQ_API_KEY`, `OPENCODE_GO_API_KEY`, `OPENCODE_GO_SESSION`, `DATABASE_URL`,
   имена `OPENCODE_GO_*` и значения `initData`: имена и характерные
@@ -907,7 +987,12 @@ npm run build:web             # только UI, если backend не меня�
   нажатия 44×44 px и mobile-first 320–430 px закреплены
   `web/src/telegram/context.test.tsx`, `web/src/telegram/adapter.test.ts` и
   `web/src/styles/tokens.test.ts` — проверяются CSS-токены и фактический
-  `data-theme`/`theme-color` после рендера провайдера.
+  `data-theme`/`theme-color` после рендера провайдера. Контракт нового
+  визуального слоя — контраст ключевых пар обеих тем, обязательные токены,
+  `:focus-visible`, CSS-классы компонентов и экранов, `@keyframes`/переходы
+  ≤250 ms и блоки `@media (prefers-reduced-motion: reduce)` в `global.css` и
+  `components.css` с сохраняющимся индикатором загрузки — тоже в
+  `web/src/styles/tokens.test.ts`.
 - Гигиена тестов (`web/src/test/setup.ts`, `web/src/test/hygiene.ts`): после
   каждого теста снимаются таймеры (включая фейковые, даже если тест сам вернул
   реальные часы), обрываются открытые XHR, возвращаются подменённые
@@ -1193,7 +1278,15 @@ npm run build   # dist/ с копией SQL-миграций и web/dist чер�
   `test/formatting-queue-restart.test.ts` и e2e
   `web/src/test/e2e-drafts.test.tsx` / `web/src/test/e2e-drafts-edge.test.tsx`
   (удалённая целевая глава, `409 chapter_busy`, повтор ключа, рестарт очереди,
-  матрица изоляции двух авторов).
+  матрица изоляции двух авторов). Удаление книги и главы с
+  инлайн-подтверждением и обновлением списка/структуры/кэшей закреплено в
+  `test/api-books.test.ts` (DELETE, `204`, `404`, `503`, каскад),
+  `test/api-chapters.test.ts` (DELETE, перенумерация `0…N-1`, сброс активной
+  главы), `test/api-isolation-matrix.test.ts`, `test/owner-isolation.test.ts`,
+  `web/src/test/e2e-deletion.test.tsx` и сценарии удаления в
+  `test/e2e.test.ts`; правило разбора обёртки плана правки — в
+  `test/edit-plan.test.ts`, `test/opencode-llm.test.ts`,
+  `test/llm-adapter.test.ts` и `test/e2e-edit-wrapper.test.ts`.
 - Opt-in тесты на живом Postgres (`test/chapter-append-live.test.ts`,
   `test/chapter-positions-live.test.ts`, `test/edit-transaction-live.test.ts`,
   `test/api-requests-live.test.ts`, `test/migrate-live.test.ts`) включаются
@@ -1205,9 +1298,12 @@ npm run build   # dist/ с копией SQL-миграций и web/dist чер�
   базу; `migrate-live` применяет схему идемпотентно.
 - `test/config.test.ts` проверяет полноту `.env.example` (единственный тест
   полноты шаблона), а `test/docs.test.ts` — что README называет все переменные
-  конфига, новые маршруты, экран `/drafts`, статусы, ADR и что документация не
-  содержит секретов и обещаний обработки голосовых ботом; неизменность
-  ручного чек-листа владельца с чекбоксами зафиксирована отдельной проверкой.
+  конфига, новые маршруты (включая `DELETE /api/books/:bookId` и
+  `DELETE /api/chapters/:chapterId`), удаление в TMA, правило обёртки плана
+  правки и `type` в промпте, визуальный стиль и `prefers-reduced-motion`, экран
+  `/drafts`, статусы, ADR и что документация не содержит секретов и обещаний
+  обработки голосовых ботом; неизменность ручного чек-листа владельца с
+  чекбоксами зафиксирована отдельной проверкой.
 - Тесты не ходят во внешнюю сеть, не содержат ключей и не требуют `.env`;
   каждый закрывает свои серверы, пулы и временные каталоги.
 - LibreOffice в автоматических гейтах не нужен: OOXML проверяется распаковкой

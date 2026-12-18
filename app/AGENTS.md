@@ -62,6 +62,15 @@ HTTPS-туннель, сборку UI, переменные, лимиты и с�
 диктовка). Экран «Черновики» (`/drafts`) показывает список, статусы, полный
 текст и действия; бот голосовые игнорирует (ADR-052…ADR-057). Документация и
 `test/docs.test.ts` обновлены в T-009.
+Спека 008 (T-001…T-012): `PLAN_EDIT_SYSTEM_PROMPT` требует обязательное поле
+`type` и плоскую форму операций, а `parseModelEditPlan` нормализует только
+однозначную обёртку `{"<тип>": {…}}` до строгой схемы; `DELETE`-маршруты книги
+и главы (`204` без тела, без `Idempotency-Key`, единый `404`, каскад и
+перенумерация, черновики сохраняются) и удаление в TMA с инлайн-подтверждением
+«Удалить?»/«Да»/«Отмена»; обновлённый визуальный слой (тёплые темы light/dark,
+токены, компоненты, все семь экранов, CSS-эффекты и `prefers-reduced-motion`);
+сквозные e2e удаления и обёртки плана — T-011, документация, ADR и docs-гейт —
+T-012.
 
 ## Правила и границы
 
@@ -112,6 +121,31 @@ HTTPS-туннель, сборку UI, переменные, лимиты и с�
   телефоне вне кода и скриптов; VPS + WireGuard/Caddy — позже, на проде. Живой
   прогон на телефоне выполняет вручную владелец (человек), отдельной
   задачи-приёмки с evidence нет.
+- **Удаление в TMA (спека 008).** Кнопка «Удалить» в карточке книги
+  (`BooksScreen.tsx`) и строке главы (`ChaptersScreen.tsx`) открывает
+  инлайн-подтверждение «Удалить?»/«Да»/«Отмена» внутри элемента (без модальных
+  окон и ввода названия), одно открытое подтверждение на список; `BooksApi.remove`
+  и `ChaptersApi.remove` вызывают `DELETE /api/books/:bookId` /
+  `DELETE /api/chapters/:chapterId` без `Idempotency-Key`. Синхронный guard и
+  `isPending` защищают от двойного удаления; после `204` кэши обновляются по
+  карте (`structure`, `chapter`, `books`, `dictation-texts`), при удалении
+  активной книги/главы сервер сбрасывает активную сущность, а последний
+  элемент даёт пустое состояние; `404` — «Не найдено.» без повтора, `503`/сеть
+  оставляют элемент и подтверждение для повтора. `innerHTML`/
+  `dangerouslySetInnerHTML` не используются.
+- **Визуальный слой и движение TMA (спека 008).** Тёплые темы light/dark,
+  токены, шрифты, фокус, тени/радиусы и движение — только в
+  `web/src/styles/tokens.css` и `global.css`; компоненты и все семь экранов
+  оформлены в `components.css` в терминах токенов, разметка меняется
+  аддитивно. Новые цвета/длительности не задаются магическими значениями,
+  внешние шрифты и зависимости не подключаются, контраст обеих тем и CSS-классы
+  проверяет `web/src/styles/tokens.test.ts`. Любые эффекты — CSS-only
+  (`enter-up`, `details-reveal`, `loading-shimmer`, `toast-in`, `button-spin`,
+  `:active`) с длительностью из `--transition-base` (≤250 ms), без
+  JS-таймеров; `@media (prefers-reduced-motion: reduce)` в `global.css` и
+  `components.css` отключает анимации, переходы и трансформации, сохраняя
+  статичный индикатор и подпись загрузки. Визуальную приёмку выполняет
+  владелец вручную (ADR-047/ADR-058).
 - **Документация — инструкция.** `README.md` позволяет пройти сценарии без
   чтения кода; `test/docs.test.ts` проверяет ключи env, скрипты `package.json`,
   пути, маршруты и разделы-контракты, а не точные формулировки. Секреты —
@@ -163,9 +197,11 @@ src/
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
   http/api/audio-upload.ts # заголовки и тело аудио WebView (MIME, 1…600 с, лимит)
   http/api/handlers/session.ts # GET /api/session: публичные данные автора
-  http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate поверх BookService
-  http/api/handlers/chapters.ts # структура, создание, переименование, move/activate
-                      # глав и полный текст главы (T-005)
+  http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate и
+                      # DELETE /api/books/:bookId (204, без Idempotency-Key) поверх BookService
+  http/api/handlers/chapters.ts # структура, создание, переименование, move/activate,
+                      # DELETE /api/chapters/:chapterId (204, перенумерация) и
+                      # полный текст главы (T-005)
   http/api/handlers/dictation.ts # голос (только ASR → dictation_texts), текст
                       # диктовки, pending: состояние и однократное применение (T-010, 007)
   http/api/handlers/dictation-texts.ts # /api/dictation/texts: список, детали,
@@ -194,7 +230,9 @@ src/
                       # PlanningError, ExportDeliveryError без чужих данных
   domain/export.ts    # EXPORT_FORMATS/EXPORT_SCOPES, ExportResult/ExportSummary,
                       # summarizeExport и текст пустой книги — общий для API и UI
-  domain/edit-plan.ts # схема EditPlan (zod), детерминированное применение операций, baseHash
+  domain/edit-plan.ts # строгая схема EditPlan (zod) и нормализация только
+                      # однозначной обёртки {"<тип>":{…}} до safeParse (без
+                      # type/вложенных типов, payload не мутируется), применение операций, baseHash
   domain/edit-preview.ts # предпросмотр правки: детерминированный затронутый абзац
                       # (shorten_paragraph, move_block, delete_last, replace_text)
   domain/idempotency.ts# ключ UUID, TTL 24 ч, зависание 120 с, санитайзер ответа
@@ -252,6 +290,9 @@ src/
   adapters/asr-http.ts # ASR-исходы попытки поверх общих HTTP-хелперов
   adapters/http.ts    # общие для ASR/LLM: fetch с таймаутом, классификация 429/5xx, JSON
   adapters/llm.ts     # LLM: Gemini + валидация плана zod + один повтор по бюджету p95
+  adapters/llm-prompts.ts # русские провайдер-нейтральные промпты: PLAN_EDIT_SYSTEM_PROMPT
+                      # требует плоскую операцию с обязательным type и запрещает обёртку;
+                      # FORMAT_TRANSCRIPT_SYSTEM_PROMPT и EDIT_PLAN_RESPONSE_SCHEMA
   adapters/gemini/
     asr.ts            # Gemini Transcribe 1: inline-аудио, ru-RU, формы steps/generateContent, ключ в заголовке
     llm.ts            # Gemini 4 Hydrogen: generateContent, responseSchema, ключ в заголовке
@@ -294,8 +335,10 @@ web/
     api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
                         # useDictationApi/useDictationTextsApi/useSessionApi/
                         # useEditsApi/useExportApi
-    api/books.ts        # GET/POST /api/books и activate, Idempotency-Key
-    api/chapters.ts     # структура, текст главы, создание, переименование, move/activate
+    api/books.ts        # GET/POST /api/books, activate, bookPath и remove →
+                        # DELETE /api/books/:bookId без Idempotency-Key
+    api/chapters.ts     # структура, текст главы, создание, переименование, move/activate,
+                        # remove → DELETE /api/chapters/:chapterId без Idempotency-Key
     api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
     api/dictation.ts    # голос ASR, текстовая диктовка, pending, пути текстов
     api/dictation-texts.ts # GET/POST /api/dictation/texts*: список, детали,
@@ -307,14 +350,22 @@ web/
     api/session.ts      # GET /api/session: публичные данные и botUsername;
                         # экран «Диктовка» ссылку на бота не использует
     api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
-    components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast
-    screens/            # books (T-007), chapters (T-008), chapter (T-009),
-                        # dictation (T-014, 007/T-005), drafts (007/T-006),
+    components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast;
+                        # Button — варианты/спиннер, Field — field--invalid, States — скелетон,
+                        # Toast — варианты/кнопка закрытия, Header — перенос длинного текста
+    screens/            # books (T-007; удаление с инлайн-подтверждением), chapters (T-008; удаление),
+                        # chapter (T-009), dictation (T-014, 007/T-005), drafts (007/T-006),
                         # edit (T-015), edit-preview (T-015), export (T-016),
                         # open-from-bot
-    styles/             # tokens.css (light/dark, safe-area, 44px), global.css,
-                        # components.css (.chapter-view__text — pre-wrap, без обрезки;
-                        # .edit-preview__fragment-text — прокрутка без обрезки)
+    styles/             # tokens.css (тёплые light/dark, градиент, тени, радиусы,
+                        # типографика, --focus-ring, --transition-*/--motion-*, safe-area, 44px),
+                        # global.css (типографика, фон, :focus-visible, prefers-reduced-motion),
+                        # components.css (компоненты, все экраны, keyframes enter-up/details-reveal/
+                        # loading-shimmer/toast-in/button-spin, reduced-motion; .chapter-view__text —
+                        # pre-wrap, без обрезки; .edit-preview__fragment-text и .drafts__full-text —
+                        # прокрутка без обрезки)
+    styles/tokens.test.ts # контракт токенов: light/dark, контраст WCAG, safe-area, 44px,
+                        # prefers-reduced-motion, эффекты и CSS-классы
     lib/books-cache.ts  # активная книга в ["books"] после activate на экранах
                         # диктовки, правки и главы
     lib/validation.ts   # названия книги и главы 1…200 символов, инструкция правки
@@ -359,6 +410,8 @@ web/
                                 # подтверждение raw/formatted, кэш (007/T-008)
     test/e2e-drafts-edge.test.tsx # удалённая цель → черновик, 409 chapter_busy,
                                 # повтор Idempotency-Key (007/T-008)
+    test/e2e-deletion.test.tsx # удаление книги/главы в TMA: подтверждение, 204,
+                               # кэши, активные сущности, 404/503/сеть, черновики (008/T-011)
     screens/DraftsScreen.test.tsx # «Черновики»: статусы, опрос, действия, 16 it
 ```
 
@@ -409,11 +462,16 @@ LLM, Telegram и таймеры фейковые; фикстура закрыв�
 `test/docs.test.ts` проверяет скрипты, пути, env-ключи, контрактные
 идентификаторы и разделы-контракты T-017 (команды запуска, long polling и
 health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чекбоксы
-пилота, DOCX в LibreOffice Writer), а также контракт T-009 спеки 007: новые
-маршруты `/api/dictation/texts*`, экран `/drafts`, статусы, ADR-029/ADR-057,
-отсутствие обещаний обработки голосовых ботом и неизменность ручного чек-листа
-владельца; `test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и
-в сборке (`npm test` собирает `vite build`).
+пилота, DOCX в LibreOffice Writer), контракт T-009 спеки 007 (новые маршруты
+`/api/dictation/texts*`, экран `/drafts`, статусы, ADR-029/ADR-057, отсутствие
+обещаний обработки голосовых ботом) и контракт T-012 спеки 008:
+`DELETE /api/books/:bookId` и `DELETE /api/chapters/:chapterId`, удаление в TMA
+с инлайн-подтверждением, `PLAN_EDIT_SYSTEM_PROMPT`/`parseModelEditPlan` и
+правило обёртки/`type`, обновлённый визуальный стиль и
+`prefers-reduced-motion`, ADR-059/ADR-067 и ссылки в `MEMORY.md`, неизменность
+ручного чек-листа владельца и отсутствие секретов; новых переменных окружения
+нет; `test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и в
+сборке (`npm test` собирает `vite build`).
 
 Экран «Книги» (T-007) берёт `ApiClient` из `ApiClientProvider`, поэтому
 компонентные тесты и будущая оболочка подменяют клиент целиком: `fetchImpl`
@@ -751,6 +809,14 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   фейковом `initData` и loopback: список, создание, валидация, идемпотентность,
   переключение, матрица двух авторов, сохранение после нового пула, `/books`
   бота и диктовка в главу активной книги; сеть и Telegram не нужны.
+  `DELETE /api/books/:bookId` (`204` без тела) — тонкий обработчик поверх
+  `BookService.deleteBook`, владелец из проверенной подписи, UUID проверяется
+  до SQL; `Idempotency-Key` не требуется (`IDEMPOTENT_ROUTES` не менялся),
+  чужой/несуществующий/невалидный и повторно удалённый id дают одинаковый
+  `404 not_found` без названий и id, без сервиса/базы — `503 tma_unavailable`.
+  Каскад схемы удаляет главы и `book_settings`, сбрасывает активную книгу/главу
+  автора (`on delete set null`), не трогает другие книги и сохраняет
+  `dictation_texts` владельца (цель обнуляется).
 - Главы в API (T-004): `GET /api/books/:bookId/chapters`,
   `POST /api/books/:bookId/chapters`, `PATCH /api/chapters/:chapterId`,
   `POST /api/chapters/:chapterId/move` и
@@ -781,6 +847,13 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   переименование, перестановка с нормализацией, выбор в `book_settings`,
   сохранение после нового пула, матрица двух авторов и access-лог без названий;
   сеть, Telegram и токены не нужны.
+  `DELETE /api/chapters/:chapterId` (`204` без тела) — тонкий обработчик поверх
+  `ChapterService.deleteChapter`: владелец только из подписи, `Idempotency-Key`
+  не требуется, чужой/несуществующий/невалидный id — одинаковый `404
+  not_found`, без сервиса/базы — `503 tma_unavailable`. В той же транзакции
+  оставшиеся главы перенумеровываются `0…N-1`, активная глава книги
+  сбрасывается, `target_chapter_id`/`target_book_id` в `dictation_texts`
+  обнуляются, а сами записи и черновики остаются активными.
 - Текст главы в API (T-005): `GET /api/chapters/:chapterId` — тонкий
   обработчик `getChapterText` в `src/http/api/handlers/chapters.ts` поверх
   `ChapterService.getChapterContext` (`src/services/chapters.ts`), владелец —
@@ -1099,7 +1172,15 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `/api/dictation/texts*`, идемпотентность, бессрочное хранение
   `dictation_texts`, неизменность `pending_dictations`, TTL аудио 24 ч и
   retention, бот без обработки голосовых; ручной чек-лист US-1…US-7 с
-  чекбоксами сохранён без изменений.
+  чекбоксами сохранён без изменений. Спека 008 (T-012): README документирует
+  `DELETE /api/books/:bookId` и `DELETE /api/chapters/:chapterId` (`204` без
+  тела, без `Idempotency-Key`, `404` для чужих/несуществующих/невалидных id,
+  `503` без сервиса/базы, каскад/перенумерация/сохранность черновиков),
+  удаление книги и главы в TMA с инлайн-подтверждением
+  «Удалить?»/«Да»/«Отмена» и поведение при удалении активной сущности, правило
+  обёртки плана (`type` в промпте, нормализация однозначной обёртки, строгая
+  схема) и обновлённый визуальный стиль, темы и `prefers-reduced-motion`;
+  ручной чек-лист US-1…US-7 с чекбоксами сохранён без изменений.
 - `deploy/README.md` — DNS, BotFather, HTTPS, Compose, проверка `/health` и
   `/ready`, логи, бэкап, обновление и откат TMA → бот.
 - `deploy/phone/README.md` — стенд на Linux-телефоне без контейнеров: требования
@@ -1123,6 +1204,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   очередь форматирования, HTTP-маршруты и UI (§3–§7), удаление голосового
   fallback (§8), конфигурация и retention (§9); `specs/007-dictation-drafts/spec.md`
   — FR-1…FR-7. Решения — ADR-052…ADR-057 в `memory/decisions/`.
+  `specs/008-ui-fixes-and-polish/plan.md` — промпт/обёртка плана правки,
+  удаление книг/глав и визуальное направление (§7), гейты; `spec.md` — сценарии
+  спеки 008. Решения — ADR-059…ADR-067; индекс — `memory/MEMORY.md`.
 - `.env.example` содержит все переменные, которые читает `src/config.ts`, с
   пустыми значениями; полноту шаблона проверяет ровно один тест —
   `test/config.test.ts`, а `test/docs.test.ts` проверяет, что каждая переменная
@@ -1335,6 +1419,21 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   В логах — модель, операция, статус, размеры и время, но не ключ, не текст
   главы, не инструкция и не расшифровка. Тесты — `test/llm-adapter.test.ts` и
   `test/edit-plan.test.ts` на фейковом `fetch`, без сети и токенов.
+  Промпты вынесены в провайдер-нейтральный `adapters/llm-prompts.ts`:
+  `PLAN_EDIT_SYSTEM_PROMPT` требует плоский объект операции с обязательным
+  полем `type` (`shorten_paragraph`, `move_block`, `delete_last`,
+  `replace_text`), показывает форму всех четырёх операций и запрещает обёртку
+  `{"<тип>": {…}}`; `FORMAT_TRANSCRIPT_SYSTEM_PROMPT` и
+  `EDIT_PLAN_RESPONSE_SCHEMA` не ослаблены. `parseModelEditPlan` в
+  `domain/edit-plan.ts` до `modelEditPlanSchema.safeParse` нормализует только
+  однозначную обёртку: обычный объект без собственного `type`, ровно один ключ
+  известного типа, значение — обычный объект без ключей `type` и имён
+  операций; результат — `{"type":"<тип>", ...поля}`, входной payload не
+  мутируется. Неизвестные/неоднозначные обёртки, лишние поля и неверные типы
+  по-прежнему дают `invalid-schema`/`PlanningError`; `editOperationSchema`,
+  `modelEditPlanSchema`, `storedEditPlanSchema`, `parseStoredEditPlan`,
+  `applyEditOperations`, `buildEditPlan` и повторная проверка в
+  `services/edits.ts` не ослаблены (ADR-059, ADR-067).
 - Метрики и p95 (T-016): `src/metrics/latency.ts` — чистый расчёт количества,
   p50/p95/max по скачиванию, ASR, LLM и общему времени (перцентиль — ближайший
   ранг, чтобы значение совпадало с реальной длительностью). Перцентили считаются
@@ -1361,5 +1460,22 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   p50/p95 и отсутствие маркеров рукописи, расшифровки и данных автора в логах;
   своих пул и временные каталоги закрывает. Живой пилот (10 диктовок 1–10 минут,
   `npm run latency`, действие при превышении) описан в `app/README.md`.
+- Сквозной e2e спеки 008 (T-011): `web/src/test/e2e-deletion.test.tsx` проходит
+  удаление книги и главы из UI через инлайн-подтверждение, `204`, обновление
+  списка/структуры/кэшей, удаление активной книги/главы и пустые состояния,
+  повторное удаление и чужой id → «Не найдено.», `503`/сетевую ошибку без
+  потери данных, работу диктовки и «Черновиков» после удаления и отсутствие
+  запросов к удалённому id; `test/e2e.test.ts` проверяет удаление через HTTP
+  API (каскад, перенумерация, черновик, повтор/чужой id — `404`, чистые логи);
+  `test/e2e-edit-wrapper.test.ts` — правку через opencode-адаптер с обёрткой
+  `{"<тип>": {…}}` и смешанным списком без `502 planning_failed`, а также
+  прежнюю ошибку на невалидной обёртке. Матрица изоляции
+  (`test/api-isolation-matrix.test.ts`, `test/owner-isolation.test.ts`)
+  покрывает `DELETE /api/books/:bookId` и `DELETE /api/chapters/:chapterId`
+  (чужой/несуществующий/невалидный id → одинаковый `404`, данные второго
+  автора не меняются); `test/api-books.test.ts` и `test/api-chapters.test.ts`
+  добавили успешное/повторное удаление, `204`, `404`, `503`, каскад,
+  перенумерацию и сохранность `dictation_texts`. Внешние ASR/LLM/Telegram,
+  loopback-fetch и временные каталоги — фейковые, сеть и токены не нужны.
 - Статусы задач в `specs/*/tasks.md` меняет только оркестратор.
 - Коммиты делает оркестратор, не агенты.
