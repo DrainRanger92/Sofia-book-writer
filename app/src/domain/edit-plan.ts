@@ -116,6 +116,71 @@ export function stripMarkdownFence(raw: string): string {
   return match?.[1]?.trim() ?? trimmed;
 }
 
+const EDIT_OPERATION_TYPES = [
+  "shorten_paragraph",
+  "move_block",
+  "delete_last",
+  "replace_text",
+] as const;
+
+const EDIT_OPERATION_TYPE_SET = new Set<string>(EDIT_OPERATION_TYPES);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value) as unknown;
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * Однозначная обёртка операции `{"<тип>": {…}}` → `{"type":"<тип>", …поля}`.
+ * Нормализуются только элементы без собственного `type`, с единственным ключом
+ * известного типа, объектным значением без вложенных `type`/имён операций;
+ * всё остальное возвращается как есть и отклоняется строгой схемой. Исходный
+ * объект не мутируется.
+ */
+function normalizeModelOperation(value: unknown): unknown {
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  if (Object.prototype.hasOwnProperty.call(value, "type")) {
+    return value;
+  }
+
+  const keys = Object.keys(value);
+  if (keys.length !== 1) {
+    return value;
+  }
+  const operationType = keys[0];
+  if (operationType === undefined || !EDIT_OPERATION_TYPE_SET.has(operationType)) {
+    return value;
+  }
+
+  const fields = value[operationType];
+  if (!isPlainObject(fields)) {
+    return value;
+  }
+  for (const fieldName of Object.keys(fields)) {
+    if (fieldName === "type" || EDIT_OPERATION_TYPE_SET.has(fieldName)) {
+      return value;
+    }
+  }
+
+  return { type: operationType, ...fields };
+}
+
+/** Нормализует только `operations` верхнего уровня; прочие поля не трогает. */
+function normalizeModelEditPlanPayload(payload: unknown): unknown {
+  if (!isPlainObject(payload) || !Array.isArray(payload.operations)) {
+    return payload;
+  }
+  return {
+    ...payload,
+    operations: payload.operations.map(normalizeModelOperation),
+  };
+}
+
 /** Разбор ответа модели: пустой ответ, невалидный JSON и неверная схема различны. */
 export function parseModelEditPlan(raw: string): ParsedModelEditPlan {
   const text = stripMarkdownFence(raw);
@@ -130,7 +195,7 @@ export function parseModelEditPlan(raw: string): ParsedModelEditPlan {
     return { kind: "invalid-json" };
   }
 
-  const parsed = modelEditPlanSchema.safeParse(payload);
+  const parsed = modelEditPlanSchema.safeParse(normalizeModelEditPlanPayload(payload));
   if (!parsed.success) {
     return { kind: "invalid-schema" };
   }

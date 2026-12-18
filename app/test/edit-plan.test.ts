@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EditPlanApplicationError,
+  MAX_EDIT_OPERATIONS,
   applyEditOperations,
   buildEditPlan,
   chapterHash,
@@ -66,6 +67,168 @@ describe("EditPlan: разбор ответа модели", () => {
       expect(parsed.plan).not.toHaveProperty("baseHash");
       expect(parsed.plan).not.toHaveProperty("previewText");
     }
+  });
+
+  it("нормализует все четыре однозначные обёртки операций", () => {
+    const wrapped = {
+      summary: "Правка главы",
+      operations: [
+        { shorten_paragraph: { paragraphIndex: 1, text: "Второй коротко." } },
+        { move_block: { from: 0, to: 2 } },
+        { delete_last: {} },
+        { replace_text: { find: "река", replace: "море" } },
+      ],
+    };
+    const expected = {
+      summary: "Правка главы",
+      operations: [
+        { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй коротко." },
+        { type: "move_block", from: 0, to: 2 },
+        { type: "delete_last" },
+        { type: "replace_text", find: "река", replace: "море" },
+      ],
+    };
+
+    expect(parseModelEditPlan(JSON.stringify(wrapped))).toEqual({
+      kind: "ok",
+      plan: expected,
+    });
+    expect(parseModelEditPlan("```json\n" + JSON.stringify(wrapped) + "\n```")).toEqual({
+      kind: "ok",
+      plan: expected,
+    });
+  });
+
+  it("принимает смешанный список обычных операций и обёрток", () => {
+    const parsed = parseModelEditPlan(
+      JSON.stringify({
+        summary: "Смешанный план",
+        operations: [
+          { type: "delete_last" },
+          { shorten_paragraph: { paragraphIndex: 0, text: "Первый." } },
+          { type: "move_block", from: 1, to: 0 },
+          { replace_text: { find: "а", replace: "б" } },
+        ],
+      }),
+    );
+
+    expect(parsed).toEqual({
+      kind: "ok",
+      plan: {
+        summary: "Смешанный план",
+        operations: [
+          { type: "delete_last" },
+          { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый." },
+          { type: "move_block", from: 1, to: 0 },
+          { type: "replace_text", find: "а", replace: "б" },
+        ],
+      },
+    });
+  });
+
+  it("не нормализует summary и поля верхнего уровня", () => {
+    expect(
+      parseModelEditPlan(
+        JSON.stringify({ summary: "Итог", delete_last: {} }),
+      ).kind,
+    ).toBe("invalid-schema");
+    expect(
+      parseModelEditPlan(
+        JSON.stringify({
+          summary: { delete_last: {} },
+          operations: [{ delete_last: {} }],
+        }),
+      ).kind,
+    ).toBe("invalid-schema");
+    expect(
+      parseModelEditPlan(
+        JSON.stringify({
+          summary: "Итог",
+          operations: [{ delete_last: {} }],
+          shorten_paragraph: { paragraphIndex: 0, text: "Не операция." },
+        }),
+      ),
+    ).toEqual({
+      kind: "ok",
+      plan: { summary: "Итог", operations: [{ type: "delete_last" }] },
+    });
+  });
+
+  it.each([
+    ["неизвестный тип", { rewrite_all: {} }],
+    [
+      "несколько ключей",
+      { shorten_paragraph: { paragraphIndex: 0, text: "x" }, delete_last: {} },
+    ],
+    ["лишний ключ рядом с обёрткой", { delete_last: {}, note: "x" }],
+    ["значение null", { delete_last: null }],
+    ["значение массив", { shorten_paragraph: [] }],
+    ["значение строка", { move_block: "0-1" }],
+    ["значение число", { replace_text: 5 }],
+    [
+      "type внутри значения",
+      { shorten_paragraph: { type: "delete_last", paragraphIndex: 0, text: "x" } },
+    ],
+    [
+      "имя операции внутри значения",
+      { shorten_paragraph: { paragraphIndex: 0, text: "x", move_block: {} } },
+    ],
+    ["вложенная обёртка", { delete_last: { delete_last: {} } }],
+    ["нет обязательного поля", { shorten_paragraph: { paragraphIndex: 0 } }],
+    [
+      "неверный тип значения поля",
+      { shorten_paragraph: { paragraphIndex: "0", text: "x" } },
+    ],
+    ["нет поля replace", { replace_text: { find: "a" } }],
+    ["неверный тип to", { move_block: { from: 0, to: "1" } }],
+  ])("отклоняет неоднозначную или невалидную обёртку: %s", (_name, operation) => {
+    const parsed = parseModelEditPlan(
+      JSON.stringify({ summary: "Итог", operations: [operation] }),
+    );
+
+    expect(parsed.kind).toBe("invalid-schema");
+  });
+
+  it("отклоняет больше MAX_EDIT_OPERATIONS операций, в том числе в обёртках", () => {
+    const plain = Array.from({ length: MAX_EDIT_OPERATIONS + 1 }, () => ({
+      type: "delete_last",
+    }));
+    const wrapped = Array.from({ length: MAX_EDIT_OPERATIONS + 1 }, () => ({
+      delete_last: {},
+    }));
+
+    expect(
+      parseModelEditPlan(JSON.stringify({ summary: "Итог", operations: plain })).kind,
+    ).toBe("invalid-schema");
+    expect(
+      parseModelEditPlan(JSON.stringify({ summary: "Итог", operations: wrapped })).kind,
+    ).toBe("invalid-schema");
+  });
+
+  it("не мутирует входной payload при нормализации обёрток", () => {
+    const fields = Object.freeze({ paragraphIndex: 0, text: "Текст." });
+    const operation = Object.freeze({ shorten_paragraph: fields });
+    const payload = Object.freeze({
+      summary: "Итог",
+      operations: Object.freeze([operation]),
+    });
+    const parseSpy = vi.spyOn(JSON, "parse").mockReturnValueOnce(payload);
+    let parsed: ReturnType<typeof parseModelEditPlan>;
+    try {
+      parsed = parseModelEditPlan("{}");
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    expect(parsed).toEqual({
+      kind: "ok",
+      plan: {
+        summary: "Итог",
+        operations: [{ type: "shorten_paragraph", paragraphIndex: 0, text: "Текст." }],
+      },
+    });
+    expect(operation).toEqual({ shorten_paragraph: { paragraphIndex: 0, text: "Текст." } });
+    expect(payload.operations).toEqual([{ shorten_paragraph: { paragraphIndex: 0, text: "Текст." } }]);
   });
 });
 

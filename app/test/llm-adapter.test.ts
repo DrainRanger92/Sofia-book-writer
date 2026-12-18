@@ -260,7 +260,22 @@ describe("LlmPort: план правки", () => {
     expect(userPrompt).toContain(INSTRUCTION);
     // Абзацы пронумерованы, чтобы индексы в плане были проверяемыми.
     expect(userPrompt).toContain("[1] Второй абзац про реку и рыбалку.");
-    expect(body.systemInstruction.parts[0]!.text).toContain("Не добавляй новых фактов");
+    const systemPrompt = body.systemInstruction.parts[0]!.text;
+    expect(systemPrompt).toContain("Не добавляй новых фактов");
+    // Промпт требует обязательное поле type и плоскую форму операций.
+    expect(systemPrompt).toContain('обязательным полем "type"');
+    expect(systemPrompt).toContain('Не оборачивай операцию в {"<тип>": { … }}');
+    expect(systemPrompt).toContain(
+      '{"type":"shorten_paragraph","paragraphIndex":…,"text":…}',
+    );
+    expect(systemPrompt).toContain('{"type":"move_block","from":…,"to":…}');
+    expect(systemPrompt).toContain('{"type":"delete_last"}');
+    expect(systemPrompt).toContain(
+      '{"type":"replace_text","find":…,"replace":…}',
+    );
+    expect(systemPrompt).toContain(
+      '{ "summary": string, "operations": [ { "type": "…", … } ] }',
+    );
   });
 
   it("принимает JSON в markdown-ограждении", async () => {

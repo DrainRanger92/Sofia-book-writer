@@ -94,6 +94,15 @@ async function ready(): Promise<void> {
   await screen.findByRole("button", { name: "Начать запись" });
 }
 
+/** Панель вкладки диктовки по id: проверяем `hidden` и видимость. */
+function panel(id: "voice" | "text"): HTMLElement {
+  const element = document.getElementById(`dictation-panel-${id}`);
+  if (!(element instanceof HTMLElement)) {
+    throw new Error(`Панель диктовки ${id} не найдена`);
+  }
+  return element;
+}
+
 /** Продвинуть фейковые часы и дать React применить состояние. */
 async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -170,6 +179,86 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(server.callsTo("/api/session")).toHaveLength(0);
     // `initData` не попадает в DOM.
     expect(document.body.textContent ?? "").not.toContain(TEST_INIT_DATA);
+  });
+
+  it("показывает только активную форму и переключает вкладки с ARIA-связями", async () => {
+    const user = userEvent.setup();
+    setup();
+    await ready();
+
+    const voiceTab = screen.getByRole("tab", { name: "Голос" });
+    const textTab = screen.getByRole("tab", { name: "Текст" });
+    expect(
+      screen.getByRole("tablist", { name: "Способ диктовки" }),
+    ).toBeInTheDocument();
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(textTab).toHaveAttribute("aria-selected", "false");
+    expect(voiceTab).toHaveAttribute("aria-controls", "dictation-panel-voice");
+    expect(textTab).toHaveAttribute("aria-controls", "dictation-panel-text");
+
+    const voicePanel = panel("voice");
+    const textPanel = panel("text");
+    expect(voicePanel).toHaveAttribute("role", "tabpanel");
+    expect(textPanel).toHaveAttribute("role", "tabpanel");
+    expect(voicePanel).toHaveAttribute(
+      "aria-labelledby",
+      "dictation-tab-voice",
+    );
+    expect(textPanel).toHaveAttribute("aria-labelledby", "dictation-tab-text");
+    expect(voicePanel).toBeVisible();
+    expect(voicePanel).not.toHaveAttribute("hidden");
+    expect(textPanel).toHaveAttribute("hidden");
+    expect(textPanel).not.toBeVisible();
+    expect(screen.getByRole("timer")).toBeVisible();
+    expect(
+      screen.queryByRole("textbox", { name: "Текст диктовки" }),
+    ).toBeNull();
+
+    await user.click(textTab);
+    expect(voiceTab).toHaveAttribute("aria-selected", "false");
+    expect(textTab).toHaveAttribute("aria-selected", "true");
+    expect(voicePanel).toHaveAttribute("hidden");
+    expect(voicePanel).not.toBeVisible();
+    expect(textPanel).not.toHaveAttribute("hidden");
+    expect(textPanel).toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: "Текст диктовки" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Начать запись" }),
+    ).toBeNull();
+
+    await user.click(voiceTab);
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(textTab).toHaveAttribute("aria-selected", "false");
+    expect(voicePanel).toBeVisible();
+    expect(textPanel).not.toBeVisible();
+    expect(screen.getByRole("timer")).toHaveTextContent("00:00");
+  });
+
+  it("блокирует переключение вкладок во время записи и сохраняет таймер", async () => {
+    const user = userEvent.setup();
+    setup();
+    await ready();
+
+    const voiceTab = screen.getByRole("tab", { name: "Голос" });
+    const textTab = screen.getByRole("tab", { name: "Текст" });
+    await user.click(screen.getByRole("button", { name: "Начать запись" }));
+
+    expect(voiceTab).toBeDisabled();
+    expect(textTab).toBeDisabled();
+    expect(panel("voice")).toBeVisible();
+    expect(panel("text")).not.toBeVisible();
+    expect(screen.getByRole("timer")).toBeVisible();
+
+    // Клик по заблокированной вкладке не скрывает идущую запись.
+    await user.click(textTab);
+    expect(panel("voice")).toBeVisible();
+    expect(panel("text")).not.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Отменить" }));
+    expect(voiceTab).toBeEnabled();
+    expect(textTab).toBeEnabled();
   });
 
   it("пишет голос с MIME по поддержке, битрейтом 32 кбит/с и моно", async () => {
@@ -657,6 +746,35 @@ describe("экран «Диктовка»: ошибки отправки", () =>
     ).toBeInTheDocument();
   });
 
+  it("ошибка отправки сохраняется при переключении вкладок и возврате", async () => {
+    const user = userEvent.setup();
+    const { uploader } = setup();
+
+    await ready();
+    await user.click(screen.getByRole("button", { name: "Начать запись" }));
+    await user.click(screen.getByRole("button", { name: "Остановить" }));
+    await waitFor(() => {
+      expect(uploader.calls).toHaveLength(1);
+    });
+    uploader.fail(new ApiError(502, "asr_failed", "Не удалось расшифровать аудио."));
+    expect(
+      await screen.findByText("Не удалось расшифровать аудио."),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: "Текст" }));
+    expect(panel("voice")).not.toBeVisible();
+    expect(panel("text")).toBeVisible();
+    expect(screen.getByText("Не удалось расшифровать аудио.")).toBeVisible();
+
+    await user.click(screen.getByRole("tab", { name: "Голос" }));
+    expect(panel("voice")).toBeVisible();
+    expect(panel("text")).not.toBeVisible();
+    expect(screen.getByText("Не удалось расшифровать аудио.")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Повторить отправку" }),
+    ).toBeVisible();
+  });
+
   it("«Отменить» после ошибки очищает запись и прячет повтор", async () => {
     const user = userEvent.setup();
     const { uploader } = setup();
@@ -680,6 +798,7 @@ describe("экран «Диктовка»: ошибки отправки", () =>
 
 describe("экран «Диктовка»: недоступная запись", () => {
   it("без MediaRecorder объясняет проблему по-русски без ссылки на бота", async () => {
+    const user = userEvent.setup();
     const harness = createRecorderHarness({ withoutRecorder: true });
     const { server } = setup({ harness });
 
@@ -693,6 +812,18 @@ describe("экран «Диктовка»: недоступная запись",
       screen.queryByRole("button", { name: "Открыть бота в Telegram" }),
     ).toBeNull();
     expect(document.body.textContent ?? "").not.toContain("чат бота");
+    // Вкладка «Голос» активна: сообщение о недоступности видно, текст скрыт.
+    expect(panel("voice")).toBeVisible();
+    expect(panel("text")).not.toBeVisible();
+    expect(screen.getByText("Запись голоса недоступна")).toBeVisible();
+    // При переходе на «Текст» остаётся только текстовая форма.
+    await user.click(screen.getByRole("tab", { name: "Текст" }));
+    expect(panel("voice")).not.toBeVisible();
+    expect(panel("text")).toBeVisible();
+    expect(screen.getByText("Запись голоса недоступна")).not.toBeVisible();
+    expect(
+      screen.getByRole("textbox", { name: "Текст диктовки" }),
+    ).toBeVisible();
     // Глава прочитана, но `GET /api/session` не запрашивался.
     expect(await screen.findByText(/Глава: Начало/u)).toBeInTheDocument();
     expect(server.callsTo("/api/session")).toHaveLength(0);
@@ -722,8 +853,17 @@ describe("экран «Диктовка»: недоступная запись",
     expect(await screen.findByText(MICROPHONE_DENIED_MESSAGE)).toBeInTheDocument();
     expect(screen.getByText("Запись голоса недоступна")).toBeInTheDocument();
     expect(harness.instances()).toHaveLength(0);
-    // Текстовая диктовка остаётся доступной.
+    expect(panel("voice")).toBeVisible();
+    expect(panel("text")).not.toBeVisible();
+    expect(screen.getByText("Запись голоса недоступна")).toBeVisible();
+    // Текстовая диктовка остаётся доступной, а форма голоса скрывается.
     await user.click(screen.getByRole("tab", { name: "Текст" }));
+    expect(panel("voice")).not.toBeVisible();
+    expect(panel("text")).toBeVisible();
+    expect(screen.getByText("Запись голоса недоступна")).not.toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Попробовать снова" }),
+    ).toBeNull();
     expect(screen.getByRole("textbox")).toBeEnabled();
   });
 });

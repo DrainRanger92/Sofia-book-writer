@@ -511,6 +511,13 @@ textarea.field__control {
   box-shadow: var(--shadow);
 }
 
+/* `display: flex` выше перебивает пользовательское `[hidden]`, поэтому
+   неактивная вкладка выключается явно: у скрытой панели нет ни фокуса, ни
+   собственного места в дереве доступности, и две формы не видны одновременно. */
+.dictation__panel[hidden] {
+  display: none;
+}
+
 .dictation__timer {
   margin: 0;
   font-size: var(--font-size-lg);

@@ -130,6 +130,21 @@ function activateChapter(
   });
 }
 
+/** `DELETE /api/chapters/:chapterId` без `Idempotency-Key`: ключ не требуется. */
+function deleteChapter(
+  server: TestServer,
+  chapterId: string,
+  options: RequestOptions = {},
+): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/chapters/${chapterId}`, {
+    method: "DELETE",
+    headers: {
+      ...authHeaders(options.telegramId ?? ALICE),
+      origin: TEST_PUBLIC_URL,
+    },
+  });
+}
+
 async function jsonOf(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }
@@ -640,6 +655,174 @@ describe("TMA: API глав", () => {
     });
   });
 
+  describe("DELETE /api/chapters/:chapterId", () => {
+    it("удаляет главу: 204 без тела, перенумеровывает оставшиеся 0…N-1, сбрасывает активную и сохраняет dictation_texts", async () => {
+      const book = await app.books.createBook(alice.id, "КНИГА");
+      const first = await addChapter(app, alice.id, book.id, "Первая", "один два");
+      const second = await addChapter(app, alice.id, book.id, "Вторая", "три");
+      const third = await addChapter(
+        app,
+        alice.id,
+        book.id,
+        "Третья",
+        "четыре пять шесть",
+      );
+      await app.chapters.setActiveChapter(alice.id, second.id);
+
+      const linked = await app.repositories.dictationTexts.create(alice.id, {
+        rawText: "СВЯЗАННЫЙ-ТЕКСТ-ДИКТОВКИ",
+        targetBookId: book.id,
+        targetChapterId: second.id,
+        createdAt: new Date(NOW_MS),
+      });
+      const draft = await app.repositories.dictationTexts.create(alice.id, {
+        rawText: "ЧЕРНОВИК-ТЕКСТ-ДИКТОВКИ",
+        targetBookId: book.id,
+        targetChapterId: first.id,
+        createdAt: new Date(NOW_MS + 1_000),
+      });
+      expect(
+        await app.repositories.dictationTexts.markDraft(
+          alice.id,
+          draft.id,
+          new Date(NOW_MS + 2_000),
+        ),
+      ).not.toBeNull();
+
+      const response = await deleteChapter(server, second.id);
+
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe("");
+      expect(response.headers.get("content-type")).toBeNull();
+
+      const structure = await app.chapters.getStructure(alice.id, book.id);
+      expect(structure?.chapters).toEqual([
+        { id: first.id, title: "Первая", position: 0, wordCount: 2 },
+        { id: third.id, title: "Третья", position: 1, wordCount: 3 },
+      ]);
+      expect(structure?.activeChapterId).toBeNull();
+      expect(
+        await app.repositories.chapters.getActiveChapterId(alice.id, book.id),
+      ).toBeNull();
+      expect(await app.chapters.getActiveChapter(alice.id)).toBeNull();
+      expect(await app.repositories.chapters.findById(alice.id, second.id)).toBeNull();
+      const stored = await app.repositories.chapters.listByBook(alice.id, book.id);
+      expect(stored.map((chapter) => [chapter.id, chapter.position])).toEqual([
+        [first.id, 0],
+        [third.id, 1],
+      ]);
+
+      // Связь с удалённой главой обнулена, книга остаётся целью; сами записи
+      // и черновики владельца не удалены и остаются активными.
+      const linkedAfter = await app.repositories.dictationTexts.findById(
+        alice.id,
+        linked.id,
+      );
+      expect(linkedAfter).toMatchObject({
+        rawText: "СВЯЗАННЫЙ-ТЕКСТ-ДИКТОВКИ",
+        state: "unconfirmed",
+        targetBookId: book.id,
+        targetChapterId: null,
+        deletedAt: null,
+      });
+      const draftAfter = await app.repositories.dictationTexts.findById(
+        alice.id,
+        draft.id,
+      );
+      expect(draftAfter).toMatchObject({
+        state: "draft",
+        targetBookId: book.id,
+        targetChapterId: first.id,
+        deletedAt: null,
+      });
+      expect(
+        (await app.repositories.dictationTexts.listActive(alice.id))
+          .map((item) => item.id)
+          .sort(),
+      ).toEqual([linked.id, draft.id].sort());
+
+      // Access-лог удаления: шаблон маршрута, без названий, id и владельца.
+      const logs = JSON.stringify(server.logs);
+      for (const forbidden of [
+        "Вторая",
+        second.id,
+        alice.id,
+        "ownerId",
+        authHeaders()["x-telegram-init-data"] ?? "",
+      ]) {
+        expect(logs, forbidden).not.toContain(forbidden);
+      }
+      const deleteLog = server.logs.find(
+        (entry) => entry.fields["method"] === "DELETE",
+      );
+      expect(deleteLog?.fields).toEqual({
+        method: "DELETE",
+        route: "/api/chapters/:chapterId",
+        status: 204,
+        durationMs: expect.any(Number),
+      });
+    });
+
+    it("повторное удаление, чужой, несуществующий и невалидный id дают одинаковый 404 без названий и id", async () => {
+      const bobBook = await app.books.createBook(bob.id, "ЧУЖАЯ-КНИГА-БОБА");
+      const bobChapter = await addChapter(app, bob.id, bobBook.id, "ЧУЖАЯ-ГЛАВА-БОБА");
+      const aliceBook = await app.books.createBook(alice.id, "КНИГА-АЛИСЫ");
+      const aliceChapter = await addChapter(
+        app,
+        alice.id,
+        aliceBook.id,
+        "УДАЛЯЕМАЯ-ГЛАВА-АЛИСЫ",
+      );
+      expect((await deleteChapter(server, aliceChapter.id)).status).toBe(204);
+
+      const authorsBefore = await countRows(app, "authors");
+      const repeated = await deleteChapter(server, aliceChapter.id);
+      const foreign = await deleteChapter(server, bobChapter.id);
+      const missing = await deleteChapter(server, randomUUID());
+      // Невалидный UUID с подписью нового автора: автор не должен появиться.
+      const malformed = await deleteChapter(server, "not-a-uuid", {
+        telegramId: 820_099,
+      });
+
+      const responses = [repeated, foreign, missing, malformed];
+      const bodies = await Promise.all(
+        responses.map((response) => jsonOf(response)),
+      );
+      for (const [index, response] of responses.entries()) {
+        expect(response.status, `случай ${index}`).toBe(404);
+        expect(bodies[index], `случай ${index}`).toEqual({
+          error: { code: "not_found", message: "Не найдено." },
+        });
+      }
+      for (const body of bodies) {
+        expect(body).toEqual(bodies[0]);
+      }
+      const text = JSON.stringify(bodies);
+      for (const marker of [
+        "ЧУЖАЯ-КНИГА-БОБА",
+        "ЧУЖАЯ-ГЛАВА-БОБА",
+        bobBook.id,
+        bobChapter.id,
+        bob.id,
+        aliceChapter.id,
+      ]) {
+        expect(text, marker).not.toContain(marker);
+      }
+
+      // Невалидный id отклонён до обращения к базе: новый автор не создан.
+      expect(await countRows(app, "authors")).toBe(authorsBefore);
+      expect(
+        (await app.repositories.chapters.findById(bob.id, bobChapter.id))?.title,
+      ).toBe("ЧУЖАЯ-ГЛАВА-БОБА");
+      expect((await app.chapters.getStructure(bob.id, bobBook.id))?.chapters).toHaveLength(
+        1,
+      );
+      expect((await app.repositories.books.findById(alice.id, aliceBook.id))?.title).toBe(
+        "КНИГА-АЛИСЫ",
+      );
+    });
+  });
+
   describe("POST /api/chapters/:chapterId/move", () => {
     it("меняет порядок вверх/вниз и нормализует позиции 0…N-1", async () => {
       const book = await app.books.createBook(alice.id, "Книга");
@@ -881,6 +1064,7 @@ describe("TMA: API глав", () => {
         patchChapter(server, bobFirst.id, { title: "Взлом" }),
         moveChapter(server, bobFirst.id, { direction: "down" }),
         activateChapter(server, bobFirst.id),
+        deleteChapter(server, bobFirst.id),
       ]);
       for (const response of foreignResponses) {
         expect(response.status).toBe(404);
@@ -894,6 +1078,7 @@ describe("TMA: API глав", () => {
         getChapters(server, aliceBook.id, BOB),
         patchChapter(server, aliceSecond.id, { title: "Взлом" }, { telegramId: BOB }),
         activateChapter(server, aliceSecond.id, { telegramId: BOB }),
+        deleteChapter(server, aliceSecond.id, { telegramId: BOB }),
       ]);
       for (const response of bobToAlice) {
         expect(response.status).toBe(404);
@@ -929,6 +1114,25 @@ describe("TMA: API глав", () => {
       expect(JSON.stringify(aliceList)).not.toContain("Боб");
       expect(JSON.stringify(aliceList)).not.toContain(bobBook.id);
       expect(aliceSecond.id).not.toBe(bobSecond.id);
+
+      // Своё удаление главы работает и не затрагивает данные Боба.
+      expect((await deleteChapter(server, aliceSecond.id)).status).toBe(204);
+      const aliceAfterDelete = await readContract(
+        chapterStructureSchema,
+        await getChapters(server, aliceBook.id, ALICE),
+      );
+      expect(aliceAfterDelete.chapters.map((chapter) => chapter.title)).toEqual([
+        "Алиса-1",
+      ]);
+      const bobAfterDelete = await readContract(
+        chapterStructureSchema,
+        await getChapters(server, bobBook.id, BOB),
+      );
+      expect(bobAfterDelete.chapters.map((chapter) => chapter.title)).toEqual([
+        "Боб-1",
+        "Боб-2",
+      ]);
+      expect(await countRows(app, "chapters")).toBe(3);
     });
   });
 
@@ -940,12 +1144,12 @@ describe("TMA: API глав", () => {
       `${server.baseUrl}/api/books/${book.id}/chapters`,
       { method: "PUT", headers: { ...authHeaders(), origin: TEST_PUBLIC_URL } },
     );
-    // `GET /api/chapters/:chapterId` — маршрут текста главы (T-005), а не 405;
-    // `PATCH` и `GET` делят один путь.
-    const chapterDelete = await fetch(
+    // `GET`, `PATCH` и `DELETE` делят путь `/api/chapters/:chapterId`, поэтому
+    // неподдерживаемый `PUT` получает `405` с полным списком методов.
+    const chapterPut = await fetch(
       `${server.baseUrl}/api/chapters/${chapter.id}`,
       {
-        method: "DELETE",
+        method: "PUT",
         headers: { ...authHeaders(), origin: TEST_PUBLIC_URL },
       },
     );
@@ -956,8 +1160,8 @@ describe("TMA: API глав", () => {
 
     expect(listPut.status).toBe(405);
     expect(listPut.headers.get("allow")).toBe("GET, POST");
-    expect(chapterDelete.status).toBe(405);
-    expect(chapterDelete.headers.get("allow")).toBe("GET, PATCH");
+    expect(chapterPut.status).toBe(405);
+    expect(chapterPut.headers.get("allow")).toBe("GET, PATCH, DELETE");
     expect(moveGet.status).toBe(405);
     expect(moveGet.headers.get("allow")).toBe("POST");
   });
@@ -970,6 +1174,13 @@ describe("TMA: API глав", () => {
     const response = await getChapters(server, bookId);
     expect(response.status).toBe(503);
     expect(errorOf(await jsonOf(response))).toEqual({
+      code: "tma_unavailable",
+      message: "Мини-приложение недоступно.",
+    });
+
+    const deletion = await deleteChapter(server, randomUUID());
+    expect(deletion.status).toBe(503);
+    expect(errorOf(await jsonOf(deletion))).toEqual({
       code: "tma_unavailable",
       message: "Мини-приложение недоступно.",
     });
@@ -990,9 +1201,17 @@ describe("TMA: API глав", () => {
     expect(
       (await patchChapter(server, created.chapter.id, { title: "Новое имя" })).status,
     ).toBe(200);
+    expect((await deleteChapter(server, created.chapter.id)).status).toBe(204);
 
     const logs = JSON.stringify(server.logs);
-    for (const forbidden of [title, key, authHeaders()["x-telegram-init-data"] ?? ""]) {
+    for (const forbidden of [
+      title,
+      key,
+      alice.id,
+      created.chapter.id,
+      "ownerId",
+      authHeaders()["x-telegram-init-data"] ?? "",
+    ]) {
       expect(logs, forbidden).not.toContain(forbidden);
     }
     for (const entry of server.logs) {

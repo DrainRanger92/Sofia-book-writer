@@ -1039,7 +1039,10 @@ function DictationView({
               className="dictation__tab"
               aria-selected={mode === "voice"}
               aria-controls="dictation-panel-voice"
-              disabled={isRecording || busy}
+              // Пока идёт запись или отправка, вкладку не переключаем: иначе
+              // запись/запрос продолжились бы в скрытой панели, а введённый
+              // текст или ошибка остались бы вне видимой формы.
+              disabled={isRecording || starting || busy}
               onClick={() => {
                 setMode("voice");
               }}
@@ -1053,7 +1056,7 @@ function DictationView({
               className="dictation__tab"
               aria-selected={mode === "text"}
               aria-controls="dictation-panel-text"
-              disabled={isRecording || busy}
+              disabled={isRecording || starting || busy}
               onClick={() => {
                 setMode("text");
               }}

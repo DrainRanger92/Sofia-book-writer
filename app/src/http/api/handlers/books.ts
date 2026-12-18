@@ -1,6 +1,7 @@
 /**
  * Обработчики книг TMA (specs/003-tma/plan.md §4.2):
- * `GET /api/books`, `POST /api/books`, `POST /api/books/:bookId/activate`.
+ * `GET /api/books`, `POST /api/books`, `POST /api/books/:bookId/activate`,
+ * `DELETE /api/books/:bookId`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
  * (`context.author()`), операции выполняет `BookService`, поэтому HTTP-слой и
@@ -10,7 +11,9 @@
  *
  * Чужой и несуществующий `bookId` неотличимы: `BookService` ищет книгу с
  * `ownerId`, а невалидный UUID отклоняется до запроса в базу. Оба случая дают
- * одинаковый `404 not_found` без названий и id.
+ * одинаковый `404 not_found` без названий и id. `DELETE` не требует
+ * `Idempotency-Key`: удаление книги владельца каскадно снимает её главы и
+ * сбрасывает активные настройки схемой, а повтор даёт тот же `404`.
  */
 import {
   bookIdParamSchema,
@@ -26,7 +29,7 @@ import {
   NOT_FOUND_MESSAGE,
   TMA_UNAVAILABLE_MESSAGE,
 } from "../errors.js";
-import type { ApiRequestContext, ApiRoute } from "../router.js";
+import type { ApiRequestContext, ApiResponse, ApiRoute } from "../router.js";
 import { parseApiInput } from "../validation.js";
 
 export interface BookHandlersDeps {
@@ -62,6 +65,11 @@ export function createBookRoutes({ books }: BookHandlersDeps): ApiRoute[] {
       method: "POST",
       pattern: "/api/books/:bookId/activate",
       handler: (context) => activateBook(requireBooks(), context),
+    },
+    {
+      method: "DELETE",
+      pattern: "/api/books/:bookId",
+      handler: (context) => deleteBook(requireBooks(), context),
     },
   ];
 }
@@ -106,6 +114,23 @@ async function activateBook(
   const author = await context.author();
   const book = await books.switchActiveBook(author.id, bookId);
   return { status: 200, body: toBookResponse(book) };
+}
+
+/**
+ * `DELETE /api/books/:bookId`: удаляет книгу владельца и отвечает `204` без
+ * тела. Главы книги, активная книга автора и активная глава сбрасываются
+ * каскадом схемы (`on delete cascade`/`set null`), черновики владельца остаются
+ * активными с обнулённой целью. `Idempotency-Key` не требуется: повторное
+ * удаление, чужой и невалидный id неотличимы и дают `404 not_found`.
+ */
+async function deleteBook(
+  books: BookService,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const bookId = requireBookId(context.params["bookId"]);
+  const author = await context.author();
+  await books.deleteBook(author.id, bookId);
+  return { status: 204, body: null };
 }
 
 /**

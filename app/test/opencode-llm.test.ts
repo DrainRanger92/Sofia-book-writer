@@ -310,6 +310,22 @@ describe("opencode-go: план правки", () => {
     expect(body.messages.map((message) => message.role)).toEqual(["system", "user"]);
     expect(body.messages[0]!.content).toContain("Не добавляй новых фактов");
     expect(body.messages[0]!.content).toContain("Верни только JSON");
+    // Промпт требует обязательное поле type и плоскую форму операций:
+    // модель в JSON-режиме не должна отдавать обёртку {"<тип>": {…}}.
+    const systemPrompt = body.messages[0]!.content;
+    expect(systemPrompt).toContain('обязательным полем "type"');
+    expect(systemPrompt).toContain('Не оборачивай операцию в {"<тип>": { … }}');
+    expect(systemPrompt).toContain(
+      '{"type":"shorten_paragraph","paragraphIndex":…,"text":…}',
+    );
+    expect(systemPrompt).toContain('{"type":"move_block","from":…,"to":…}');
+    expect(systemPrompt).toContain('{"type":"delete_last"}');
+    expect(systemPrompt).toContain(
+      '{"type":"replace_text","find":…,"replace":…}',
+    );
+    expect(systemPrompt).toContain(
+      '{ "summary": string, "operations": [ { "type": "…", … } ] }',
+    );
     const userPrompt = body.messages[1]!.content;
     expect(userPrompt).toContain(INSTRUCTION);
     expect(userPrompt).toContain("[1] Второй абзац про реку и рыбалку.");
@@ -338,6 +354,63 @@ describe("opencode-go: план правки", () => {
 
     expect(plan.previewText).toBe(EXPECTED_PREVIEW);
     expect(plan.operations).toHaveLength(4);
+  });
+
+  it("принимает однозначную обёртку операций и возвращает валидный EditPlan", async () => {
+    const wrappedPlan = {
+      summary: VALID_PLAN.summary,
+      operations: [
+        { shorten_paragraph: { paragraphIndex: 1, text: "Второй абзац коротко." } },
+        { replace_text: { find: "про горы", replace: "про холмы" } },
+        { move_block: { from: 0, to: 2 } },
+        { delete_last: {} },
+      ],
+    };
+    const { llm } = buildAdapter({
+      responders: [() => openCodePlan(wrappedPlan)],
+    });
+
+    const plan = await llm.planEdit({
+      instruction: INSTRUCTION,
+      chapterText: CHAPTER_TEXT,
+    });
+
+    expect(plan.summary).toBe(VALID_PLAN.summary);
+    expect(plan.operations).toEqual(VALID_PLAN.operations);
+    expect(plan.previewText).toBe(EXPECTED_PREVIEW);
+    expect(plan.baseHash).toBe(chapterHash(CHAPTER_TEXT));
+  });
+
+  it("невалидная обёртка — PlanningError invalid-schema без текста промпта, ответа и ключа в логе", async () => {
+    const responseMarker = "МАРКЕР_НЕВАЛИДНОГО_ОТВЕТА_МОДЕЛИ";
+    const invalidPlan = {
+      summary: responseMarker,
+      operations: [{ shorten_paragraph: { paragraphIndex: 0, text: "" } }],
+    };
+    const logger = createCapturingLogger();
+    const { llm, fake } = buildAdapter({
+      responders: [() => openCodePlan(invalidPlan)],
+      logger,
+    });
+
+    const error = await llm.planEdit({
+      instruction: INSTRUCTION,
+      chapterText: CHAPTER_TEXT,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(PlanningError);
+    expect((error as PlanningError).reason).toBe("invalid-schema");
+    expect(fake.requests).toHaveLength(1);
+    expect(logWithStatus(logger, "invalid-plan")?.fields).toMatchObject({
+      provider: "opencode-go",
+      operation: "plan",
+      reason: "invalid-schema",
+    });
+    const serialized = JSON.stringify(logger.entries);
+    expect(serialized).not.toContain(OPENCODE_KEY);
+    expect(serialized).not.toContain(responseMarker);
+    expect(serialized).not.toContain(INSTRUCTION);
+    expect(serialized).not.toContain(CHAPTER_TEXT);
   });
 
   it("невалидный JSON — PlanningError invalid-json, план не создаётся", async () => {

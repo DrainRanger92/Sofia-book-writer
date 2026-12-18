@@ -104,6 +104,31 @@ function activateBook(
   });
 }
 
+/** `DELETE /api/books/:bookId` без `Idempotency-Key`: ключ для удаления не нужен. */
+function deleteBook(
+  server: TestServer,
+  bookId: string,
+  telegramId = ALICE,
+): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/books/${bookId}`, {
+    method: "DELETE",
+    headers: { ...authHeaders(telegramId), origin: TEST_PUBLIC_URL },
+  });
+}
+
+async function addChapter(
+  app: TestApp,
+  ownerId: string,
+  bookId: string,
+  title: string,
+): Promise<{ id: string; title: string }> {
+  const result = await app.chapters.addChapter(ownerId, { title, bookId });
+  if (result.kind !== "created") {
+    throw new Error("глава не создана");
+  }
+  return result.chapter;
+}
+
 async function jsonOf(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }
@@ -474,11 +499,208 @@ describe("TMA: API книг", () => {
         `${server.baseUrl}/api/books/${book.id}/activate`,
         { headers: authHeaders(ALICE) },
       );
+      const deletePut = await fetch(`${server.baseUrl}/api/books/${book.id}`, {
+        method: "PUT",
+        headers: { ...authHeaders(ALICE), origin: TEST_PUBLIC_URL },
+      });
 
       expect(listPut.status).toBe(405);
       expect(listPut.headers.get("allow")).toBe("GET, POST");
       expect(activateGet.status).toBe(405);
       expect(activateGet.headers.get("allow")).toBe("POST");
+      expect(deletePut.status).toBe(405);
+      expect(deletePut.headers.get("allow")).toBe("DELETE");
+    });
+  });
+
+  describe("DELETE /api/books/:bookId", () => {
+    it("удаляет книгу владельца: 204 без тела, каскад глав, сброс активной книги/главы и сохранность черновиков", async () => {
+      const bobBook = await app.books.createBook(bob.id, "КНИГА-БОБА-НЕ-ТРОГАТЬ");
+      const bobChapter = await addChapter(
+        app,
+        bob.id,
+        bobBook.id,
+        "ГЛАВА-БОБА-НЕ-ТРОГАТЬ",
+      );
+      const book = await app.books.createBook(alice.id, "УДАЛЯЕМАЯ-КНИГА");
+      const firstChapter = await addChapter(
+        app,
+        alice.id,
+        book.id,
+        "УДАЛЯЕМАЯ-ГЛАВА-1",
+      );
+      const secondChapter = await addChapter(
+        app,
+        alice.id,
+        book.id,
+        "УДАЛЯЕМАЯ-ГЛАВА-2",
+      );
+      await app.chapters.setActiveChapter(alice.id, firstChapter.id);
+      const otherBook = await app.books.createBook(alice.id, "ОСТАЁТСЯ-КНИГА");
+      const otherChapter = await addChapter(
+        app,
+        alice.id,
+        otherBook.id,
+        "ОСТАЁТСЯ-ГЛАВА",
+      );
+      // Активная книга — та, которую сейчас удалим; активная глава — её первая.
+      await app.books.switchActiveBook(alice.id, book.id);
+
+      const linkedText = await app.repositories.dictationTexts.create(alice.id, {
+        rawText: "СВЯЗАННЫЙ-ТЕКСТ-ДИКТОВКИ",
+        targetBookId: book.id,
+        targetChapterId: firstChapter.id,
+        createdAt: new Date(NOW_MS),
+      });
+      const otherDraft = await app.repositories.dictationTexts.create(alice.id, {
+        rawText: "ЧЕРНОВИК-ТЕКСТ-ДИКТОВКИ",
+        targetBookId: otherBook.id,
+        targetChapterId: otherChapter.id,
+        createdAt: new Date(NOW_MS + 1_000),
+      });
+      expect(
+        await app.repositories.dictationTexts.markDraft(
+          alice.id,
+          otherDraft.id,
+          new Date(NOW_MS + 2_000),
+        ),
+      ).not.toBeNull();
+
+      const response = await deleteBook(server, book.id);
+
+      expect(response.status).toBe(204);
+      expect(await response.text()).toBe("");
+      expect(response.headers.get("content-type")).toBeNull();
+
+      // Книга и её главы удалены, активные настройки сброшены схемой.
+      expect(await app.repositories.books.findById(alice.id, book.id)).toBeNull();
+      expect(await app.repositories.chapters.findById(alice.id, firstChapter.id)).toBeNull();
+      expect(await app.repositories.chapters.findById(alice.id, secondChapter.id)).toBeNull();
+      expect(await app.repositories.chapters.listByBook(alice.id, book.id)).toEqual([]);
+      const authorSettings = await app.database.pool.query<{
+        active_book_id: string | null;
+      }>("select active_book_id from author_settings where author_id = $1", [
+        alice.id,
+      ]);
+      expect(authorSettings.rows[0]?.active_book_id).toBeNull();
+      const bookSettings = await app.database.pool.query<{ n: number }>(
+        "select count(*)::int as n from book_settings where book_id = $1",
+        [book.id],
+      );
+      expect(bookSettings.rows[0]?.n).toBe(0);
+      expect(await app.books.getActiveBook(alice.id)).toBeNull();
+      expect(await app.chapters.getActiveChapter(alice.id)).toBeNull();
+
+      // Другая книга/глава владельца и данные второго автора не затронуты.
+      expect((await app.repositories.books.findById(alice.id, otherBook.id))?.title).toBe(
+        "ОСТАЁТСЯ-КНИГА",
+      );
+      expect(
+        (await app.repositories.chapters.findById(alice.id, otherChapter.id))?.title,
+      ).toBe("ОСТАЁТСЯ-ГЛАВА");
+      expect((await app.repositories.books.findById(bob.id, bobBook.id))?.title).toBe(
+        "КНИГА-БОБА-НЕ-ТРОГАТЬ",
+      );
+      expect(
+        (await app.repositories.chapters.findById(bob.id, bobChapter.id))?.title,
+      ).toBe("ГЛАВА-БОБА-НЕ-ТРОГАТЬ");
+      expect(await countRows(app, "books")).toBe(2);
+      expect(await countRows(app, "chapters")).toBe(2);
+
+      // Черновики и записи владельца остаются активными; цель удалённой книги обнулена.
+      const linkedAfter = await app.repositories.dictationTexts.findById(
+        alice.id,
+        linkedText.id,
+      );
+      expect(linkedAfter).toMatchObject({
+        rawText: "СВЯЗАННЫЙ-ТЕКСТ-ДИКТОВКИ",
+        state: "unconfirmed",
+        targetBookId: null,
+        targetChapterId: null,
+        deletedAt: null,
+      });
+      const draftAfter = await app.repositories.dictationTexts.findById(
+        alice.id,
+        otherDraft.id,
+      );
+      expect(draftAfter).toMatchObject({
+        state: "draft",
+        targetBookId: otherBook.id,
+        targetChapterId: otherChapter.id,
+        deletedAt: null,
+      });
+      expect(
+        (await app.repositories.dictationTexts.listActive(alice.id))
+          .map((item) => item.id)
+          .sort(),
+      ).toEqual([linkedText.id, otherDraft.id].sort());
+
+      // Access-лог удаления: только шаблон маршрута, без названий, id и владельца.
+      const logs = JSON.stringify(server.logs);
+      for (const forbidden of [
+        "УДАЛЯЕМАЯ-КНИГА",
+        "УДАЛЯЕМАЯ-ГЛАВА-1",
+        book.id,
+        firstChapter.id,
+        alice.id,
+        "ownerId",
+        initDataFor(),
+      ]) {
+        expect(logs, forbidden).not.toContain(forbidden);
+      }
+      const deleteLog = server.logs.find(
+        (entry) => entry.fields["method"] === "DELETE",
+      );
+      expect(deleteLog?.fields).toEqual({
+        method: "DELETE",
+        route: "/api/books/:bookId",
+        status: 204,
+        durationMs: expect.any(Number),
+      });
+    });
+
+    it("повторное удаление, чужой, несуществующий и невалидный id дают одинаковый 404 без названий и id", async () => {
+      const bobBook = await app.books.createBook(bob.id, "ЧУЖАЯ-КНИГА-БОБА");
+      await addChapter(app, bob.id, bobBook.id, "ЧУЖАЯ-ГЛАВА-БОБА");
+      const aliceBook = await app.books.createBook(alice.id, "УДАЛЯЕМАЯ-КНИГА-АЛИСЫ");
+      expect((await deleteBook(server, aliceBook.id)).status).toBe(204);
+
+      const authorsBefore = await countRows(app, "authors");
+      const repeated = await deleteBook(server, aliceBook.id);
+      const foreign = await deleteBook(server, bobBook.id);
+      const missing = await deleteBook(server, randomUUID());
+      // Невалидный UUID с подписью нового автора: автор не должен появиться.
+      const malformed = await deleteBook(server, "not-a-uuid", 810_099);
+
+      const responses = [repeated, foreign, missing, malformed];
+      const bodies = await Promise.all(responses.map((response) => jsonOf(response)));
+      for (const [index, response] of responses.entries()) {
+        expect(response.status, `случай ${index}`).toBe(404);
+        expect(bodies[index], `случай ${index}`).toEqual({
+          error: { code: "not_found", message: "Не найдено." },
+        });
+      }
+      for (const body of bodies) {
+        expect(body).toEqual(bodies[0]);
+      }
+      const text = JSON.stringify(bodies);
+      for (const marker of [
+        "ЧУЖАЯ-КНИГА-БОБА",
+        "ЧУЖАЯ-ГЛАВА-БОБА",
+        bobBook.id,
+        bob.id,
+        aliceBook.id,
+      ]) {
+        expect(text, marker).not.toContain(marker);
+      }
+
+      // Невалидный id отклонён до обращения к базе: новый автор не создан.
+      expect(await countRows(app, "authors")).toBe(authorsBefore);
+      // Данные второго автора не изменились.
+      expect((await app.repositories.books.findById(bob.id, bobBook.id))?.title).toBe(
+        "ЧУЖАЯ-КНИГА-БОБА",
+      );
+      expect((await app.books.getActiveBook(bob.id))?.id).toBe(bobBook.id);
     });
   });
 
@@ -691,20 +913,31 @@ describe("TMA: API книг", () => {
       code: "tma_unavailable",
       message: "Мини-приложение недоступно.",
     });
+
+    const deletion = await deleteBook(server, randomUUID());
+    expect(deletion.status).toBe(503);
+    expect(errorOf(await jsonOf(deletion))).toEqual({
+      code: "tma_unavailable",
+      message: "Мини-приложение недоступно.",
+    });
   });
 
   it("в access-логе нет названия книги, initData и ключа идемпотентности", async () => {
     const key = randomUUID();
     const title = "СЕКРЕТНОЕ-НАЗВАНИЕ-КНИГИ";
-    expect(
-      (await postBooks(server, { title }, { key })).status,
-    ).toBe(201);
+    const created = await postBooks(server, { title }, { key });
+    expect(created.status).toBe(201);
+    const body = await readContract(bookResponseSchema, created);
     expect((await getBooks(server)).status).toBe(200);
+    expect((await deleteBook(server, body.book.id)).status).toBe(204);
 
     const logs = JSON.stringify(server.logs);
-    for (const forbidden of [title, key, initDataFor()]) {
+    for (const forbidden of [title, key, initDataFor(), alice.id, body.book.id, "ownerId"]) {
       expect(logs, forbidden).not.toContain(forbidden);
     }
+    expect(server.logs.map((entry) => entry.fields["route"])).toContain(
+      "/api/books/:bookId",
+    );
     for (const entry of server.logs) {
       expect(Object.keys(entry.fields).sort()).toEqual(["durationMs", "method", "route", "status"]);
     }

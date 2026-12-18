@@ -16,6 +16,7 @@ import {
 } from "../src/domain/idempotency.js";
 import {
   IDEMPOTENT_ROUTES,
+  requiresIdempotencyKey,
   type IdempotentRoute,
 } from "../src/http/api/idempotency.js";
 import type { ApiHandler, ApiRoute } from "../src/http/api/router.js";
@@ -143,6 +144,37 @@ describe("HTTP: Idempotency-Key", () => {
       "POST /api/edits/audio",
       "POST /api/export",
     ]);
+  });
+
+  it("DELETE книг и глав не требует Idempotency-Key и не входит в IDEMPOTENT_ROUTES", async () => {
+    expect(IDEMPOTENT_ROUTES.filter((route) => route.method === "DELETE")).toEqual([]);
+    expect(requiresIdempotencyKey("DELETE", "/api/books/:bookId")).toBe(false);
+    expect(requiresIdempotencyKey("DELETE", "/api/chapters/:chapterId")).toBe(false);
+
+    // Настоящие маршруты без ключа доходят до обработчика: это 404, а не 400.
+    context.server = await startTestServer({
+      app,
+      config: testConfig(),
+      now: () => context.current.getTime(),
+    });
+    const headers = {
+      ...authHeaders(TEST_TELEGRAM_ID, context.current),
+      origin: TEST_PUBLIC_URL,
+    };
+    const bookDelete = await fetch(
+      `${context.server.baseUrl}/api/books/${randomUUID()}`,
+      { method: "DELETE", headers },
+    );
+    const chapterDelete = await fetch(
+      `${context.server.baseUrl}/api/chapters/${randomUUID()}`,
+      { method: "DELETE", headers },
+    );
+
+    expect(bookDelete.status).toBe(404);
+    expect(chapterDelete.status).toBe(404);
+    expect(errorCodeOf(await jsonOf(bookDelete))).toBe("not_found");
+    expect(errorCodeOf(await jsonOf(chapterDelete))).toBe("not_found");
+    expect(await countRows(app, "api_requests")).toBe(0);
   });
 
   it("обязателен для всех создающих маршрутов: без ключа 400 и никаких изменений", async () => {

@@ -104,6 +104,12 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
         foreignId: foreign.book.id,
       },
       {
+        name: "удаление чужой книги",
+        method: "DELETE",
+        path: (id) => `/api/books/${id}`,
+        foreignId: foreign.book.id,
+      },
+      {
         name: "структура чужой книги",
         method: "GET",
         path: (id) => `/api/books/${id}/chapters`,
@@ -141,6 +147,12 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
         name: "активация чужой главы",
         method: "POST",
         path: (id) => `/api/chapters/${id}/activate`,
+        foreignId: foreign.activeChapterId,
+      },
+      {
+        name: "удаление чужой главы",
+        method: "DELETE",
+        path: (id) => `/api/chapters/${id}`,
         foreignId: foreign.activeChapterId,
       },
       {

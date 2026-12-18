@@ -208,6 +208,94 @@ describe("HTTP-гигиена: 500 в лог без данных запроса"
   });
 });
 
+describe("HTTP-гигиена: DELETE без Idempotency-Key и логи без initData/ownerId", () => {
+  let server: TestServer | undefined;
+  let app: TestApp | undefined;
+
+  afterEach(async () => {
+    if (server !== undefined) {
+      await server.close();
+      server = undefined;
+    }
+    if (app !== undefined) {
+      await app.close();
+      app = undefined;
+    }
+  });
+
+  it("удаляет книгу и главу без ключа идемпотентности, а логи без initData и ownerId", async () => {
+    app = await createTestApp();
+    server = await startTestServer({ app });
+    const telegramId = 730_001;
+    const initData = buildSignedInitData({
+      userId: telegramId,
+      firstName: AUTHOR_MARKER,
+      username: LOGIN_MARKER,
+    });
+    const author = await app.authors.ensureAuthor({
+      telegramId,
+      firstName: AUTHOR_MARKER,
+      username: LOGIN_MARKER,
+    });
+    const book = await app.books.createBook(author.id, MANUSCRIPT_MARKER);
+    const added = await app.chapters.addChapter(author.id, {
+      title: AUTHOR_MARKER,
+      bookId: book.id,
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+    const headers = {
+      ...authHeaders(initData),
+      origin: TEST_PUBLIC_URL,
+    };
+
+    const chapterDelete = await fetch(
+      `${server.baseUrl}/api/chapters/${added.chapter.id}`,
+      { method: "DELETE", headers },
+    );
+    const bookDelete = await fetch(`${server.baseUrl}/api/books/${book.id}`, {
+      method: "DELETE",
+      headers,
+    });
+
+    expect(chapterDelete.status).toBe(204);
+    expect(await chapterDelete.text()).toBe("");
+    expect(bookDelete.status).toBe(204);
+    expect(await bookDelete.text()).toBe("");
+
+    const accessLogs = server.logs.filter((entry) => entry.message === "http-запрос");
+    expect(accessLogs).toHaveLength(2);
+    for (const entry of accessLogs) {
+      expect(Object.keys(entry.fields).sort()).toEqual([
+        "durationMs",
+        "method",
+        "route",
+        "status",
+      ]);
+      expect(entry.fields["method"]).toBe("DELETE");
+      expect(entry.fields["status"]).toBe(204);
+    }
+    expect(server.logs.map((entry) => entry.fields["route"])).toEqual([
+      "/api/chapters/:chapterId",
+      "/api/books/:bookId",
+    ]);
+    const serialized = JSON.stringify(server.logs);
+    for (const forbidden of [
+      initData,
+      author.id,
+      book.id,
+      added.chapter.id,
+      MANUSCRIPT_MARKER,
+      AUTHOR_MARKER,
+      LOGIN_MARKER,
+      "ownerId",
+    ]) {
+      expect(serialized, forbidden).not.toContain(forbidden);
+    }
+  });
+});
+
 describe("HTTP-гигиена: 413 и 408 через роутер", () => {
   let server: TestServer | undefined;
   let tempDir: string | undefined;

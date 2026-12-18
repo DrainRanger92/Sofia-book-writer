@@ -99,6 +99,36 @@ describe("вёрстка компонентов", () => {
     );
   });
 
+  it("скрывает неактивную панель диктовки через [hidden] и не перебивает это", () => {
+    // Критерий T-003: `display: flex` у `.dictation__panel` перебивал
+    // пользовательский `[hidden]`, поэтому у неактивной вкладки правила
+    // скрытия нет — добавляем явное `display: none` и проверяем, что ни одно
+    // другое правило или медиазапрос для `.dictation__panel` его не перебивает.
+    const css = COMPONENTS.replace(/\/\*[\s\S]*?\*\//gu, "");
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(
+      ([, selector, body]) => ({
+        selector: selector?.trim() ?? "",
+        body: body ?? "",
+      }),
+    );
+    const panelRules = rules.filter(({ selector }) =>
+      selector
+        .split(",")
+        .some((part) => /\.dictation__panel(?![a-zA-Z0-9_-])/u.test(part)),
+    );
+    const hiddenRule = panelRules.find(
+      ({ selector }) => selector === ".dictation__panel[hidden]",
+    );
+    expect(hiddenRule?.body).toMatch(/display:\s*none\s*;/u);
+    const displayRules = panelRules.filter(({ body }) =>
+      /(?:^|[;\s])display\s*:/u.test(body),
+    );
+    expect(displayRules.map(({ selector }) => selector).sort()).toEqual([
+      ".dictation__panel",
+      ".dictation__panel[hidden]",
+    ]);
+  });
+
   it("сохраняет переводы строк в тексте главы и не обрезает его", () => {
     // Критерий T-009: длинный текст доступен целиком, `white-space: pre-wrap`.
     expect(COMPONENTS).toMatch(

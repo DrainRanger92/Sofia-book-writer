@@ -1,6 +1,7 @@
 /**
  * Обработчики глав TMA (specs/003-tma/plan.md §4.2, T-004, T-005):
- * `GET|POST /api/books/:bookId/chapters`, `GET|PATCH /api/chapters/:chapterId`,
+ * `GET|POST /api/books/:bookId/chapters`,
+ * `GET|PATCH|DELETE /api/chapters/:chapterId`,
  * `POST /api/chapters/:chapterId/move|activate`.
  *
  * Бизнес-логики здесь нет: владелец приходит из проверенной подписи `initData`
@@ -13,6 +14,10 @@
  * не-UUID отклоняется до SQL. Оба случая дают одинаковый `404 not_found` без
  * названий, текста и id. Каждая успешная операция возвращает структуру книги с
  * пересчитанным объёмом, поэтому UI обновляется одним ответом.
+ *
+ * `DELETE /api/chapters/:chapterId` отвечает `204` без тела и не требует
+ * `Idempotency-Key`: перенумерация оставшихся глав и сброс активной главы
+ * выполняются сервисом и схемой в одной транзакции, а повтор даёт тот же `404`.
  */
 import {
   chapterIdParamSchema,
@@ -33,7 +38,7 @@ import {
   NOT_FOUND_MESSAGE,
   TMA_UNAVAILABLE_MESSAGE,
 } from "../errors.js";
-import type { ApiRequestContext, ApiRoute } from "../router.js";
+import type { ApiRequestContext, ApiResponse, ApiRoute } from "../router.js";
 import { parseApiInput } from "../validation.js";
 
 export interface ChapterHandlersDeps {
@@ -84,6 +89,11 @@ export function createChapterRoutes({
       method: "PATCH",
       pattern: "/api/chapters/:chapterId",
       handler: (context) => renameChapter(requireServices(), context),
+    },
+    {
+      method: "DELETE",
+      pattern: "/api/chapters/:chapterId",
+      handler: (context) => deleteChapter(requireServices(), context),
     },
     {
       method: "POST",
@@ -195,6 +205,23 @@ async function activateChapter(
     status: 200,
     body: { structure, activeChapterId: chapter.id },
   };
+}
+
+/**
+ * `DELETE /api/chapters/:chapterId`: удаляет главу владельца и отвечает `204`
+ * без тела. Перенумерация оставшихся глав `0…N-1`, сброс активной главы книги и
+ * обнуление `target_chapter_id` в `dictation_texts` выполняются в транзакции
+ * сервиса и схемой; сами записи и черновики остаются активными. `Idempotency-Key`
+ * не требуется: повторное удаление, чужой и невалидный id дают тот же `404`.
+ */
+async function deleteChapter(
+  services: ChapterServices,
+  context: ApiRequestContext,
+): Promise<ApiResponse> {
+  const chapterId = requirePathId(context.params["chapterId"]);
+  const author = await context.author();
+  await services.chapters.deleteChapter(author.id, chapterId);
+  return { status: 204, body: null };
 }
 
 /**
