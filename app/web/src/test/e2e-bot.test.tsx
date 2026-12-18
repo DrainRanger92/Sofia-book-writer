@@ -280,6 +280,10 @@ describe("e2e TMA: бот и мини-приложение", () => {
       ALICE_USERNAME,
       String(ALICE_TELEGRAM_ID),
       f.aliceInitData,
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
     ]) {
       expect(logText).not.toContain(marker);
     }
@@ -404,6 +408,10 @@ describe("e2e TMA: бот и мини-приложение", () => {
       ALICE_USERNAME,
       String(ALICE_TELEGRAM_ID),
       f.aliceInitData,
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
     ]) {
       expect(logText).not.toContain(marker);
     }

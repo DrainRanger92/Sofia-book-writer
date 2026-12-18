@@ -1009,6 +1009,51 @@ describe("аудит изоляции данных по владельцу (T-01
       expect(await snapshotOf(owner.author.id)).toEqual(before);
       expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
     });
+
+    it("удаление книги и главы: чужой и несуществующий id не меняют данные, владелец удаляет своё", async () => {
+      const ownerBefore = await snapshotOf(owner.author.id);
+      const strangerBefore = await snapshotOf(stranger.author.id);
+      const strangerId = stranger.author.id;
+
+      // Гость не удаляет чужую книгу/главу и случайные id.
+      await expect(
+        app.chapters.deleteChapter(strangerId, owner.chapterIds[1]),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      await expect(app.books.deleteBook(strangerId, owner.bookId)).rejects.toBeInstanceOf(
+        NotFoundError,
+      );
+      await expect(
+        app.chapters.deleteChapter(strangerId, randomUUID()),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      await expect(app.books.deleteBook(strangerId, randomUUID())).rejects.toBeInstanceOf(
+        NotFoundError,
+      );
+      expect(await snapshotOf(owner.author.id)).toEqual(ownerBefore);
+      expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
+
+      // Позитивный контроль: владелец удаляет свою главу и книгу, данные
+      // второго автора не меняются, черновик владельца остаётся активным.
+      await app.chapters.deleteChapter(owner.author.id, owner.chapterIds[1]);
+      expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
+      expect(await snapshotOf(owner.author.id)).not.toEqual(ownerBefore);
+      await app.books.deleteBook(owner.author.id, owner.bookId);
+      expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
+      expect(
+        await app.repositories.books.findById(owner.author.id, owner.bookId),
+      ).toBeNull();
+      expect(
+        await app.repositories.chapters.findById(owner.author.id, owner.chapterIds[0]),
+      ).toBeNull();
+      expect(
+        await app.repositories.dictationTexts.findById(
+          owner.author.id,
+          owner.dictationTextId,
+        ),
+      ).not.toBeNull();
+      expect(
+        await app.repositories.books.findById(stranger.author.id, stranger.bookId),
+      ).not.toBeNull();
+    });
   });
 
   describe("активные настройки", () => {

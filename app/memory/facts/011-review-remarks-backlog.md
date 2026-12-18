@@ -1708,3 +1708,42 @@ CSS-правил действий, `saveDictationDraftViaApi`, `authorIdOf`, voi
 `line-height`/`letter-spacing`, дубли CSS `.book*`/`.chapter*` и
 `.drafts*`/`.edit*`/`.export*`, `dictation__variants`, `saveDictationDraftViaApi`,
 `authorIdOf`, voice-хелперы `domain/audio.ts`, слабые маркеры docs-гейта).
+
+## Цикл 21 (008 T-011, сквозные e2e и регрессии): 6 неблокирующих (4 — код/тесты, 1 — boundary, 1 — read-only)
+
+Ревью `session-969ed020…`: `APPROVE` + 6 неблокирующих, **9,83M / 96 шагов /
+118 инструментов / 102k на шаг** (85 `bash`, 32 `read`, 1 `grep`, 0 `edit`,
+0 python-правок, 0 `web_fetch`, 0 проб среды; `npm run lint` зелёный, 2 попытки
+`vitest` — read-only/EACCES, 0 успешных прогонов; 10 файлов в диффе, из них 2
+новых untracked: `e2e-deletion.test.tsx` 757 и `e2e-edit-wrapper.test.ts` 326,
+всего 9 тестовых файлов / +1 588/−3, 0 строк продукта; факт `131`). Замечания:
+1. Список маркеров `["ownerId","initData","telegram_id","telegramId"]`
+   продублирован ~10 раз в 7 файлах — вынести общую константу в
+   `test/helpers/` и `web/src/test/e2e-helpers.ts` (повтор темы «дубль
+   констант/хелперов», факты `016`, `019`, `020`).
+2. `MANUSCRIPT_MARKERS` в `app/test/e2e.test.ts` теперь содержит
+   неманускриптные маркеры и проверяется против отчёта p50/p95 — имя и область
+   разошлись (новая мелкая тема «имя общей константы отстало от содержимого»).
+3. `e2e-edit-wrapper.test.ts` передаёт `asr: createFakeAsr()` и
+   `storage: createMemoryAudioStorage()`, которые `createTestEditService`
+   подставляет по умолчанию, — избыточность (повтор «лишние аргументы/мёртвый
+   код»).
+4. `e2e-deletion.test.tsx`: `expect(screen.queryByRole("dialog")).toBeNull()` —
+   ничего не проверяющее утверждение, подтверждение инлайновое (новая мелкая
+   тема «утверждение-пустышка создаёт иллюзию проверки»).
+5. `specs/008/…/tasks.md` в диффе (перенос `## Бэклог`, `pending` не менялся) —
+   формально путь вне `app/`; повтор boundary-заметки (факты `056`, `011`), не
+   дефект.
+6. `npm test`/`npm run build` не прогнаны в read-only — процессное ограничение
+   среды, не дефект.
+
+Счётчик серии: **281 замечание / 54 APPROVE-цикла** (было 275/53 после цикла
+20; цикл 21 — +6 пунктов списка ревьюера, включая boundary и read-only; фикса
+не было). Источник — `session-969ed020…`, факт `131`. Адресат — T-012 (доки,
+ADR, индекс, docs-гейт) и следующая правка тестовых хелперов: общая константа
+маркеров логов, разделение `MANUSCRIPT_MARKERS`, удалить пустое утверждение и
+лишние аргументы; прежние долги остаются (`1px` в `hr`, магические длины
+`line-height`/`letter-spacing`, дубли CSS `.book*`/`.chapter*` и
+`.drafts*`/`.edit*`/`.export*`, `dictation__variants`,
+`saveDictationDraftViaApi`, `authorIdOf`, voice-хелперы `domain/audio.ts`,
+слабые маркеры docs-гейта).

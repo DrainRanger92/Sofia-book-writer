@@ -344,6 +344,10 @@ describe("e2e TMA: основной путь автора через шесть 
       ALICE_FIRST_NAME,
       String(ALICE_TELEGRAM_ID),
       f.aliceInitData,
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
     ]) {
       expect(logText).not.toContain(marker);
     }

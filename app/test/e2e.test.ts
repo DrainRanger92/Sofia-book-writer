@@ -14,6 +14,7 @@
  * Postgres тест не использует. Метрики пишутся в `dictation_runs`, по ним же
  * проверяется отчёт p50/p95 и цель 60 с.
  */
+import { randomUUID } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +57,8 @@ import {
 } from "./helpers/messaging.js";
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 import { docxParagraphs, readZipText } from "./helpers/zip.js";
+import { startTestServer, testConfig } from "./helpers/http.js";
+import { TEST_PUBLIC_URL, buildSignedInitData } from "./helpers/init-data.js";
 
 const FIXED_NOW = new Date("2026-12-12T10:00:00.000Z");
 const CHAT_FIRST = 981_001;
@@ -101,6 +104,10 @@ const MANUSCRIPT_MARKERS = [
   "Сократи",
   "Отмени",
   BOOK_TITLE,
+  "ownerId",
+  "initData",
+  "telegram_id",
+  "telegramId",
 ];
 
 interface Fixture {
@@ -696,6 +703,291 @@ describe("e2e на моках: путь автора и изоляция пос�
     expect(messaging.documents.every((entry) => entry.chatId === CHAT_FIRST)).toBe(true);
   });
 
+  it("удаление книги и главы через HTTP API: 204, каскад и перенумерация, черновик остаётся, повтор и чужой id — 404, логи чистые", async () => {
+    if (fixture === undefined) {
+      throw new Error("фикстура не создана");
+    }
+    const {
+      app,
+      dictation,
+      dictationTexts,
+      formattingQueue,
+      logger,
+      editor,
+      exporter,
+    } = fixture;
+    const { audioDirectory, exportDirectory } = fixture;
+    const server = await startTestServer({
+      app,
+      dictation,
+      dictationTexts,
+      formattingQueue,
+      edits: editor,
+      exporter,
+      config: testConfig({ AUDIO_DIR: audioDirectory, EXPORT_DIR: exportDirectory }),
+    });
+
+    const aliceTelegram = 981_301;
+    const bobTelegram = 981_302;
+    const aliceFirstName = "Алиса-удаление";
+    const aliceUsername = "alice_delete_e2e";
+    const bobFirstName = "Борис-удаление";
+    const bobUsername = "bob_delete_e2e";
+    const tma = (
+      initData: string,
+      path: string,
+      init: RequestInit = {},
+    ): Promise<Response> => {
+      const headers = new Headers(init.headers);
+      headers.set("x-telegram-init-data", initData);
+      if ((init.method ?? "GET") !== "GET") {
+        headers.set("origin", TEST_PUBLIC_URL);
+      }
+      return fetch(`${server.baseUrl}${path}`, { ...init, headers });
+    };
+    const postJson = (
+      initData: string,
+      path: string,
+      body: unknown,
+    ): Promise<Response> =>
+      tma(initData, path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": randomUUID(),
+        },
+        body: JSON.stringify(body),
+      });
+    const authDate = Math.floor(Date.now() / 1000);
+
+    try {
+      const aliceInit = buildSignedInitData({
+        authDate,
+        userId: aliceTelegram,
+        firstName: aliceFirstName,
+        username: aliceUsername,
+      });
+      const bobInit = buildSignedInitData({
+        authDate,
+        userId: bobTelegram,
+        firstName: bobFirstName,
+        username: bobUsername,
+      });
+
+      const createdBook = await postJson(aliceInit, "/api/books", {
+        title: "УДАЛЯЕМАЯ-КНИГА",
+      });
+      expect(createdBook.status).toBe(201);
+      const bookId = ((await createdBook.json()) as { book: { id: string } }).book.id;
+      const chapterIds: string[] = [];
+      for (const title of [
+        "УДАЛЯЕМАЯ-ГЛАВА-1",
+        "УДАЛЯЕМАЯ-ГЛАВА-2",
+        "УДАЛЯЕМАЯ-ГЛАВА-3",
+      ]) {
+        const createdChapter = await postJson(
+          aliceInit,
+          `/api/books/${bookId}/chapters`,
+          { title },
+        );
+        expect(createdChapter.status).toBe(201);
+        chapterIds.push(
+          ((await createdChapter.json()) as { chapter: { id: string } }).chapter.id,
+        );
+      }
+      const secondChapterId = chapterIds[1];
+      if (secondChapterId === undefined) {
+        throw new Error("вторая глава не создана");
+      }
+      expect(
+        (
+          await tma(aliceInit, `/api/chapters/${secondChapterId}/activate`, {
+            method: "POST",
+          })
+        ).status,
+      ).toBe(200);
+
+      const aliceAuthor = await app.repositories.authors.findByTelegramId(aliceTelegram);
+      if (aliceAuthor === null) {
+        throw new Error("автор Алисы не создан");
+      }
+      const recognized = await dictation.handleAudio(aliceAuthor, {
+        data: new TextEncoder().encode("OggS e2e delete"),
+        mimeType: "audio/ogg",
+        durationSec: 12,
+        uploadMs: 100,
+      });
+      if (recognized.kind !== "recognized") {
+        throw new Error(`ожидался recognized: ${recognized.kind}`);
+      }
+      const rawText = recognized.text.rawText;
+      const activeTexts = await dictationTexts.listActive(aliceAuthor.id);
+      expect(activeTexts).toHaveLength(1);
+      const textId = activeTexts[0]?.id;
+      if (textId === undefined) {
+        throw new Error("голосовой текст не создан");
+      }
+
+      const createdBobBook = await postJson(bobInit, "/api/books", {
+        title: "КНИГА-БОБА",
+      });
+      expect(createdBobBook.status).toBe(201);
+      const bobBookId = ((await createdBobBook.json()) as { book: { id: string } }).book.id;
+      const createdBobChapter = await postJson(
+        bobInit,
+        `/api/books/${bobBookId}/chapters`,
+        { title: "ГЛАВА-БОБА" },
+      );
+      expect(createdBobChapter.status).toBe(201);
+      const bobChapterId = (
+        (await createdBobChapter.json()) as { chapter: { id: string } }
+      ).chapter.id;
+      const bobAuthor = await app.repositories.authors.findByTelegramId(bobTelegram);
+      if (bobAuthor === null) {
+        throw new Error("автор Боба не создан");
+      }
+
+      // Владелец берётся из initData: чужие ownerId/telegramId в query не
+      // меняют цель удаления Алисы.
+      const chapterDelete = await tma(
+        aliceInit,
+        `/api/chapters/${secondChapterId}?ownerId=${bobAuthor.id}&telegramId=${bobTelegram}`,
+        { method: "DELETE" },
+      );
+      expect(chapterDelete.status).toBe(204);
+      expect(await chapterDelete.text()).toBe("");
+
+      const structureResponse = await tma(
+        aliceInit,
+        `/api/books/${bookId}/chapters`,
+      );
+      expect(structureResponse.status).toBe(200);
+      const structure = (await structureResponse.json()) as {
+        activeChapterId: string | null;
+        chapters: { id: string; position: number; title: string }[];
+      };
+      expect(structure.activeChapterId).toBeNull();
+      expect(
+        structure.chapters.map((chapter) => [chapter.position, chapter.title]),
+      ).toEqual([
+        [0, "УДАЛЯЕМАЯ-ГЛАВА-1"],
+        [1, "УДАЛЯЕМАЯ-ГЛАВА-3"],
+      ]);
+
+      const detached = await app.repositories.dictationTexts.findById(
+        aliceAuthor.id,
+        textId,
+      );
+      expect(detached).toMatchObject({
+        rawText,
+        state: "unconfirmed",
+        targetBookId: bookId,
+        targetChapterId: null,
+      });
+      expect(detached?.deletedAt).toBeNull();
+
+      const bobStructureResponse = await tma(
+        bobInit,
+        `/api/books/${bobBookId}/chapters`,
+      );
+      expect(bobStructureResponse.status).toBe(200);
+      expect(
+        (
+          (await bobStructureResponse.json()) as {
+            chapters: { title: string }[];
+          }
+        ).chapters.map((chapter) => chapter.title),
+      ).toEqual(["ГЛАВА-БОБА"]);
+
+      const notFoundBody = {
+        error: { code: "not_found", message: "Не найдено." },
+      };
+      const chapter404s = await Promise.all([
+        tma(aliceInit, `/api/chapters/${secondChapterId}`, { method: "DELETE" }),
+        tma(aliceInit, `/api/chapters/${bobChapterId}`, { method: "DELETE" }),
+        tma(aliceInit, "/api/chapters/not-a-uuid", { method: "DELETE" }),
+      ]);
+      for (const response of chapter404s) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual(notFoundBody);
+      }
+
+      const bookDelete = await tma(
+        aliceInit,
+        `/api/books/${bookId}?ownerId=${bobAuthor.id}`,
+        { method: "DELETE" },
+      );
+      expect(bookDelete.status).toBe(204);
+      expect(await bookDelete.text()).toBe("");
+      expect(await app.repositories.books.findById(aliceAuthor.id, bookId)).toBeNull();
+      expect(await app.repositories.chapters.listByBook(aliceAuthor.id, bookId)).toEqual(
+        [],
+      );
+      const afterBookDelete = await app.repositories.dictationTexts.findById(
+        aliceAuthor.id,
+        textId,
+      );
+      expect(afterBookDelete).toMatchObject({
+        rawText,
+        state: "unconfirmed",
+        targetBookId: null,
+        targetChapterId: null,
+      });
+      expect(afterBookDelete?.deletedAt).toBeNull();
+
+      expect(
+        (await app.repositories.books.findById(bobAuthor.id, bobBookId))?.title,
+      ).toBe("КНИГА-БОБА");
+      expect(
+        (await app.repositories.chapters.findById(bobAuthor.id, bobChapterId))
+          ?.title,
+      ).toBe("ГЛАВА-БОБА");
+
+      const book404s = await Promise.all([
+        tma(aliceInit, `/api/books/${bookId}`, { method: "DELETE" }),
+        tma(aliceInit, `/api/books/${bobBookId}`, { method: "DELETE" }),
+        tma(aliceInit, "/api/books/not-a-uuid", { method: "DELETE" }),
+      ]);
+      for (const response of book404s) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual(notFoundBody);
+      }
+
+      const logText = JSON.stringify([...logger.entries, ...server.logs]);
+      for (const marker of [
+        "УДАЛЯЕМАЯ-КНИГА",
+        "УДАЛЯЕМАЯ-ГЛАВА-1",
+        "УДАЛЯЕМАЯ-ГЛАВА-2",
+        "УДАЛЯЕМАЯ-ГЛАВА-3",
+        "КНИГА-БОБА",
+        "ГЛАВА-БОБА",
+        rawText,
+        aliceFirstName,
+        aliceUsername,
+        bobFirstName,
+        bobUsername,
+        String(aliceTelegram),
+        String(bobTelegram),
+        aliceInit,
+        bobInit,
+        "ownerId",
+        "initData",
+        "telegram_id",
+        "telegramId",
+        bookId,
+        secondChapterId,
+        bobBookId,
+        bobChapterId,
+        aliceAuthor.id,
+        bobAuthor.id,
+      ]) {
+        expect(logText, marker).not.toContain(marker);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("голос TMA: ASR-текст ждёт подтверждения, форматирование идёт фоном, подтверждение вариантов пишет в главу один раз (007/T-008)", async () => {
     if (fixture === undefined) {
       throw new Error("фикстура не создана");
@@ -814,6 +1106,10 @@ describe("e2e на моках: путь автора и изоляция пос�
       author.username ?? "",
       author.firstName ?? "",
       String(author.telegramId),
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
     ]) {
       expect(logText).not.toContain(marker);
     }

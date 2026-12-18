@@ -7,6 +7,7 @@
  * одинаковый `404 not_found` («Не найдено.») на API и в интерфейсе. Данные,
  * активные выборы, правка, pending и экспорт первого не меняются.
  */
+import { randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -196,6 +197,38 @@ describe("e2e TMA: второй автор", () => {
       404,
       "not_found",
     );
+    // Удаление чужой книги/главы, несуществующего и невалидного id неотличимо
+    // от остальных 404 и не меняет данные первого автора.
+    await expectApiFailure(
+      bobClient.delete(`/api/books/${bookId}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete(`/api/books/${randomUUID()}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete("/api/books/not-a-uuid"),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete(`/api/chapters/${chapterId}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete(`/api/chapters/${randomUUID()}`),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.delete("/api/chapters/not-a-uuid"),
+      404,
+      "not_found",
+    );
     await expectApiFailure(
       bobClient.post(
         "/api/export",
@@ -337,5 +370,29 @@ describe("e2e TMA: второй автор", () => {
     expect((await chapterText(bobClient, bobChapterId)).chapter.title).toBe(
       "Глава Бориса",
     );
+
+    // Логи сервера и сервисов не содержат данных обоих авторов и маркеров.
+    const logText = JSON.stringify([...f.logs.entries, ...f.server.logs]);
+    for (const marker of [
+      "Книга Анны",
+      "Глава Анны",
+      ALICE_TEXT,
+      ALICE_VOICE_RAW,
+      PENDING_TEXT,
+      ALICE_FIRST_NAME,
+      ALICE_USERNAME,
+      String(ALICE_TELEGRAM_ID),
+      f.aliceInitData,
+      BOB_FIRST_NAME,
+      BOB_USERNAME,
+      String(BOB_TELEGRAM_ID),
+      bobInitData,
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
+    ]) {
+      expect(logText, marker).not.toContain(marker);
+    }
   });
 });

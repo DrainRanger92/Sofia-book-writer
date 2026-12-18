@@ -733,4 +733,88 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     expect(content).not.toContain(BOB_TEXT);
     expect(JSON.stringify(body)).not.toContain(bob.author.id);
   });
+
+  it("DELETE книги и главы берёт владельца только из initData, а не из query", async () => {
+    const current = await start();
+    const aliceBook = await app.books.createBook(
+      alice.author.id,
+      "АЛИСА-УДАЛЕНИЕ-КНИГА",
+    );
+    const added = await app.chapters.addChapter(alice.author.id, {
+      title: "АЛИСА-УДАЛЕНИЕ-ГЛАВА",
+      bookId: aliceBook.id,
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава для удаления не создана");
+    }
+    const bobBookBefore = await app.repositories.books.findById(
+      bob.author.id,
+      bob.book.id,
+    );
+    const bobChapterBefore = await app.repositories.chapters.findById(
+      bob.author.id,
+      bob.activeChapterId,
+    );
+    const query = new URLSearchParams({
+      ownerId: bob.author.id,
+      telegramId: String(BOB),
+      userId: String(BOB),
+    }).toString();
+
+    // Своя глава удаляется, хотя в query указан владелец Боб; Боб не затронут.
+    const chapterDelete = await api(
+      current.server,
+      `/api/chapters/${added.chapter.id}?${query}`,
+      { method: "DELETE", telegramId: ALICE },
+    );
+    expect(chapterDelete.status).toBe(204);
+    expect(await chapterDelete.text()).toBe("");
+    expect(
+      await app.repositories.chapters.findById(alice.author.id, added.chapter.id),
+    ).toBeNull();
+    expect(
+      await app.repositories.chapters.findById(bob.author.id, bob.activeChapterId),
+    ).toEqual(bobChapterBefore);
+
+    // Чужая книга/глава даже с ownerId Боба в query дают тот же 404.
+    const foreignBook = await api(
+      current.server,
+      `/api/books/${bob.book.id}?${query}`,
+      { method: "DELETE", telegramId: ALICE },
+    );
+    expectNoMarkers(
+      await expectBody(foreignBook, 404, NOT_FOUND_BODY),
+      markersOf(bob),
+    );
+    const foreignChapter = await api(
+      current.server,
+      `/api/chapters/${bob.activeChapterId}?${query}`,
+      { method: "DELETE", telegramId: ALICE },
+    );
+    expectNoMarkers(
+      await expectBody(foreignChapter, 404, NOT_FOUND_BODY),
+      markersOf(bob),
+    );
+    expect(
+      await app.repositories.books.findById(bob.author.id, bob.book.id),
+    ).toEqual(bobBookBefore);
+    expect(
+      await app.repositories.chapters.findById(bob.author.id, bob.activeChapterId),
+    ).toEqual(bobChapterBefore);
+
+    // Своя книга удаляется с поддельным query, данные Боба по-прежнему целы.
+    const bookDelete = await api(
+      current.server,
+      `/api/books/${aliceBook.id}?${query}`,
+      { method: "DELETE", telegramId: ALICE },
+    );
+    expect(bookDelete.status).toBe(204);
+    expect(await bookDelete.text()).toBe("");
+    expect(
+      await app.repositories.books.findById(alice.author.id, aliceBook.id),
+    ).toBeNull();
+    expect(
+      await app.repositories.books.findById(bob.author.id, bob.book.id),
+    ).toEqual(bobBookBefore);
+  });
 });
