@@ -261,6 +261,37 @@ describe("экран «Диктовка»: открытие и запись", ()
     expect(textTab).toBeEnabled();
   });
 
+  it("оформляет вкладки и панели диктовки классами и явным активным состоянием", async () => {
+    const user = userEvent.setup();
+    setup();
+    await ready();
+
+    const voiceTab = screen.getByRole("tab", { name: "Голос" });
+    const textTab = screen.getByRole("tab", { name: "Текст" });
+    expect(voiceTab).toHaveClass("dictation__tab");
+    expect(textTab).toHaveClass("dictation__tab");
+    expect(voiceTab).toHaveAttribute("aria-selected", "true");
+    expect(panel("voice")).toHaveClass("dictation__panel");
+    expect(panel("text")).toHaveClass("dictation__panel");
+    expect(panel("voice")).not.toHaveAttribute("hidden");
+    expect(panel("text")).toHaveAttribute("hidden");
+    expect(screen.getByRole("timer")).toHaveClass("dictation__timer");
+    expect(
+      screen.getByRole("button", { name: "Начать запись" }),
+    ).toHaveClass("button", "button--primary");
+
+    await user.click(textTab);
+    expect(textTab).toHaveAttribute("aria-selected", "true");
+    expect(panel("text")).not.toHaveAttribute("hidden");
+    expect(panel("voice")).toHaveAttribute("hidden");
+    expect(
+      screen.getByRole("textbox", { name: "Текст диктовки" }),
+    ).toHaveClass("field__control");
+    expect(
+      screen.getByRole("button", { name: "Отправить текст" }),
+    ).toHaveClass("button", "button--primary");
+  });
+
   it("пишет голос с MIME по поддержке, битрейтом 32 кбит/с и моно", async () => {
     const { harness, uploader } = setup();
     await ready();
@@ -409,9 +440,12 @@ describe("экран «Диктовка»: открытие и запись", ()
     ).toBeInTheDocument();
     expect(screen.getByText("Отформатированный текст.")).toBeInTheDocument();
     expect(screen.getByText("Исходный ASR-текст.")).toBeInTheDocument();
-    await user.click(
-      screen.getByRole("radio", { name: "Отформатированный" }),
-    );
+    const formattedRadio = screen.getByRole("radio", {
+      name: "Отформатированный",
+    });
+    expect(formattedRadio.closest("label")).toHaveClass("dictation__variant");
+    expect(formattedRadio.closest("fieldset")).toHaveClass("dictation__variants");
+    await user.click(formattedRadio);
     await user.click(screen.getByRole("button", { name: "Записать в главу" }));
 
     const confirmCalls = server.callsTo(

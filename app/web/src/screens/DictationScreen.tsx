@@ -1286,11 +1286,11 @@ function DictationView({
                 </>
               ) : null}
               {recognized.formatStatus === "ready" ? (
-                <fieldset className="dictation__actions">
+                <fieldset className="dictation__actions dictation__variants">
                   <legend className="field__label">
                     Вариант для записи в главу
                   </legend>
-                  <label>
+                  <label className="dictation__variant">
                     <input
                       type="radio"
                       name="dictation-variant"
@@ -1304,7 +1304,7 @@ function DictationView({
                     />
                     {" "}Исходный
                   </label>
-                  <label>
+                  <label className="dictation__variant">
                     <input
                       type="radio"
                       name="dictation-variant"

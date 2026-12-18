@@ -799,6 +799,53 @@ describe("экран «Книги»: удаление с инлайн-подтв
   });
 });
 
+describe("экран «Книги»: вёрстка карточек и группы действий", () => {
+  it("выделяет активную книгу, переносит действия и сохраняет подписи удаления", async () => {
+    const user = userEvent.setup();
+    const longTitle =
+      "Очень длинное название книги, которое должно переноситься на узком экране";
+    const server = new FakeBooksServer([
+      book(BOOK_A, longTitle, true),
+      book(BOOK_B, "Вторая книга"),
+    ]);
+
+    renderApp(server);
+    expect(await screen.findByText(longTitle)).toBeInTheDocument();
+
+    const activeRow = bookRow(longTitle);
+    expect(activeRow).toHaveClass("book", "book--active");
+    expect(activeRow).toHaveAttribute("aria-current", "true");
+    expect(within(activeRow).getByText("Активная")).toHaveClass("book__badge");
+    expect(within(activeRow).getByText(longTitle)).toHaveClass("book__title");
+    expect(activeRow.querySelector(".book__head")).not.toBeNull();
+
+    const actions = activeRow.querySelector(".book__actions");
+    expect(actions).not.toBeNull();
+    expect(
+      within(activeRow).getByRole("link", { name: /Главы/u }),
+    ).toHaveClass("button", "button--secondary");
+    const deleteButton = within(activeRow).getByRole("button", {
+      name: `Удалить книгу «${longTitle}»`,
+    });
+    expect(deleteButton).toHaveClass("button", "button--danger", "book__delete");
+
+    await user.click(deleteButton);
+    const confirm = within(activeRow).getByRole("group", {
+      name: `Удаление книги «${longTitle}»`,
+    });
+    expect(confirm).toHaveClass("book__confirm");
+    expect(within(confirm).getByText("Удалить?")).toHaveClass(
+      "book__confirm-text",
+    );
+    expect(
+      within(confirm).getByRole("button", { name: "Да" }),
+    ).toHaveClass("button", "button--danger");
+    expect(
+      within(confirm).getByRole("button", { name: "Отмена" }),
+    ).toHaveClass("button", "button--secondary");
+  });
+});
+
 describe("API удаления книг и глав", () => {
   it("кодирует id и вызывает DELETE без Idempotency-Key", async () => {
     const calls: Array<{

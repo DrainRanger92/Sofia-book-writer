@@ -141,9 +141,21 @@ describe("текстовая диктовка", () => {
     expect(panel("voice")).toHaveAttribute("hidden");
     expect(panel("text")).toBeVisible();
     expect(panel("text")).not.toHaveAttribute("hidden");
+    expect(screen.getByRole("tab", { name: "Текст" })).toHaveClass(
+      "dictation__tab",
+    );
+    expect(screen.getByRole("tab", { name: "Текст" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(panel("voice")).toHaveClass("dictation__panel");
+    expect(panel("text")).toHaveClass("dictation__panel");
     expect(
       screen.queryByRole("button", { name: "Начать запись" }),
     ).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Текст диктовки" }),
+    ).toHaveClass("field__control");
 
     await typeText("Черновик для переключения.");
 

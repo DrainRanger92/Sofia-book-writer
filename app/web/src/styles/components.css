@@ -21,6 +21,12 @@
   gap: var(--space-4);
 }
 
+/* Прямые секции экрана — flex-дети колонки: `min-width: 0` не даёт длинным
+   названиям и группам действий распирать экран по горизонтали. */
+.screen > * {
+  min-width: 0;
+}
+
 .header {
   display: flex;
   align-items: center;
@@ -96,6 +102,7 @@
   gap: var(--space-2);
   min-width: var(--tap-min);
   min-height: var(--tap-min);
+  max-width: 100%;
   padding: var(--space-2) var(--space-4);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -104,6 +111,8 @@
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
+  text-align: center;
+  overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
   transition:
@@ -457,10 +466,24 @@ textarea.field__control {
 }
 
 /* Экран «Книги»: форма создания и список владельца. */
-.books__form {
+.books {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
+}
+
+.books__form,
+.chapters__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
 }
 
 .books__list {
@@ -476,19 +499,32 @@ textarea.field__control {
 }
 
 .book {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
+  transition:
+    border-color var(--transition-fast) var(--ease-standard),
+    background-color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard);
+}
+
+.book:hover {
+  box-shadow: var(--shadow-md);
 }
 
 .book--active {
   border-color: var(--accent);
+  background: var(--surface-elevated);
+  box-shadow:
+    var(--shadow-md),
+    inset var(--space-1) 0 0 var(--accent);
 }
 
 .book__head {
@@ -496,28 +532,41 @@ textarea.field__control {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .book__title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--font-size-md);
-  font-weight: 600;
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .book__badge {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
-  padding: 0 var(--space-2);
-  border-radius: 999px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--accent-text);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  line-height: 1.6;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
 }
 
 .book__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .book__actions > .button {
@@ -526,16 +575,19 @@ textarea.field__control {
 }
 
 /* Экран «Главы»: форма добавления, итог и структура книги. */
-.chapters__form {
+.chapters {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .chapters__total {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height);
 }
 
 .chapters__list {
@@ -551,54 +603,95 @@ textarea.field__control {
 }
 
 .chapter {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
+  transition:
+    border-color var(--transition-fast) var(--ease-standard),
+    background-color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard);
+}
+
+.chapter:hover {
+  box-shadow: var(--shadow-md);
 }
 
 .chapter--active {
   border-color: var(--accent);
+  background: var(--surface-elevated);
+  box-shadow:
+    var(--shadow-md),
+    inset var(--space-1) 0 0 var(--accent);
 }
 
 .chapter__head {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .chapter__position {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  min-width: var(--space-5);
+  height: var(--space-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
   color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
   font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.chapter--active .chapter__position {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .chapter__title {
   flex: 1 1 auto;
+  min-width: 0;
   font-size: var(--font-size-md);
-  font-weight: 600;
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .chapter__badge {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
-  padding: 0 var(--space-2);
-  border-radius: 999px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--accent-text);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  line-height: 1.6;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
 }
 
 .chapter__meta {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  line-height: var(--line-height);
 }
 
 .chapter__rename {
@@ -611,6 +704,7 @@ textarea.field__control {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .chapter__actions > .button {
@@ -622,25 +716,27 @@ textarea.field__control {
 .chapter-view {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-4);
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-md);
   overflow-wrap: anywhere;
 }
 
 .chapter-view__head {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .chapter-view__title {
-  font-size: var(--font-size-lg);
-  font-weight: 600;
-  line-height: 1.25;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -648,12 +744,15 @@ textarea.field__control {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height);
 }
 
 .chapter-view__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  min-width: 0;
 }
 
 .chapter-view__actions > .button {
@@ -665,8 +764,11 @@ textarea.field__control {
      длинный текст читается прокруткой страницы, данные не обрезаются. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  color: var(--text);
   font-size: var(--font-size-md);
-  line-height: 1.6;
+  line-height: 1.7;
 }
 
 @media (min-width: 380px) {
@@ -681,21 +783,26 @@ textarea.field__control {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .dictation__tabs,
 .edit__tabs {
   display: flex;
   gap: var(--space-1);
+  min-width: 0;
   padding: var(--space-1);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface-muted);
+  box-shadow: var(--shadow-sm);
 }
 
 .dictation__tab,
 .edit__tab {
   flex: 1 1 0;
+  min-width: 0;
   min-height: var(--tap-min);
   padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
@@ -704,6 +811,9 @@ textarea.field__control {
   color: var(--muted);
   font-size: var(--font-size-md);
   font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  text-align: center;
+  overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
   transition:
@@ -713,8 +823,8 @@ textarea.field__control {
     box-shadow var(--transition-fast) var(--ease-standard);
 }
 
-.dictation__tab:hover:not(:disabled),
-.edit__tab:hover:not(:disabled) {
+.dictation__tab:hover:not(:disabled):not([aria-selected="true"]),
+.edit__tab:hover:not(:disabled):not([aria-selected="true"]):not(.edit__tab--active) {
   background: var(--surface);
   color: var(--text);
 }
@@ -722,10 +832,12 @@ textarea.field__control {
 .dictation__tab[aria-selected="true"],
 .edit__tab[aria-selected="true"],
 .edit__tab--active {
-  border-color: var(--border);
+  border-color: var(--accent);
   background: var(--surface-elevated);
   color: var(--text);
-  box-shadow: var(--shadow-sm);
+  box-shadow:
+    inset 0 -2px 0 var(--accent),
+    var(--shadow-sm);
 }
 
 .dictation__tab:focus-visible,
@@ -745,11 +857,13 @@ textarea.field__control {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-md);
+  overflow-wrap: anywhere;
 }
 
 /* `display: flex` выше перебивает пользовательское `[hidden]`, поэтому
@@ -761,9 +875,15 @@ textarea.field__control {
 
 .dictation__timer {
   margin: 0;
-  font-size: var(--font-size-lg);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: var(--font-size-xl);
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
   letter-spacing: 0.04em;
   text-align: center;
 }
@@ -772,47 +892,109 @@ textarea.field__control {
   margin: 0;
   color: var(--danger);
   font-size: var(--font-size-sm);
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
-.dictation__actions {
+.dictation__actions,
+.dictation__variants {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .dictation__actions > .button {
   flex: 1 1 auto;
 }
 
+.dictation__actions > legend {
+  flex: 1 1 100%;
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+
+.dictation__variant {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--tap-min);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dictation__variant:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-muted);
+}
+
+.dictation__variant:focus-within {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.dictation__variant:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dictation__variant input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
 .dictation__form {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
 }
 
 .dictation__hint {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .dictation__sending {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
 }
 
 .dictation__progress {
   /* Шкала прогресса загрузки: ширина полосы — `aria-valuenow` в процентах. */
   width: 100%;
-  height: 8px;
+  height: var(--space-2);
   overflow: hidden;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-muted);
 }
 
@@ -820,30 +1002,35 @@ textarea.field__control {
   display: block;
   height: 100%;
   background: var(--accent);
-  transition: width 120ms linear;
+  transition: width var(--transition-fast) linear;
 }
 
 .dictation__progress-label {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  line-height: var(--line-height);
 }
 
 .dictation__result {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: var(--space-3);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-md);
+  overflow-wrap: anywhere;
 }
 
 .dictation__result-title {
   margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: 600;
+  color: var(--text);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
   overflow-wrap: anywhere;
 }
 
@@ -852,42 +1039,60 @@ textarea.field__control {
   /* Добавленный фрагмент показывается как в главе: переводы строк сохранены. */
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  color: var(--text);
   font-size: var(--font-size-md);
-  line-height: 1.6;
+  line-height: 1.7;
 }
 
 .dictation__result-meta {
   margin: 0;
   color: var(--muted);
   font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height);
 }
 
 .dictation__pending {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
   padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
 }
 
 .dictation__pending-title {
   margin: 0;
+  color: var(--text);
   font-size: var(--font-size-md);
-  font-weight: 600;
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
 }
 
 .dictation__fallback {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-3);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  overflow-wrap: anywhere;
 }
 
 .dictation__fallback-title {
   margin: 0;
+  color: var(--text);
   font-size: var(--font-size-md);
-  font-weight: 600;
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
 }
 
 /* Экран «Правка главы»: способ инструкции, таймер записи, состояние обработки. */
@@ -1287,10 +1492,14 @@ textarea.field__control {
 /* Удаление книги и главы: кнопка и инлайн-подтверждение «Удалить?». */
 .book__delete,
 .chapter__delete {
-  min-width: var(--tap-min);
-  min-height: var(--tap-min);
-  flex: 0 0 auto;
   padding-inline: var(--space-3);
+}
+
+/* Специфичность родителя важнее `.book__actions > .button { flex: 1 1 auto }`:
+   кнопка удаления остаётся компактной, а не растягивается на всю строку. */
+.book__actions > .button.book__delete,
+.chapter__actions > .button.chapter__delete {
+  flex: 0 0 auto;
 }
 
 .book__confirm,
@@ -1300,14 +1509,18 @@ textarea.field__control {
   gap: var(--space-2);
   padding: var(--space-3);
   border: 1px solid var(--danger);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  box-shadow: var(--shadow-sm);
 }
 
 .book__confirm-text,
 .chapter__confirm-text {
   margin: 0;
-  font-weight: 600;
+  color: var(--danger);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
 }
 
 .book__confirm .book__actions,

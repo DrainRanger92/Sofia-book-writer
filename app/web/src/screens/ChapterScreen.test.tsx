@@ -348,6 +348,43 @@ describe("экран «Глава»: чтение", () => {
     expect(screen.getByText("Позиция 1 · 6400 слов")).toBeInTheDocument();
   });
 
+  it("оформляет главу: заголовок, группа действий и блок полного текста", async () => {
+    const longTitle =
+      "Очень длинное название главы, которое переносится на узком экране";
+    const server = new FakeChapterServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapter: chapter({ title: longTitle, text: "Текст.", wordCount: 1 }),
+    });
+
+    renderChapter(server);
+
+    expect(
+      await screen.findByRole("heading", { level: 2, name: longTitle }),
+    ).toBeInTheDocument();
+    const article = screen.getByRole("article");
+    expect(article).toHaveClass("chapter-view");
+    expect(article).toHaveAttribute("aria-labelledby", "chapter-heading");
+    expect(article.querySelector(".chapter-view__head")).not.toBeNull();
+
+    const heading = screen.getByRole("heading", { level: 2, name: longTitle });
+    expect(heading).toHaveClass("chapter-view__title");
+    expect(heading).toHaveAttribute("id", "chapter-heading");
+    expect(screen.getByText("Позиция 1 · 1 слово")).toHaveClass(
+      "chapter-view__meta",
+    );
+
+    expect(article.querySelector(".chapter-view__actions")).not.toBeNull();
+    for (const label of ["Диктовать", "Правка голосом", "Экспорт"]) {
+      expect(screen.getByRole("link", { name: label })).toHaveClass(
+        "button",
+      );
+    }
+    expect(
+      screen.getByRole("button", { name: "Отменить последнюю правку" }),
+    ).toHaveClass("button", "button--secondary");
+    expect(textBlock()).toHaveClass("chapter-view__text");
+  });
+
   it("пустой текст показывает пустое состояние вместо пустой области", async () => {
     const server = new FakeChapterServer({
       book: testBook(BOOK_ID, "Повесть"),

@@ -12,6 +12,32 @@ const INDEX_HTML = read("../../index.html");
 const stripComments = (css: string): string =>
   css.replace(/\/\*[\s\S]*?\*\//gu, "");
 
+interface CssRule {
+  readonly selector: string;
+  readonly body: string;
+}
+
+const cssRules = (css: string): CssRule[] =>
+  [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/gu)].map(
+    ([, selector, body]) => ({
+      selector: selector?.trim() ?? "",
+      body: body ?? "",
+    }),
+  );
+
+const selectorsOf = (rule: CssRule): string[] =>
+  rule.selector.split(",").map((part) => part.trim());
+
+const ruleBody = (css: string, selector: string): string => {
+  const rule = cssRules(css).find((entry) =>
+    selectorsOf(entry).includes(selector),
+  );
+  if (!rule) {
+    throw new Error(`В components.css нет правила ${selector}`);
+  }
+  return rule.body;
+};
+
 const parseVars = (block: string): Record<string, string> => {
   const vars: Record<string, string> = {};
   for (const match of block.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/gu)) {
@@ -397,6 +423,151 @@ describe("вёрстка компонентов", () => {
     expect(COMPONENTS).not.toMatch(
       /\.chapter-view__text\s*\{[^}]*(max-height|overflow:\s*hidden)/s,
     );
+  });
+});
+
+describe("вёрстка экранов «Книги», «Главы», «Глава», «Диктовка»", () => {
+  it("оформляет карточки книг и глав: иерархия, активная и бейдж", () => {
+    const cards = [
+      [".book", ".book--active", ".book__title", ".book__badge"],
+      [".chapter", ".chapter--active", ".chapter__title", ".chapter__badge"],
+    ] as const;
+
+    for (const [card, active, title, badge] of cards) {
+      const cardBody = ruleBody(COMPONENTS, card);
+      expect(cardBody).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+      expect(cardBody).toMatch(/background:\s*var\(--surface\)/);
+      expect(cardBody).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
+      expect(cardBody).toMatch(/overflow-wrap:\s*anywhere/);
+
+      const activeBody = ruleBody(COMPONENTS, active);
+      expect(activeBody).toMatch(/border-color:\s*var\(--accent\)/);
+      expect(activeBody).toMatch(/background:\s*var\(--surface-elevated\)/);
+
+      const titleBody = ruleBody(COMPONENTS, title);
+      expect(titleBody).toMatch(/min-width:\s*0/);
+      expect(titleBody).toMatch(/overflow-wrap:\s*anywhere/);
+
+      const badgeBody = ruleBody(COMPONENTS, badge);
+      expect(badgeBody).toMatch(/background:\s*var\(--accent\)/);
+      expect(badgeBody).toMatch(/color:\s*var\(--accent-text\)/);
+      expect(badgeBody).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+      expect(badgeBody).toMatch(/font-size:\s*var\(--font-size-xs\)/);
+    }
+  });
+
+  it("переносит действия на 320 px и не растягивает кнопку удаления", () => {
+    for (const group of [
+      ".book__actions",
+      ".chapter__actions",
+      ".chapter-view__actions",
+      ".dictation__actions",
+    ]) {
+      const body = ruleBody(COMPONENTS, group);
+      expect(body, `${group}: flex-перенос`).toMatch(/display:\s*flex/);
+      expect(body, `${group}: flex-wrap`).toMatch(/flex-wrap:\s*wrap/);
+      expect(body, `${group}: min-width`).toMatch(/min-width:\s*0/);
+    }
+
+    const actionButtons = [
+      [".book__actions > .button", ".book__actions > .button.book__delete"],
+      [
+        ".chapter__actions > .button",
+        ".chapter__actions > .button.chapter__delete",
+      ],
+    ] as const;
+    for (const [button, deleteButton] of actionButtons) {
+      expect(ruleBody(COMPONENTS, button)).toMatch(/flex:\s*1 1 auto/);
+      expect(ruleBody(COMPONENTS, deleteButton)).toMatch(/flex:\s*0 0 auto/);
+    }
+  });
+
+  it("оформляет инлайн-подтверждение удаления в едином стиле", () => {
+    const confirmBody = ruleBody(COMPONENTS, ".book__confirm");
+    expect(confirmBody).toMatch(/border:\s*1px solid var\(--danger\)/);
+    expect(confirmBody).toMatch(/background:\s*var\(--danger-soft\)/);
+    expect(confirmBody).toMatch(/border-radius:\s*var\(--radius\)/);
+    const shared = cssRules(COMPONENTS).find((rule) =>
+      selectorsOf(rule).includes(".book__confirm"),
+    );
+    expect(selectorsOf(shared as CssRule)).toContain(".chapter__confirm");
+    expect(ruleBody(COMPONENTS, ".book__confirm-text")).toMatch(
+      /color:\s*var\(--danger\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".chapter__confirm-text")).toMatch(
+      /color:\s*var\(--danger\)/,
+    );
+  });
+
+  it("делает главу читаемой: заголовок, действия и блок текста", () => {
+    const viewBody = ruleBody(COMPONENTS, ".chapter-view");
+    expect(viewBody).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+
+    const titleBody = ruleBody(COMPONENTS, ".chapter-view__title");
+    expect(titleBody).toMatch(/font-size:\s*var\(--font-size-xl\)/);
+    expect(titleBody).toMatch(/font-weight:\s*var\(--font-weight-bold\)/);
+    expect(titleBody).toMatch(/overflow-wrap:\s*anywhere/);
+
+    const textBody = ruleBody(COMPONENTS, ".chapter-view__text");
+    expect(textBody).toMatch(/white-space:\s*pre-wrap/);
+    expect(textBody).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(textBody).toMatch(/line-height:/);
+    expect(textBody).not.toMatch(/max-height|overflow:\s*hidden/);
+  });
+
+  it("оформляет вкладки и панели диктовки с явным активным состоянием", () => {
+    const tabsBody = ruleBody(COMPONENTS, ".dictation__tabs");
+    expect(tabsBody).toMatch(/background:\s*var\(--surface-muted\)/);
+
+    const tabBody = ruleBody(COMPONENTS, ".dictation__tab");
+    expect(tabBody).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(tabBody).toMatch(/min-width:\s*0/);
+
+    const activeBody = ruleBody(
+      COMPONENTS,
+      '.dictation__tab[aria-selected="true"]',
+    );
+    expect(activeBody).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(activeBody).toMatch(/background:\s*var\(--surface-elevated\)/);
+    expect(activeBody).toMatch(/color:\s*var\(--text\)/);
+    expect(activeBody).toMatch(/inset 0 -2px 0 var\(--accent\)/);
+
+    const panelBody = ruleBody(COMPONENTS, ".dictation__panel");
+    expect(panelBody).toMatch(/display:\s*flex/);
+    expect(panelBody).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(ruleBody(COMPONENTS, ".dictation__panel[hidden]")).toMatch(
+      /display:\s*none/,
+    );
+
+    const variantBody = ruleBody(COMPONENTS, ".dictation__variant");
+    expect(variantBody).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(ruleBody(COMPONENTS, ".dictation__actions > legend")).toMatch(
+      /flex:\s*1 1 100%/,
+    );
+  });
+
+  it("не использует жёстких цветов и переносит длинные подписи", () => {
+    const css = stripComments(COMPONENTS);
+    expect(css).not.toMatch(/#[0-9a-f]{3,8}\b/iu);
+    expect(css).not.toMatch(/\b(?:rgb|rgba|hsl|hsla)\(/iu);
+
+    const buttonBody = ruleBody(COMPONENTS, ".button");
+    expect(buttonBody).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(buttonBody).toMatch(/overflow-wrap:\s*anywhere/);
+
+    expect(ruleBody(COMPONENTS, ".screen > *")).toMatch(/min-width:\s*0/);
+
+    for (const selector of [
+      ".book__title",
+      ".chapter__title",
+      ".chapter-view__title",
+      ".dictation__chapter",
+      ".dictation__result-title",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /overflow-wrap:\s*anywhere/,
+      );
+    }
   });
 });
 

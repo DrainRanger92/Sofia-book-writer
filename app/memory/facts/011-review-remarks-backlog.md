@@ -1622,3 +1622,38 @@ mobile-first/safe-area/`prefers-reduced-motion`, тесты расширены �
 CSS-контракте (`tokens.test.ts` ловит только цвета/длительности), плюс
 прежние долги (специфичность CSS-правил действий, `saveDictationDraftViaApi`,
 `authorIdOf`, voice-хелперы, слабые маркеры docs-гейта).
+
+## Цикл 18 (008 T-008, вёрстка и стиль 4 экранов): 5 неблокирующих
+
+Ревью `session-df8175e0…`: `APPROVE` + 5, 1,46M / 25 шагов / 44 инструмента /
+58k (43 `bash`: `git diff 4db98f6` целиком, `sed`/`grep` по `components.css`,
+экранам и тестам, 6 python-heredoc проб — неиспользуемые токены, дубли правил,
+WCAG-пересчёт, парсинг селекторов и regex тестов; `npm run lint` зелёный,
+`SOFIA_TEST_BUILD=1 npm test` — `EACCES` read-only, 0 прогонов; 1 `read`
+(`tasks.md`), 0 `grep`/`glob`-инструментов, 0 `web_fetch`, 1 проба среды;
+8 файлов `app/web/` / +632/−63; факт `125`). Замечания:
+1. Дублирование CSS: `.book`/`.chapter`, `.book--active`/`.chapter--active`,
+   `.book__badge`/`.chapter__badge`, `.book__actions`/`.chapter__actions` —
+   одинаковые наборы свойств (у форм `.books__form, .chapters__form` уже
+   сгруппированы).
+2. Избыточный класс `dictation__variants`: `fieldset` уже имеет
+   `dictation__actions`, свойства те же, класс не проверяется тестами.
+3. `tokens.test.ts`: старый тест скрытия неактивной панели диктовки разбирает
+   CSS собственной inline-регуляркой вместо новых `cssRules`/`ruleBody`, а
+   хелперы не отслеживают принадлежность правила `@media`-блоку.
+4. Магические длины: `line-height: 1.7` в `.chapter-view__text`/
+   `.dictation__added` и `letter-spacing: 0.02em` при наличии
+   `--line-height`/`--line-height-tight` (повтор замечания цикла 16 про `1px`
+   в `hr`).
+5. Тесты в read-only не прогнать (`EACCES` `.vite-temp`), `lint` зелёный —
+   процессное, зелёный полный прогон за разработчиком (1 239 passed).
+
+Счётчик серии: **273 замечания / 51 APPROVE-цикл** (было 268/50 после цикла
+17; цикл 18 — +5 на первом раунде, фикса не было). Источник —
+`session-df8175e0…`, факт `125`. Адресат — T-009 (остальные экраны) и T-010
+(переходы): группировка дублей `.book*`/`.chapter*` в `components.css`,
+переиспользование `cssRules`/`ruleBody` в `tokens.test.ts` с учётом
+`@media`-scope, длины/отступы в токенах или в проверках теста, удаление
+избыточных классов разметки; плюс прежние долги (`1px` в `hr`, специфичность
+CSS-правил действий, `saveDictationDraftViaApi`, `authorIdOf`, voice-хелперы,
+слабые маркеры docs-гейта).

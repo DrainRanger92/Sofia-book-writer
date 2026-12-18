@@ -1124,6 +1124,61 @@ describe("экран «Главы»: удаление с инлайн-подтв
   });
 });
 
+describe("экран «Главы»: вёрстка карточек и группы действий", () => {
+  it("выделяет активную главу, переносит действия и сохраняет подписи удаления", async () => {
+    const user = userEvent.setup();
+    const longTitle =
+      "Очень длинное название главы, которое переносится на узком экране";
+    const server = new FakeChaptersServer({
+      book: testBook(BOOK_ID, "Повесть"),
+      chapters: [
+        { title: longTitle, wordCount: 12 },
+        { title: "Финал", wordCount: 8 },
+      ],
+      activeIndex: 0,
+    });
+
+    renderApp(server);
+    expect(await screen.findByText(longTitle)).toBeInTheDocument();
+
+    const activeRow = chapterRow(longTitle);
+    expect(activeRow).toHaveClass("chapter", "chapter--active");
+    expect(activeRow).toHaveAttribute("aria-current", "true");
+    expect(within(activeRow).getByText("Активная")).toHaveClass(
+      "chapter__badge",
+    );
+    expect(within(activeRow).getByText(longTitle)).toHaveClass("chapter__title");
+    const position = activeRow.querySelector(".chapter__position");
+    expect(position).not.toBeNull();
+    expect(position).toHaveAttribute("aria-hidden", "true");
+    expect(activeRow.querySelector(".chapter__actions")).not.toBeNull();
+    expect(
+      within(activeRow).getByRole("link", { name: /Открыть/u }),
+    ).toHaveClass("button", "button--secondary");
+
+    const deleteButton = within(activeRow).getByRole("button", {
+      name: `Удалить главу «${longTitle}»`,
+    });
+    expect(deleteButton).toHaveClass(
+      "button",
+      "button--danger",
+      "chapter__delete",
+    );
+
+    await user.click(deleteButton);
+    const confirm = within(activeRow).getByRole("group", {
+      name: `Удаление главы «${longTitle}»`,
+    });
+    expect(confirm).toHaveClass("chapter__confirm");
+    expect(within(confirm).getByText("Удалить?")).toHaveClass(
+      "chapter__confirm-text",
+    );
+    expect(
+      within(confirm).getByRole("button", { name: "Да" }),
+    ).toHaveClass("button", "button--danger");
+  });
+});
+
 describe("экран «Главы»: чужая книга и ошибки загрузки", () => {
   it("чужая или несуществующая книга даёт «Не найдено.» без названий и id", async () => {
     const server = new FakeChaptersServer({
