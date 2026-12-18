@@ -50,77 +50,364 @@ const parseVars = (block: string): Record<string, string> => {
 };
 
 const themeBlock = (css: string, selector: string): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "u").exec(
-    stripComments(css),
+  const rule = cssRules(css).find((entry) =>
+    selectorsOf(entry).includes(selector),
   );
-  if (!match?.[1]) {
+  if (!rule) {
     throw new Error(`В tokens.css нет блока ${selector}`);
   }
-  return match[1];
+  return rule.body;
 };
 
-const LIGHT_VARS = parseVars(themeBlock(TOKENS, ":root"));
-const DARK_VARS = parseVars(themeBlock(TOKENS, ':root[data-theme="dark"]'));
+const resolveValue = (
+  vars: Record<string, string>,
+  value: string,
+  seen: ReadonlySet<string> = new Set(),
+): string =>
+  value.replace(/var\((--[\w-]+)\)/gu, (match, name: string) => {
+    if (seen.has(name)) {
+      return match;
+    }
+    const next = vars[name];
+    if (next === undefined) {
+      return match;
+    }
+    return resolveValue(vars, next, new Set([...seen, name]));
+  });
+
+const resolveVars = (
+  vars: Record<string, string>,
+): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(vars).map(([name, value]) => [
+      name,
+      resolveValue(vars, value),
+    ]),
+  );
+
+const ROOT_VARS = parseVars(themeBlock(TOKENS, ":root"));
+const EVENING_SELECTOR_VARS = parseVars(
+  themeBlock(TOKENS, ':root[data-lamp="evening"]'),
+);
+const DAYLIGHT_SELECTOR_VARS = parseVars(
+  themeBlock(TOKENS, ':root[data-lamp="daylight"]'),
+);
+const EVENING_VARS = resolveVars({
+  ...ROOT_VARS,
+  ...EVENING_SELECTOR_VARS,
+});
+const DAYLIGHT_VARS = resolveVars({
+  ...ROOT_VARS,
+  ...DAYLIGHT_SELECTOR_VARS,
+});
 const THEMES: ReadonlyArray<{
   name: string;
   vars: Record<string, string>;
 }> = [
-  { name: "light", vars: LIGHT_VARS },
-  { name: "dark", vars: DARK_VARS },
+  { name: "evening", vars: EVENING_VARS },
+  { name: "daylight", vars: DAYLIGHT_VARS },
 ];
 
-const hexToRgb = (hex: string): [number, number, number] => {
-  const value = hex.trim().replace(/^#/u, "");
-  const full =
-    value.length === 3
-      ? [...value].map((char) => char + char).join("")
-      : value;
-  if (!/^[0-9a-f]{6}$/iu.test(full)) {
-    throw new Error(`Ожидался hex-цвет, получено: ${hex}`);
+interface Rgba {
+  readonly r: number;
+  readonly g: number;
+  readonly b: number;
+  readonly a: number;
+}
+
+const parseColor = (input: string): Rgba => {
+  const value = input.trim();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(value);
+  if (hex?.[1]) {
+    const digits =
+      hex[1].length === 3
+        ? [...hex[1]].map((char) => char + char).join("")
+        : hex[1];
+    const channel = (start: number): number =>
+      Number.parseInt(digits.slice(start, start + 2), 16);
+    return {
+      r: channel(0),
+      g: channel(2),
+      b: channel(4),
+      a: 1,
+    };
   }
-  return [
-    Number.parseInt(full.slice(0, 2), 16),
-    Number.parseInt(full.slice(2, 4), 16),
-    Number.parseInt(full.slice(4, 6), 16),
-  ];
+  const rgb =
+    /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/iu.exec(
+      value,
+    );
+  if (rgb?.[1] && rgb[2] && rgb[3]) {
+    const alphaRaw = rgb[4];
+    const alpha = alphaRaw === undefined
+      ? 1
+      : rgb[5] === "%"
+        ? Number.parseFloat(alphaRaw) / 100
+        : Number.parseFloat(alphaRaw);
+    return {
+      r: Number.parseFloat(rgb[1]),
+      g: Number.parseFloat(rgb[2]),
+      b: Number.parseFloat(rgb[3]),
+      a: alpha,
+    };
+  }
+  throw new Error(`Ожидался hex/rgb-цвет, получено: ${input}`);
 };
 
-const luminance = (hex: string): number => {
+const blendOver = (foreground: Rgba, background: Rgba): Rgba => ({
+  r: foreground.r * foreground.a + background.r * (1 - foreground.a),
+  g: foreground.g * foreground.a + background.g * (1 - foreground.a),
+  b: foreground.b * foreground.a + background.b * (1 - foreground.a),
+  a: 1,
+});
+
+const luminance = (color: Rgba): number => {
   const channel = (value: number): number => {
     const normalized = value / 255;
     return normalized <= 0.03928
       ? normalized / 12.92
       : ((normalized + 0.055) / 1.055) ** 2.4;
   };
-  const [r, g, b] = hexToRgb(hex);
-  return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  return (
+    0.2126 * channel(color.r) +
+    0.7152 * channel(color.g) +
+    0.0722 * channel(color.b)
+  );
 };
 
-const contrastRatio = (foreground: string, background: string): number => {
-  const first = luminance(foreground);
-  const second = luminance(background);
+const contrastRatio = (
+  foreground: string,
+  background: string,
+  baseSurface?: string,
+): number => {
+  let backgroundRgba = parseColor(background);
+  if (backgroundRgba.a < 1) {
+    if (!baseSurface) {
+      throw new Error(`Полупрозрачный фон ${background} требует базовой поверхности`);
+    }
+    backgroundRgba = blendOver(backgroundRgba, parseColor(baseSurface));
+  }
+  const foregroundRgba = parseColor(foreground);
+  const fg =
+    foregroundRgba.a < 1
+      ? blendOver(foregroundRgba, backgroundRgba)
+      : foregroundRgba;
+  const first = luminance(fg);
+  const second = luminance(backgroundRgba);
   const [high, low] =
     first >= second ? [first, second] : [second, first];
   return (high + 0.05) / (low + 0.05);
 };
 
 describe("дизайн-токены", () => {
-  it("содержит палитру light/dark", () => {
-    for (const token of [
-      "--bg:",
-      "--surface:",
-      "--text:",
-      "--muted:",
-      "--accent:",
-      "--danger:",
-    ]) {
-      expect(TOKENS).toContain(token);
+  it("содержит палитры Evening Lamp и Daylight под data-lamp без data-theme", () => {
+    expect(TOKENS).not.toMatch(/\[data-theme/u);
+    expect(TOKENS).toMatch(/:root\[data-lamp="evening"\]/u);
+    expect(TOKENS).toMatch(/:root\[data-lamp="daylight"\]/u);
+
+    expect(themeBlock(TOKENS, ":root")).toMatch(/color-scheme:\s*dark/u);
+    expect(themeBlock(TOKENS, ':root[data-lamp="evening"]')).toMatch(
+      /color-scheme:\s*dark/u,
+    );
+    expect(themeBlock(TOKENS, ':root[data-lamp="daylight"]')).toMatch(
+      /color-scheme:\s*light/u,
+    );
+
+    const evening: ReadonlyArray<readonly [string, string]> = [
+      ["--bg", "#1E1915"],
+      ["--surface", "#25201B"],
+      ["--surface-muted", "#3E3326"],
+      ["--surface-elevated", "#30281E"],
+      ["--paper-lit", "#30281E"],
+      ["--text", "#FBF4EA"],
+      ["--muted", "#C8B9A6"],
+      ["--text-dim", "#A69B8E"],
+      ["--border", "#362E26"],
+      ["--lamp-glow", "rgba(248, 218, 130, 0.20)"],
+      ["--lamp-border", "rgba(235, 200, 108, 0.38)"],
+      ["--accent", "#F2D27A"],
+      ["--accent-strong", "#EED078"],
+      ["--accent-text", "#221A0B"],
+      ["--accent-soft", "rgba(235, 200, 108, 0.14)"],
+      ["--success", "#6EC48C"],
+      ["--danger", "#F28B82"],
+      ["--warning", "#E7B75F"],
+    ];
+    for (const [token, value] of evening) {
+      expect(EVENING_VARS[token], `evening: ${token}`).toBe(value);
+      expect(ROOT_VARS[token], `:root должен задавать Evening Lamp: ${token}`).toBe(
+        value,
+      );
     }
-    expect(TOKENS).toMatch(/:root\[data-theme="dark"\]/);
-    expect(TOKENS).toMatch(/:root\[data-theme="light"\]/);
-    expect(TOKENS).toContain("color-scheme: dark");
-    expect(TOKENS).toContain("color-scheme: light");
+
+    const daylight: ReadonlyArray<readonly [string, string]> = [
+      ["--bg", "#F7F3EB"],
+      ["--surface", "#FFFDF9"],
+      ["--surface-elevated", "#FFFDF9"],
+      ["--paper-lit", "#FFFDF9"],
+      ["--surface-muted", "#EFE9DD"],
+      ["--text", "#221E1A"],
+      ["--muted", "#6B6258"],
+      ["--text-dim", "#766C60"],
+      ["--border", "#DFD6C7"],
+      ["--accent", "#8C3B2B"],
+      ["--accent-text", "#FFFDF9"],
+      ["--accent-soft", "#F4E4DE"],
+      ["--secondary", "#4A6150"],
+      ["--tertiary", "#B8863B"],
+      ["--lamp-glow", "rgba(140, 59, 43, 0.10)"],
+      ["--lamp-border", "#8C3B2B"],
+      ["--success", "#2E6B45"],
+      ["--warning", "#B87D14"],
+      ["--danger", "#B33A3A"],
+    ];
+    for (const [token, value] of daylight) {
+      expect(DAYLIGHT_VARS[token], `daylight: ${token}`).toBe(value);
+    }
+
+    // Палитры различаются по ключевым поверхностям и чернилам.
+    for (const token of [
+      "--bg",
+      "--surface",
+      "--surface-muted",
+      "--text",
+      "--muted",
+      "--accent",
+      "--bg-gradient",
+    ]) {
+      expect(DAYLIGHT_VARS[token], token).not.toBe(EVENING_VARS[token]);
+    }
+  });
+
+  it("задаёт типографику Lora/Manrope стеками и шкалу дизайн-системы", () => {
+    for (const theme of THEMES) {
+      expect(theme.vars["--font-display"], `${theme.name}: --font-display`).toMatch(
+        /Lora/u,
+      );
+      expect(theme.vars["--font-display"]).toMatch(/serif/u);
+      expect(theme.vars["--font-body"], `${theme.name}: --font-body`).toMatch(
+        /Manrope/u,
+      );
+      expect(theme.vars["--font-body"]).toMatch(/sans-serif/u);
+      expect(theme.vars["--font-family"], `${theme.name}: --font-family`).toMatch(
+        /Manrope/u,
+      );
+    }
+
+    const scale: ReadonlyArray<readonly [string, string]> = [
+      ["--font-size-display-lg", "36px"],
+      ["--font-size-display-lg-mobile", "28px"],
+      ["--font-size-headline-lg", "24px"],
+      ["--font-size-headline-md", "20px"],
+      ["--font-size-title-lg", "18px"],
+      ["--font-size-title-md", "16px"],
+      ["--font-size-body-lg", "16px"],
+      ["--font-size-body-md", "14px"],
+      ["--font-size-label-lg", "14px"],
+      ["--font-size-label-md", "12px"],
+      ["--font-size-label-sm", "12px"],
+      ["--font-weight-regular", "400"],
+      ["--font-weight-medium", "500"],
+      ["--font-weight-semibold", "600"],
+      ["--font-weight-bold", "700"],
+      ["--line-height-tight", "1.25"],
+      ["--line-height-body", "1.5"],
+      ["--line-height-display", "1.2"],
+      ["--line-height-display-lg", "44px"],
+      ["--line-height-display-lg-mobile", "34px"],
+      ["--line-height-headline-lg", "30px"],
+      ["--line-height-headline-md", "26px"],
+      ["--line-height-title-lg", "24px"],
+      ["--line-height-title-md", "22px"],
+      ["--line-height-body-lg", "24px"],
+      ["--line-height-body-md", "20px"],
+      ["--line-height-label-lg", "18px"],
+      ["--line-height-label-md", "16px"],
+      ["--line-height-label-sm", "14px"],
+    ];
+    for (const theme of THEMES) {
+      for (const [token, value] of scale) {
+        expect(theme.vars[token], `${theme.name}: ${token}`).toBe(value);
+      }
+    }
+
+    // Внешние шрифты и @font-face с URL не подключаются.
+    for (const [name, css] of [
+      ["tokens.css", stripComments(TOKENS)],
+      ["global.css", stripComments(GLOBAL)],
+      ["index.html", INDEX_HTML],
+    ] as const) {
+      expect(css, `${name}: @font-face`).not.toMatch(/@font-face/iu);
+      expect(css, `${name}: @import`).not.toMatch(/@import/iu);
+      expect(css, `${name}: url()`).not.toMatch(/url\(/iu);
+      expect(css, `${name}: внешний URL`).not.toMatch(/https?:\/\//iu);
+    }
+  });
+
+  it("задаёт радиусы, ритм, поверхности лампы и токены движения", () => {
+    const shapes: ReadonlyArray<readonly [string, string]> = [
+      ["--radius-sm", "8px"],
+      ["--radius", "14px"],
+      ["--radius-lg", "20px"],
+      ["--radius-xl", "24px"],
+      ["--radius-pill", "9999px"],
+      ["--space-1", "4px"],
+      ["--space-2", "8px"],
+      ["--space-3", "12px"],
+      ["--space-4", "16px"],
+      ["--space-xl", "20px"],
+      ["--space-5", "24px"],
+      ["--space-6", "32px"],
+    ];
+    for (const theme of THEMES) {
+      for (const [token, value] of shapes) {
+        expect(theme.vars[token], `${theme.name}: ${token}`).toBe(value);
+      }
+      for (const token of [
+        "--surface-elevated",
+        "--paper-lit",
+        "--text-dim",
+        "--lamp-glow",
+        "--lamp-border",
+        "--shadow-sm",
+        "--shadow-md",
+        "--shadow-lg",
+        "--shadow",
+      ]) {
+        expect(theme.vars[token], `${theme.name}: ${token}`).toBeTruthy();
+      }
+      for (const token of [
+        "--shadow-sm",
+        "--shadow-md",
+        "--shadow-lg",
+        "--shadow",
+      ]) {
+        expect(theme.vars[token], `${theme.name}: ${token}`).toMatch(/px/u);
+      }
+    }
+
+    const motion: ReadonlyArray<readonly [string, string]> = [
+      ["--motion-state", "150ms"],
+      ["--motion-surface", "220ms"],
+      ["--motion-page-out", "220ms"],
+      ["--motion-page-in", "280ms"],
+      ["--motion-book-rise", "320ms"],
+      ["--motion-wave", "720ms"],
+      ["--ease-state", "ease-out"],
+      ["--ease-surface", "cubic-bezier(0.2, 0, 0, 1)"],
+      ["--transition-fast", "150ms"],
+      ["--transition-base", "220ms"],
+      ["--ease-standard", "cubic-bezier(0.2, 0, 0, 1)"],
+      ["--motion-enter-y", "4px"],
+      ["--motion-press-scale", "0.98"],
+    ];
+    for (const theme of THEMES) {
+      for (const [token, value] of motion) {
+        expect(theme.vars[token], `${theme.name}: ${token}`).toBe(value);
+      }
+      const baseDuration = theme.vars["--transition-base"] ?? "";
+      expect(baseDuration).toMatch(/^\d+ms$/u);
+      expect(Number.parseInt(baseDuration, 10)).toBeLessThanOrEqual(250);
+    }
   });
 
   it("задаёт safe-area и зону нажатия 44×44 px", () => {
@@ -136,7 +423,7 @@ describe("дизайн-токены", () => {
     expect(COMPONENTS).toMatch(/\.screen\s*\{[^}]*max-width: var\(--content-max\)/s);
   });
 
-  it("сохраняет обязательные токены и задаёт палитру обеих тем", () => {
+  it("сохраняет обязательные токены и задаёт палитру обеих мод", () => {
     const required = [
       "--bg",
       "--surface",
@@ -164,30 +451,54 @@ describe("дизайн-токены", () => {
       "--font-size-xl",
       "--line-height",
     ];
-    for (const token of required) {
-      expect(LIGHT_VARS[token], `нет обязательного токена ${token}`).toBeDefined();
+    for (const theme of THEMES) {
+      for (const token of required) {
+        expect(
+          theme.vars[token],
+          `${theme.name}: нет обязательного токена ${token}`,
+        ).toBeDefined();
+      }
+      expect(theme.vars["--tap-min"], `${theme.name}: --tap-min`).toBe("44px");
+      expect(theme.vars["--content-min"], `${theme.name}: --content-min`).toBe(
+        "320px",
+      );
+      expect(theme.vars["--content-max"], `${theme.name}: --content-max`).toBe(
+        "430px",
+      );
+      for (const edge of ["top", "right", "bottom", "left"]) {
+        expect(
+          theme.vars[`--safe-${edge}`],
+          `${theme.name}: safe-${edge}`,
+        ).toContain("env(safe-area-inset-");
+      }
     }
-    expect(LIGHT_VARS["--tap-min"]).toBe("44px");
-    expect(LIGHT_VARS["--content-min"]).toBe("320px");
-    expect(LIGHT_VARS["--content-max"]).toBe("430px");
 
     const palette = [
       "--bg",
       "--bg-gradient",
       "--surface",
       "--surface-elevated",
+      "--paper-lit",
       "--surface-muted",
       "--text",
       "--muted",
+      "--text-dim",
       "--border",
       "--border-strong",
       "--accent",
+      "--accent-strong",
       "--accent-text",
       "--accent-soft",
+      "--secondary",
+      "--tertiary",
+      "--lamp-glow",
+      "--lamp-border",
       "--danger",
       "--danger-soft",
       "--success",
       "--success-soft",
+      "--warning",
+      "--warning-soft",
       "--shadow",
       "--shadow-sm",
       "--shadow-md",
@@ -202,11 +513,11 @@ describe("дизайн-токены", () => {
       }
     }
 
-    expect(DARK_VARS["--bg"]).not.toBe(LIGHT_VARS["--bg"]);
-    expect(DARK_VARS["--surface"]).not.toBe(LIGHT_VARS["--surface"]);
-    expect(DARK_VARS["--text"]).not.toBe(LIGHT_VARS["--text"]);
-    expect(DARK_VARS["--accent"]).not.toBe(LIGHT_VARS["--accent"]);
-    expect(DARK_VARS["--bg-gradient"]).not.toBe(LIGHT_VARS["--bg-gradient"]);
+    expect(EVENING_VARS["--bg"]).not.toBe(DAYLIGHT_VARS["--bg"]);
+    expect(EVENING_VARS["--surface"]).not.toBe(DAYLIGHT_VARS["--surface"]);
+    expect(EVENING_VARS["--text"]).not.toBe(DAYLIGHT_VARS["--text"]);
+    expect(EVENING_VARS["--accent"]).not.toBe(DAYLIGHT_VARS["--accent"]);
+    expect(EVENING_VARS["--bg-gradient"]).not.toBe(DAYLIGHT_VARS["--bg-gradient"]);
   });
 
   it("добавляет токены нового стиля и использует их в базовых стилях", () => {
@@ -215,35 +526,69 @@ describe("дизайн-токены", () => {
       "--danger-soft",
       "--success-soft",
       "--surface-elevated",
+      "--paper-lit",
+      "--text-dim",
       "--border-strong",
       "--bg-gradient",
       "--shadow-sm",
       "--shadow-md",
       "--shadow-lg",
       "--radius-lg",
+      "--radius-xl",
       "--radius-pill",
+      "--space-xl",
+      "--font-display",
+      "--font-body",
       "--font-size-xs",
+      "--font-size-display-lg",
+      "--font-size-display-lg-mobile",
+      "--font-size-headline-lg",
+      "--font-size-headline-md",
+      "--font-size-title-lg",
+      "--font-size-title-md",
+      "--font-size-body-lg",
+      "--font-size-body-md",
+      "--font-size-label-lg",
+      "--font-size-label-md",
+      "--font-size-label-sm",
       "--font-weight-regular",
       "--font-weight-medium",
       "--font-weight-semibold",
       "--font-weight-bold",
       "--line-height-tight",
+      "--line-height-body",
+      "--line-height-display",
       "--focus-ring",
       "--focus-ring-offset",
+      "--lamp-glow",
+      "--lamp-border",
+      "--motion-state",
+      "--motion-surface",
+      "--motion-page-out",
+      "--motion-page-in",
+      "--motion-book-rise",
+      "--motion-wave",
+      "--ease-state",
+      "--ease-surface",
       "--transition-fast",
       "--transition-base",
       "--ease-standard",
     ];
     for (const token of newTokens) {
-      expect(LIGHT_VARS[token], `нет нового токена ${token}`).toBeDefined();
+      expect(EVENING_VARS[token], `нет нового токена ${token}`).toBeDefined();
+      expect(DAYLIGHT_VARS[token], `daylight: нет нового токена ${token}`).toBeDefined();
     }
 
     for (const token of [
+      "--bg",
       "--bg-gradient",
+      "--text",
       "--border-strong",
       "--accent-soft",
       "--focus-ring",
       "--focus-ring-offset",
+      "--font-display",
+      "--font-body",
       "--transition-fast",
       "--transition-base",
       "--ease-standard",
@@ -267,7 +612,7 @@ describe("дизайн-токены", () => {
     expect(globalCss).not.toMatch(/@import|url\(|https?:/iu);
   });
 
-  it("держит контраст ключевых пар в обеих темах", () => {
+  it("держит контраст ключевых пар в обеих модах", () => {
     const pairs: ReadonlyArray<readonly [string, string, number]> = [
       ["--text", "--bg", 4.5],
       ["--text", "--surface", 4.5],
@@ -275,11 +620,14 @@ describe("дизайн-токены", () => {
       ["--muted", "--bg", 4.5],
       ["--muted", "--surface", 4.5],
       ["--muted", "--surface-muted", 4.5],
+      ["--text-dim", "--bg", 4.5],
+      ["--text-dim", "--surface", 4.5],
       ["--accent", "--bg", 4.5],
       ["--accent", "--surface", 4.5],
       ["--accent-text", "--accent", 3],
       ["--danger", "--surface", 3],
       ["--success", "--surface", 3],
+      ["--warning", "--surface", 3],
       ["--accent", "--accent-soft", 4.5],
       ["--success", "--success-soft", 4.5],
       ["--danger", "--danger-soft", 4.5],
@@ -291,13 +639,35 @@ describe("дизайн-токены", () => {
         const bg = theme.vars[background];
         expect(fg, `${theme.name}: нет ${foreground}`).toBeDefined();
         expect(bg, `${theme.name}: нет ${background}`).toBeDefined();
-        const ratio = contrastRatio(fg ?? "", bg ?? "");
+        const ratio = contrastRatio(fg ?? "", bg ?? "", theme.vars["--surface"]);
         expect(
           ratio,
           `${theme.name}: ${foreground} на ${background} = ${ratio.toFixed(2)}:1`,
         ).toBeGreaterThanOrEqual(minimum);
       }
     }
+  });
+
+  it("оформляет бумажный фон, типографику и ::selection из токенов", () => {
+    expect(GLOBAL).toMatch(
+      /body\s*\{[^}]*background-color:\s*var\(--bg\)/su,
+    );
+    expect(GLOBAL).toMatch(
+      /body\s*\{[^}]*background-image:\s*var\(--bg-gradient\)/su,
+    );
+    expect(GLOBAL).toMatch(/body\s*\{[^}]*color:\s*var\(--text\)/su);
+    expect(GLOBAL).toMatch(
+      /body\s*\{[^}]*font-family:\s*var\(--font-body\)/su,
+    );
+    expect(GLOBAL).toMatch(
+      /h1\s*\{[^}]*font-family:\s*var\(--font-display\)/su,
+    );
+    expect(GLOBAL).toMatch(
+      /::selection\s*\{[^}]*background:\s*var\(--accent-soft\)/su,
+    );
+    expect(GLOBAL).toMatch(
+      /::selection\s*\{[^}]*color:\s*var\(--text\)/su,
+    );
   });
 
   it("делает фокус видимым из --focus-ring", () => {
@@ -312,7 +682,7 @@ describe("дизайн-токены", () => {
     );
   });
 
-  it("добавляет prefers-reduced-motion, отключающий анимации и переходы", () => {
+  it("добавляет prefers-reduced-motion, отключающий анимации, переходы и трансформации", () => {
     expect(GLOBAL).toContain("@media (prefers-reduced-motion: reduce)");
     const reducedMotion = GLOBAL.slice(
       GLOBAL.indexOf("@media (prefers-reduced-motion: reduce)"),
@@ -325,6 +695,19 @@ describe("дизайн-токены", () => {
     );
     expect(reducedMotion).toMatch(
       /\*\s*,\s*\*\s*::before\s*,\s*\*\s*::after\s*\{[^}]*transition:\s*none\s*!important/su,
+    );
+    expect(reducedMotion).toMatch(
+      /\*\s*,\s*\*\s*::before\s*,\s*\*\s*::after\s*\{[^}]*transform:\s*none\s*!important/su,
+    );
+    expect(reducedMotion).toMatch(
+      /\*\s*,\s*\*\s*::before\s*,\s*\*\s*::after\s*\{[^}]*scroll-behavior:\s*auto\s*!important/su,
+    );
+    // Текстовая подпись загрузки остаётся видимой и не скрывается.
+    expect(reducedMotion).toMatch(
+      /\.loading__label\s*\{[^}]*opacity:\s*1\s*!important/su,
+    );
+    expect(reducedMotion).not.toMatch(
+      /\.loading__label\s*\{[^}]*(?:display:\s*none|opacity:\s*0\b)/su,
     );
   });
 });
@@ -829,9 +1212,9 @@ describe("вёрстка экранов «Черновики», «Правка»
 
 describe("переходы, микро-анимации и reduced-motion", () => {
   it("плавно показывает экран, карточки и списки за ≤250 ms", () => {
-    expect(LIGHT_VARS["--motion-enter-y"]).toBeDefined();
-    expect(LIGHT_VARS["--motion-press-scale"]).toBeDefined();
-    const baseDuration = LIGHT_VARS["--transition-base"];
+    expect(EVENING_VARS["--motion-enter-y"]).toBeDefined();
+    expect(EVENING_VARS["--motion-press-scale"]).toBeDefined();
+    const baseDuration = EVENING_VARS["--transition-base"];
     expect(baseDuration).toMatch(/^\d+ms$/u);
     const durationMs = Number.parseInt(baseDuration ?? "", 10);
     expect(durationMs).toBeGreaterThan(0);

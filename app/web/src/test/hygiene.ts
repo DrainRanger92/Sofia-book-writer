@@ -357,10 +357,11 @@ function resetDocumentState(): void {
   if (typeof document === "undefined") {
     return;
   }
+  delete document.documentElement.dataset["lamp"];
   delete document.documentElement.dataset["theme"];
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", "#f6f5f2");
+    ?.setAttribute("content", "#1E1915");
   document.body.replaceChildren();
 }
 

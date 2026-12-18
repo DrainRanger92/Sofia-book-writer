@@ -1,6 +1,7 @@
 /*
  * Базовая вёрстка и сброс: без внешних шрифтов, иконок и ресурсов.
- * Цвета, типографика, отступы, тени и переходы берутся из tokens.css.
+ * Цвета, типографика, отступы, тени, радиусы и движение берутся из tokens.css.
+ * Заголовки — Lora (--font-display), текст и интерфейс — Manrope (--font-body).
  */
 
 *,
@@ -24,10 +25,10 @@ body {
   background-color: var(--bg);
   background-image: var(--bg-gradient);
   color: var(--text);
-  font-family: var(--font-family);
-  font-size: var(--font-size-md);
+  font-family: var(--font-body);
+  font-size: var(--font-size-body-lg);
   font-weight: var(--font-weight-regular);
-  line-height: var(--line-height);
+  line-height: var(--line-height-body);
   overscroll-behavior-y: none;
   -webkit-tap-highlight-color: transparent;
 }
@@ -44,21 +45,34 @@ p {
 }
 
 h1 {
-  font-size: var(--font-size-xl);
+  font-family: var(--font-display);
+  font-size: var(--font-size-display-lg-mobile);
   font-weight: var(--font-weight-bold);
-  line-height: var(--line-height-tight);
+  line-height: var(--line-height-display);
+  letter-spacing: var(--letter-spacing-display-lg-mobile);
 }
 
 h2 {
-  font-size: var(--font-size-lg);
+  font-family: var(--font-display);
+  font-size: var(--font-size-headline-md);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-headline-md);
+}
+
+h3 {
+  font-family: var(--font-body);
+  font-size: var(--font-size-title-md);
   font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-tight);
 }
 
-h3 {
-  font-size: var(--font-size-md);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-tight);
+@media (min-width: 380px) {
+  h1 {
+    font-size: var(--font-size-display-lg);
+    line-height: var(--line-height-display-lg);
+    letter-spacing: var(--letter-spacing-display-lg);
+  }
 }
 
 small {
@@ -132,6 +146,9 @@ select {
   border: 0;
 }
 
+/* reduced-motion: универсальное правило гасит любые keyframes и переходы —
+   волну (wave), подъём карточки (book rise), page-turn и shimmer скелетона.
+   Текстовая подпись и статичный индикатор загрузки остаются видимыми. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -140,5 +157,9 @@ select {
     transition: none !important;
     transform: none !important;
     scroll-behavior: auto !important;
+  }
+
+  .loading__label {
+    opacity: 1 !important;
   }
 }

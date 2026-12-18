@@ -1,83 +1,162 @@
 /*
- * Дизайн-токены мини-приложения (specs/003-tma/plan.md §5.3,
- * specs/008-ui-fixes-and-polish/plan.md §7.1).
+ * Дизайн-токены мини-приложения «Yasnaya Polyana & Lamp»
+ * (specs/003-tma/plan.md §5.3, specs/009-tma-prototype-redesign/plan.md §3.1).
  *
- * Направление — тёплый «литературный дневник»: мягкий бумажный фон с
- * градиентом, выразительные поверхности, глубокий терракотовый акцент в
- * светлой теме и тёплый янтарный в тёмной.
+ * Два режима одного шаблона:
+ * - Evening Lamp (:root по умолчанию и :root[data-lamp="evening"]) — тёплый
+ *   письменный стол #1E1915, неактивные карточки #25201B, освещённая бумага
+ *   #30281E/#3E3326, чернила #FBF4EA/#C8B9A6 и мягкий свет лампы;
+ * - Daylight (:root[data-lamp="daylight"]) — солнечная бумага #F7F3EB,
+ *   карточки #FFFDF9, поля #EFE9DD, чернила #221E1A/#6B6258 и терракота.
  *
- * Значения по умолчанию — светлая тема; адаптер Telegram отдаёт colorScheme,
- * а `TelegramProvider` выставляет `data-theme="dark"|"light"` на <html>.
+ * Режим не зависит от Telegram colorScheme и переключается атрибутом
+ * `data-lamp` на <html>. Шрифты Lora/Manrope заданы стеками с системными
+ * фолбэками: внешние шрифты и @font-face с URL не подключаются.
+ *
  * Mobile-first 320–430 px: базовые размеры рассчитаны на 320 px, контент
  * ограничен 430 px и центрируется на широких экранах.
  *
  * Контраст ключевых пар (текст/фон, текст/поверхность ≥ 4.5:1;
- * `--accent-text` на `--accent` и `--danger` на поверхности ≥ 3:1) проверяется
+ * --accent-text на --accent и --danger на поверхности ≥ 3:1) проверяется
  * в `tokens.test.ts`.
  */
 
-:root {
-  color-scheme: light;
+:root,
+:root[data-lamp="evening"] {
+  color-scheme: dark;
 
-  /* Палитра light */
-  --bg: #f7f2ea;
-  --bg-gradient: linear-gradient(180deg, #fbf7f0 0%, #f4ede2 55%, #efe6d7 100%);
-  --surface: #fffdf9;
-  --surface-elevated: #ffffff;
-  --surface-muted: #eee7da;
-  --text: #221c16;
-  --muted: #6b6055;
-  --border: #e0d6c6;
-  --border-strong: #c9bba7;
-  --accent: #a3421e;
-  --accent-text: #ffffff;
-  --accent-soft: #f7e4d8;
-  --danger: #a8231b;
-  --danger-soft: #fbe6e3;
-  --success: #256b3f;
-  --success-soft: #e2f1e6;
+  /* Палитра Evening Lamp */
+  --bg: #1E1915;
+  --bg-gradient: linear-gradient(
+    180deg,
+    #25201B 0%,
+    #1E1915 55%,
+    #17130F 100%
+  );
+  --surface: #25201B;
+  --surface-elevated: #30281E;
+  --paper-lit: #30281E;
+  --surface-muted: #3E3326;
+  --text: #FBF4EA;
+  --muted: #C8B9A6;
+  --text-dim: #A69B8E;
+  --border: #362E26;
+  --border-strong: #4A3D30;
+  --accent: #F2D27A;
+  --accent-strong: #EED078;
+  --accent-text: #221A0B;
+  --accent-soft: rgba(235, 200, 108, 0.14);
+  --secondary: #8FA88F;
+  --secondary-soft: rgba(143, 168, 143, 0.16);
+  --tertiary: #E7B75F;
+  --tertiary-soft: rgba(231, 183, 95, 0.16);
+  --danger: #F28B82;
+  --danger-soft: #3A2422;
+  --success: #6EC48C;
+  --success-soft: #23362B;
+  --warning: #E7B75F;
+  --warning-soft: #3A2F20;
 
-  /* Тени и фокус */
-  --shadow-sm: 0 1px 2px rgb(34 28 22 / 8%), 0 1px 1px rgb(34 28 22 / 4%);
-  --shadow-md: 0 4px 12px rgb(34 28 22 / 10%), 0 1px 3px rgb(34 28 22 / 6%);
-  --shadow-lg: 0 12px 28px rgb(34 28 22 / 14%), 0 3px 8px rgb(34 28 22 / 8%);
+  /* Свет лампы и тонкие книжные границы */
+  --lamp-glow: rgba(248, 218, 130, 0.20);
+  --lamp-border: rgba(235, 200, 108, 0.38);
+
+  /* Лёгкие тени: поверхности отделяют границы, а не тяжёлые тени */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 24%), 0 1px 1px rgb(0 0 0 / 16%);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 28%), 0 1px 3px rgb(0 0 0 / 20%);
+  --shadow-lg: 0 12px 28px rgb(0 0 0 / 34%), 0 3px 8px rgb(0 0 0 / 22%);
   --shadow: var(--shadow-md);
+
+  /* Фокус: видимое кольцо и мягкий ореол лампы */
   --focus-ring: 2px solid var(--accent);
   --focus-ring-offset: 2px;
-  --focus-ring-shadow: 0 0 0 4px var(--accent-soft);
+  --focus-ring-shadow: 0 0 0 4px var(--lamp-glow);
 
-  /* Форма и ритм */
-  --radius-sm: 10px;
+  /* Форма и ритм 4/8 px */
+  --radius-sm: 8px;
   --radius: 14px;
   --radius-lg: 20px;
-  --radius-pill: 999px;
+  --radius-xl: 24px;
+  --radius-pill: 9999px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --space-xl: 20px;
   --space-5: 24px;
   --space-6: 32px;
 
-  /* Типографика: только системные шрифты, без внешних загрузок */
-  --font-family:
-    system-ui, -apple-system, "Segoe UI", roboto, "Helvetica Neue", arial,
-    sans-serif;
+  /* Типографика: Lora для заголовков, Manrope для текста и интерфейса.
+     Внешние шрифты не загружаются — только системные фолбэки. */
+  --font-display:
+    "Lora", "Iowan Old Style", "Palatino Linotype", Georgia, "Times New Roman",
+    serif;
+  --font-body:
+    "Manrope", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-family: var(--font-body);
+
+  --font-size-display-lg: 36px;
+  --font-size-display-lg-mobile: 28px;
+  --font-size-headline-lg: 24px;
+  --font-size-headline-md: 20px;
+  --font-size-title-lg: 18px;
+  --font-size-title-md: 16px;
+  --font-size-body-lg: 16px;
+  --font-size-body-md: 14px;
+  --font-size-label-lg: 14px;
+  --font-size-label-md: 12px;
+  --font-size-label-sm: 12px;
+
+  /* Обязательные размеры, на которые опираются существующие компоненты */
   --font-size-xs: 12px;
   --font-size-sm: 14px;
   --font-size-md: 16px;
   --font-size-lg: 20px;
   --font-size-xl: 26px;
+
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
+
   --line-height: 1.5;
   --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --line-height-display: 1.2;
+  --line-height-display-lg: 44px;
+  --line-height-display-lg-mobile: 34px;
+  --line-height-headline-lg: 30px;
+  --line-height-headline-md: 26px;
+  --line-height-title-lg: 24px;
+  --line-height-title-md: 22px;
+  --line-height-body-lg: 24px;
+  --line-height-body-md: 20px;
+  --line-height-label-lg: 18px;
+  --line-height-label-md: 16px;
+  --line-height-label-sm: 14px;
 
-  /* Движение: короткие переходы; отключаются в prefers-reduced-motion */
-  --transition-fast: 120ms;
-  --transition-base: 200ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --letter-spacing-display-lg: -0.5px;
+  --letter-spacing-display-lg-mobile: -0.25px;
+  --letter-spacing-headline-lg: -0.25px;
+  --letter-spacing-headline-md: -0.15px;
+  --letter-spacing-label-lg: 0.1px;
+  --letter-spacing-label-md: 0.2px;
+  --letter-spacing-label-sm: 0.4px;
+
+  /* Движение: 150 ms отклик, 220 ms поверхности, page-turn, подъём и волна;
+     отключаются в prefers-reduced-motion. */
+  --motion-state: 150ms;
+  --motion-surface: 220ms;
+  --motion-page-out: 220ms;
+  --motion-page-in: 280ms;
+  --motion-book-rise: 320ms;
+  --motion-wave: 720ms;
+  --ease-state: ease-out;
+  --ease-surface: cubic-bezier(0.2, 0, 0, 1);
+  --transition-fast: var(--motion-state);
+  --transition-base: var(--motion-surface);
+  --ease-standard: var(--ease-surface);
   --motion-enter-y: 4px;
   --motion-press-scale: 0.98;
 
@@ -93,32 +172,51 @@
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-
-  --bg: #14110e;
-  --bg-gradient: linear-gradient(180deg, #1c1712 0%, #14110e 55%, #0e0c0a 100%);
-  --surface: #211c17;
-  --surface-elevated: #2a231d;
-  --surface-muted: #2c251f;
-  --text: #f5efe6;
-  --muted: #b8ac9f;
-  --border: #3d342b;
-  --border-strong: #574a3d;
-  --accent: #e99a5f;
-  --accent-text: #1f130a;
-  --accent-soft: #3a2a1d;
-  --danger: #ff9a8f;
-  --danger-soft: #3d2220;
-  --success: #8fd5a0;
-  --success-soft: #1f3327;
-
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 45%), 0 1px 1px rgb(0 0 0 / 30%);
-  --shadow-md: 0 6px 16px rgb(0 0 0 / 45%), 0 1px 3px rgb(0 0 0 / 35%);
-  --shadow-lg: 0 16px 32px rgb(0 0 0 / 55%), 0 4px 10px rgb(0 0 0 / 40%);
-  --shadow: var(--shadow-md);
-}
-
-:root[data-theme="light"] {
+:root[data-lamp="daylight"] {
   color-scheme: light;
+
+  /* Палитра Daylight: солнечная бумага, тёмные чернила, терракота */
+  --bg: #F7F3EB;
+  --bg-gradient: linear-gradient(
+    180deg,
+    #FCF9F2 0%,
+    #F7F3EB 55%,
+    #EFE9DD 100%
+  );
+  --surface: #FFFDF9;
+  --surface-elevated: #FFFDF9;
+  --paper-lit: #FFFDF9;
+  --surface-muted: #EFE9DD;
+  --text: #221E1A;
+  --muted: #6B6258;
+  --text-dim: #766C60;
+  --border: #DFD6C7;
+  --border-strong: #C9BDA9;
+  --accent: #8C3B2B;
+  --accent-strong: #A34632;
+  --accent-text: #FFFDF9;
+  --accent-soft: #F4E4DE;
+  --secondary: #4A6150;
+  --secondary-soft: #E4EBE4;
+  --tertiary: #B8863B;
+  --tertiary-soft: #F6EBD4;
+  --danger: #B33A3A;
+  --danger-soft: #FAE4E2;
+  --success: #2E6B45;
+  --success-soft: #E3F0E7;
+  --warning: #B87D14;
+  --warning-soft: #F7EBD2;
+
+  /* В Daylight активные элементы выделяет терракотовая граница */
+  --lamp-glow: rgba(140, 59, 43, 0.10);
+  --lamp-border: #8C3B2B;
+
+  --shadow-sm: 0 1px 2px rgb(34 30 26 / 6%), 0 1px 1px rgb(34 30 26 / 4%);
+  --shadow-md: 0 4px 12px rgb(34 30 26 / 8%), 0 1px 3px rgb(34 30 26 / 5%);
+  --shadow-lg: 0 12px 28px rgb(34 30 26 / 10%), 0 3px 8px rgb(34 30 26 / 6%);
+  --shadow: var(--shadow-md);
+
+  --focus-ring: 2px solid var(--accent);
+  --focus-ring-offset: 2px;
+  --focus-ring-shadow: 0 0 0 4px var(--accent-soft);
 }

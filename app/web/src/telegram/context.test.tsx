@@ -25,8 +25,18 @@ function Probe(): ReactNode {
   );
 }
 
+const setThemeColorMeta = (): Element => {
+  document.head.innerHTML = '<meta name="theme-color" content="#f6f5f2" />';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (!meta) {
+    throw new Error("Не создан meta[name=theme-color]");
+  }
+  return meta;
+};
+
 describe("TelegramProvider", () => {
-  it("отдаёт экранам initData из адаптера и применяет тему", () => {
+  it("отдаёт экранам initData и не применяет colorScheme Telegram к документу", () => {
+    const meta = setThemeColorMeta();
     render(
       <TelegramProvider context={fakeContext()}>
         <Probe />
@@ -34,25 +44,30 @@ describe("TelegramProvider", () => {
     );
 
     expect(screen.getByTestId("init-data")).toHaveTextContent("init-data-from-test");
-    expect(document.documentElement.dataset["theme"]).toBe("dark");
+    // Режим по умолчанию — Evening Lamp из :root, а не тема Telegram.
+    expect(document.documentElement.dataset["theme"]).toBeUndefined();
+    expect(document.documentElement.dataset["lamp"]).toBeUndefined();
+    expect(meta).toHaveAttribute("content", "#f6f5f2");
   });
 
-  it("переключает палитру на светлую", () => {
+  it("не переключает палитру на светлую по colorScheme light", () => {
+    const meta = setThemeColorMeta();
     render(
       <TelegramProvider context={fakeContext({ colorScheme: "light", initData: "" })}>
         <Probe />
       </TelegramProvider>,
     );
 
-    expect(document.documentElement.dataset["theme"]).toBe("light");
+    expect(document.documentElement.dataset["theme"]).toBeUndefined();
+    expect(document.documentElement.dataset["lamp"]).toBeUndefined();
+    expect(meta).toHaveAttribute("content", "#f6f5f2");
     expect(screen.getByTestId("init-data")).toHaveTextContent("");
   });
 });
 
-describe("TelegramProvider: тема и safe-area", () => {
-  it("применяет light/dark из themeParams к data-theme и meta theme-color", () => {
-    document.head.innerHTML = '<meta name="theme-color" content="#f6f5f2" />';
-    const meta = document.querySelector('meta[name="theme-color"]');
+describe("TelegramProvider: тема не управляет режимом и safe-area", () => {
+  it("не применяет light/dark из themeParams к data-theme, data-lamp и meta theme-color", () => {
+    const meta = setThemeColorMeta();
 
     const dark = createTelegramContext({
       Telegram: { WebApp: { themeParams: { bg_color: "#101010" } } },
@@ -63,8 +78,9 @@ describe("TelegramProvider: тема и safe-area", () => {
         <Probe />
       </TelegramProvider>,
     );
-    expect(document.documentElement.dataset["theme"]).toBe("dark");
-    expect(meta).toHaveAttribute("content", "#101010");
+    expect(document.documentElement.dataset["theme"]).toBeUndefined();
+    expect(document.documentElement.dataset["lamp"]).toBeUndefined();
+    expect(meta).toHaveAttribute("content", "#f6f5f2");
     darkRender.unmount();
 
     const light = createTelegramContext({
@@ -72,13 +88,15 @@ describe("TelegramProvider: тема и safe-area", () => {
         WebApp: { colorScheme: "light", themeParams: { bg_color: "#ffffff" } },
       },
     });
+    expect(light.colorScheme).toBe("light");
     render(
       <TelegramProvider context={light}>
         <Probe />
       </TelegramProvider>,
     );
-    expect(document.documentElement.dataset["theme"]).toBe("light");
-    expect(meta).toHaveAttribute("content", "#ffffff");
+    expect(document.documentElement.dataset["theme"]).toBeUndefined();
+    expect(document.documentElement.dataset["lamp"]).toBeUndefined();
+    expect(meta).toHaveAttribute("content", "#f6f5f2");
   });
 
   it("отдаёт экранам safe-area из Telegram", () => {

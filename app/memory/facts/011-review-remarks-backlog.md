@@ -1816,3 +1816,24 @@ ADR, индекс, docs-гейт) и следующая правка тесто�
 слабые маркеры docs-гейта, дубли маркеров логов в e2e, `MANUSCRIPT_MARKERS`,
 пустое утверждение в `e2e-deletion.test.tsx`, лишние аргументы
 `createTestEditService`).
+
+## Цикл 24 (009 T-006: токены «Yasnaya Polyana & Lamp»): `APPROVE` без замечаний
+
+Ревью `session-b15ecfb4…`: `APPROVE` + **0 замечаний**, **1,65M / 22 шага /
+40 инструментов / 75k на шаг** (все 40 — `bash`, 0 `read`/`grep`/`glob`, 0
+`web_fetch`, 0 проб среды; `git diff dd637df` доступен, `npm run lint` зелёный,
+попытки `vitest` — `EACCES` read-only, 0 успешных прогонов; дифф — 6 файлов
+`app/web/` / +676/−168: продукт 205, тесты 471, `tokens.test.ts` +441 / 1 359
+строк; факт `138`). Замечаний и новых тем нет; `tasks.md` (перенос
+`## Бэклог`) — оркестратор, не дефект.
+
+Счётчик серии: **289 замечаний / 57 APPROVE-циклов** (было 289/56 после цикла
+23; цикл 24 — +0 замечаний, `APPROVE`; фикса не было). Источник —
+`session-b15ecfb4…`, факт `138`. Адресат — прежние долги цикла 23
+(`domain/edit-plan.ts`, дубли `adapters/llm.ts`/`opencode/llm.ts`, тексты
+сообщений и `400`/`404` ресурса текста) и прежние мелкие долги (`1px` в `hr`,
+магические длины `line-height`/`letter-spacing`, дубли CSS,
+`dictation__variants`, `saveDictationDraftViaApi`, `authorIdOf`, voice-хелперы
+`domain/audio.ts`, слабые маркеры docs-гейта, дубли маркеров логов в e2e,
+`MANUSCRIPT_MARKERS`, пустое утверждение в `e2e-deletion.test.tsx`, лишние
+аргументы `createTestEditService`).
