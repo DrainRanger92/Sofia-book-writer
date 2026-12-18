@@ -613,6 +613,98 @@ describe("экран «Черновики»: список, статусы и д�
     expect(calls[0]?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
   });
 
+  it("оформляет карточки черновиков: статусы, цель, полный текст и действия", async () => {
+    const user = userEvent.setup();
+    const server = new DraftsFakeServer();
+    server.addText({
+      id: TEXT_ID_1,
+      formatStatus: "idle",
+      rawText: "Первый текст для вёрстки.",
+    });
+    server.addText({
+      id: TEXT_ID_2,
+      formatStatus: "ready",
+      rawText: "Готовый текст для вёрстки.",
+      formattedText: "Отформатированный текст для вёрстки.",
+    });
+    server.addText({
+      id: TEXT_ID_3,
+      state: "draft",
+      formatStatus: "failed",
+      rawText: LONG_TEXT,
+      target: null,
+    });
+
+    renderDrafts({ server });
+
+    const first = cardOf(await screen.findByText("Первый текст для вёрстки."));
+    expect(first).toHaveClass("drafts__card");
+    const firstStatus = within(first).getByText("Не подтверждено");
+    expect(firstStatus).toHaveClass(
+      "drafts__status",
+      "drafts__status--unconfirmed",
+    );
+    expect(firstStatus).toHaveAttribute("id");
+    expect(first).toHaveAttribute("aria-labelledby", firstStatus.id);
+    expect(within(first).getByText("Целевая глава: Начало")).toHaveClass(
+      "drafts__target",
+    );
+    expect(within(first).getByText("Первый текст для вёрстки.")).toHaveClass(
+      "drafts__preview",
+    );
+    expect(first.querySelector(".drafts__head")).not.toBeNull();
+
+    const readyCard = cardOf("Готовый текст для вёрстки.");
+    expect(within(readyCard).getByText("Готово: выберите вариант")).toHaveClass(
+      "drafts__status",
+      "drafts__status--ready",
+    );
+    expect(readyCard.querySelector(".drafts__variants")).not.toBeNull();
+    expect(
+      within(readyCard)
+        .getByRole("radio", { name: "Исходный" })
+        .closest("label"),
+    ).toHaveClass("drafts__option");
+    expect(
+      within(readyCard).getByRole("button", { name: "Отформатировать" }),
+    ).toHaveClass("button", "button--secondary");
+    expect(
+      within(readyCard).getByRole("button", { name: "Записать в главу" }),
+    ).toHaveClass("button", "button--primary");
+    expect(
+      within(readyCard).getByRole("button", { name: "Удалить" }),
+    ).toHaveClass("button", "button--danger");
+    expect(readyCard.querySelector(".drafts__actions")).not.toBeNull();
+
+    const draftCard = cardOf(LONG_TEXT.slice(0, 200));
+    expect(within(draftCard).getByText("Ошибка форматирования")).toHaveClass(
+      "drafts__stage",
+      "drafts__stage--failed",
+    );
+    expect(within(draftCard).getAllByText("Черновик")[0]).toHaveClass(
+      "drafts__status",
+      "drafts__status--draft",
+    );
+    const summary = within(draftCard).getByText("Полный текст");
+    expect(summary.tagName).toBe("SUMMARY");
+    expect(summary).toHaveClass("drafts__summary");
+    expect(draftCard.querySelector("details.drafts__details")).not.toBeNull();
+    const pickerSummary = within(draftCard).getByText("Выбрать другую главу");
+    expect(pickerSummary.tagName).toBe("SUMMARY");
+    expect(pickerSummary).toHaveClass("drafts__summary");
+    expect(pickerSummary.closest("details")).toHaveClass("drafts__picker");
+
+    await user.click(summary);
+    await waitFor(() => {
+      expect(
+        draftCard.querySelector(".drafts__full-text")?.textContent,
+      ).toBe(LONG_TEXT);
+    });
+    expect(draftCard.querySelector(".drafts__full-text")).toHaveClass(
+      "drafts__full-text",
+    );
+  });
+
   it("раскрывает полный длинный текст через детали без обрезки", async () => {
     const user = userEvent.setup();
     const server = new DraftsFakeServer();

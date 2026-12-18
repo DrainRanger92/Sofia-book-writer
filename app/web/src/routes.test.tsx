@@ -6,6 +6,9 @@ import { ApiClient } from "./api/client";
 import { ApiClientProvider } from "./api/context";
 import { createAppQueryClient } from "./api/query";
 import { PATHS, routes } from "./routes";
+import { OpenFromBotScreen } from "./screens/OpenFromBotScreen";
+import { TelegramProvider } from "./telegram/context";
+import { fakeTelegram } from "./test/fakes";
 
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
@@ -189,7 +192,13 @@ describe("маршруты мини-приложения", () => {
       await screen.findByRole("heading", { level: 1, name: "Правка главы" }),
     ).toBeInTheDocument();
     // Глава из URL активируется: инструкция относится именно к ней.
-    expect(await screen.findByRole("tab", { name: "Текстом" })).toBeInTheDocument();
+    const textTab = await screen.findByRole("tab", { name: "Текстом" });
+    const voiceTab = screen.getByRole("tab", { name: "Голосом" });
+    expect(textTab.closest(".edit__tabs")).not.toBeNull();
+    expect(voiceTab).toHaveClass("edit__tab", "edit__tab--active");
+    expect(textTab).toHaveClass("edit__tab");
+    expect(document.getElementById("edit-voice-panel")).toHaveClass("edit__panel");
+    expect(document.getElementById("edit-text-panel")).toHaveAttribute("hidden");
     expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
       "href",
       PATHS.chapter(CHAPTER_ID),
@@ -201,12 +210,24 @@ describe("маршруты мини-приложения", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Предпросмотр правки" }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("Сократить первый абзац.")).toBeInTheDocument();
+    const summary = await screen.findByText("Сократить первый абзац.");
+    expect(summary).toHaveClass("edit-preview__summary");
+    expect(document.querySelector(".edit-preview")).not.toBeNull();
+    expect(
+      document.querySelectorAll(".edit-preview__fragment-part--before"),
+    ).toHaveLength(1);
+    expect(
+      document.querySelectorAll(".edit-preview__fragment-part--after"),
+    ).toHaveLength(1);
+    expect(document.querySelectorAll(".edit-preview__fragment-text")).toHaveLength(2);
   });
 
   it("открывает экспорт", async () => {
     await open(PATHS.export);
     expect(await screen.findByRole("heading", { level: 1, name: "Экспорт" })).toBeInTheDocument();
+    expect(await screen.findByText("Нет книг для экспорта")).toBeInTheDocument();
+    expect(document.querySelector("form.export")).not.toBeNull();
+    expect(document.querySelector(".state--empty")).not.toBeNull();
   });
 
   it("открывает экран «Черновики» с возвратом к книгам", async () => {
@@ -214,10 +235,39 @@ describe("маршруты мини-приложения", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Черновики" }),
     ).toBeInTheDocument();
-    expect(await screen.findByText("Черновиков пока нет")).toBeInTheDocument();
+    const emptyTitle = await screen.findByText("Черновиков пока нет");
+    expect(emptyTitle.closest(".state")).toHaveClass("state", "state--empty");
+    expect(screen.getByRole("link", { name: "К книгам" })).toHaveClass(
+      "button",
+      "button--secondary",
+    );
     expect(screen.getByRole("link", { name: "Назад к книгам" })).toHaveAttribute(
       "href",
       PATHS.books,
+    );
+  });
+
+  it("показывает стартовый экран «Откройте из бота» в стиле карточек", () => {
+    cleanup();
+    render(
+      <TelegramProvider context={fakeTelegram("")}>
+        <OpenFromBotScreen />
+      </TelegramProvider>,
+    );
+    const heading = screen.getByRole("heading", {
+      level: 1,
+      name: "Откройте из бота",
+    });
+    expect(heading).toHaveAttribute("id", "open-from-bot-title");
+    expect(screen.getByRole("main")).toHaveAttribute(
+      "aria-labelledby",
+      "open-from-bot-title",
+    );
+    const start = screen.getByRole("region", { name: "Откройте из бота" });
+    expect(start).toHaveClass("open-from-bot");
+    expect(start).toHaveAttribute("aria-describedby", "open-from-bot-text");
+    expect(screen.getByText(/Приложение работает внутри Telegram/u)).toHaveClass(
+      "open-from-bot__text",
     );
   });
 

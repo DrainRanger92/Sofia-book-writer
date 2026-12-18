@@ -97,11 +97,35 @@ const STATUS_FAILED = "Ошибка форматирования";
 
 type DraftAction = "format" | "draft" | "confirm" | "delete";
 
-/** Подписи состояния и этапа по таблице §4.1 плана. */
+type DraftStatusTone = "unconfirmed" | "busy" | "ready" | "failed" | "draft";
+
+/** Тон статуса задания для оформления карточки в обеих темах. */
+function formatStatusTone(
+  formatStatus: ApiDictationFormatStatus,
+): DraftStatusTone {
+  switch (formatStatus) {
+    case "queued":
+    case "running":
+      return "busy";
+    case "ready":
+      return "ready";
+    case "failed":
+      return "failed";
+    default:
+      return "unconfirmed";
+  }
+}
+
+/** Подписи состояния и этапа по таблице §4.1 плана и их тона. */
 function statusLabels(
   state: ApiDictationTextState,
   formatStatus: ApiDictationFormatStatus,
-): { primary: string; stage: string | null } {
+): {
+  primary: string;
+  stage: string | null;
+  tone: DraftStatusTone;
+  stageTone: DraftStatusTone | null;
+} {
   const stage =
     formatStatus === "idle"
       ? null
@@ -113,9 +137,19 @@ function statusLabels(
             ? STATUS_READY
             : STATUS_FAILED;
   if (state === "draft") {
-    return { primary: STATUS_DRAFT, stage };
+    return {
+      primary: STATUS_DRAFT,
+      stage,
+      tone: "draft",
+      stageTone: stage === null ? null : formatStatusTone(formatStatus),
+    };
   }
-  return { primary: stage ?? STATUS_UNCONFIRMED, stage: null };
+  return {
+    primary: stage ?? STATUS_UNCONFIRMED,
+    stage: null,
+    tone: formatStatusTone(formatStatus),
+    stageTone: null,
+  };
 }
 
 function hasActiveFormatting(items: readonly DictationTextListItem[]): boolean {
@@ -534,11 +568,16 @@ function DraftCard({ item, onNotice }: DraftCardProps): ReactNode {
   return (
     <article className="drafts__card" aria-labelledby={statusId}>
       <div className="drafts__head">
-        <p className="drafts__status" id={statusId}>
+        <p
+          className={`drafts__status drafts__status--${status.tone}`}
+          id={statusId}
+        >
           {status.primary}
         </p>
-        {status.stage !== null ? (
-          <p className="drafts__stage">{status.stage}</p>
+        {status.stage !== null && status.stageTone !== null ? (
+          <p className={`drafts__stage drafts__stage--${status.stageTone}`}>
+            {status.stage}
+          </p>
         ) : null}
       </div>
       <p className="drafts__target">{targetLabel}</p>

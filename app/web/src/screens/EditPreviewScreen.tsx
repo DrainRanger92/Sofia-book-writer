@@ -180,11 +180,11 @@ function EditPreviewView({ editId }: EditPreviewViewProps): ReactNode {
               {`Абзац ${data.fragment.paragraphIndex + 1} · глава «${data.chapterTitle}»`}
             </p>
             <div className="edit-preview__fragment">
-              <div className="edit-preview__fragment-part">
+              <div className="edit-preview__fragment-part edit-preview__fragment-part--before">
                 <h3 className="edit-preview__fragment-title">До</h3>
                 <p className="edit-preview__fragment-text">{data.fragment.before}</p>
               </div>
-              <div className="edit-preview__fragment-part">
+              <div className="edit-preview__fragment-part edit-preview__fragment-part--after">
                 <h3 className="edit-preview__fragment-title">После</h3>
                 <p className="edit-preview__fragment-text">{data.fragment.after}</p>
               </div>

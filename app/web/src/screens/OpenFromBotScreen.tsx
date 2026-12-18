@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Card, Header, Screen } from "../components";
+import { Header, Screen } from "../components";
 
 /**
  * Экран для 401: `initData` не принят (или приложение открыто не из Telegram).
@@ -9,13 +9,17 @@ export function OpenFromBotScreen(): ReactNode {
   return (
     <Screen labelledBy="open-from-bot-title">
       <Header title="Откройте из бота" titleId="open-from-bot-title" />
-      <Card>
-        <p className="state__text">
+      <section
+        className="open-from-bot"
+        aria-labelledby="open-from-bot-title"
+        aria-describedby="open-from-bot-text"
+      >
+        <p className="open-from-bot__text" id="open-from-bot-text">
           Приложение работает внутри Telegram. Откройте мини-приложение из бота
           кнопкой «София» или через меню бота — после этого данные станут
           доступны.
         </p>
-      </Card>
+      </section>
     </Screen>
   );
 }

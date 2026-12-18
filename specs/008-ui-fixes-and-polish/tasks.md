@@ -181,11 +181,9 @@ CSS-контракты и добавив проверки контраста.
 - Обновлены/добавлены проверки в `BooksScreen.test.tsx`, `ChaptersScreen.test.tsx`, `ChapterScreen.test.tsx`, `DictationScreen.test.tsx`/`DictationScreen.text.test.tsx` и `tokens.test.ts` (классы/контракты вёрстки) без ослабления проверок поведения и состояний; `ui-gates.test.tsx` зелёный
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены экранами, стилями и тестами `app/web/src/`; логика запросов/кэшей, серверный код и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-009: Вёрстка и стиль экранов «Черновики», «Правка», «Предпросмотр правки», «Экспорт» и стартовых экранов
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-008
 - размер: M
 
@@ -201,6 +199,8 @@ mobile-first 320–430 px, обновить тесты и `ui-gates`.
 - Доступность сохранена: семантические роли, `details`/`summary` для полного текста, видимый фокус, `aria-*`, русские подписи, отсутствие `innerHTML`/`dangerouslySetInnerHTML`; состояния loading/empty/error/pending остаются на месте
 - Обновлены/добавлены проверки в `DraftsScreen.test.tsx`, `EditScreen.test.tsx`, `EditPreviewScreen.test.tsx`, `ExportScreen.test.tsx`, `routes.test.tsx` и `ui-gates.test.tsx` (семь экранов, обязательные названия `it` и проверки поведения не ослаблены)
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены экранами, стилями и тестами `app/web/src/`; логика запросов/кэшей, серверный код и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-010: Переходы, микро-анимации и состояния загрузки/нажатия с `prefers-reduced-motion`
 - тип: app

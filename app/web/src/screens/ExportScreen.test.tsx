@@ -661,6 +661,9 @@ describe("экран «Экспорт»: отправка файла", () => {
 
     expect(await screen.findByText("Экспортировать нечего")).toBeInTheDocument();
     expect(
+      screen.getByText("Экспортировать нечего").closest(".export__result"),
+    ).toHaveClass("export__result", "export__result--empty");
+    expect(
       screen.getByText(/Добавьте главу и повторите экспорт/u),
     ).toBeInTheDocument();
     expect(screen.queryByText("Файл отправлен в чат бота")).toBeNull();
@@ -765,6 +768,59 @@ describe("экран «Экспорт»: отправка файла", () => {
     );
     expect(screen.getByRole("radio", { name: "Markdown" })).toBeChecked();
     expect(server.sentFiles).toEqual([]);
+  });
+});
+
+describe("экран «Экспорт»: вёрстка формы и квитанции", () => {
+  it("оформляет форму экспорта, варианты и квитанцию", async () => {
+    const user = userEvent.setup();
+    const server = new FakeExportServer();
+
+    renderExport(server);
+    await waitForBook(ACTIVE_BOOK_ID);
+    const summary = await screen.findByText("Глав: 2 · Всего: 150 слов");
+    expect(summary).toHaveClass("export__summary");
+
+    expect(document.querySelector("form.export")).not.toBeNull();
+    const bookSelect = screen.getByLabelText("Книга");
+    expect(bookSelect).toHaveClass("field__control");
+    expect(bookSelect.closest(".field")).toHaveClass("export__field");
+    expect(
+      screen.getByRole("group", { name: "Что экспортировать" }),
+    ).toHaveClass("export__group");
+    expect(screen.getByRole("group", { name: "Формат" })).toHaveClass(
+      "export__group",
+    );
+
+    const scopeBook = screen
+      .getByRole("radio", { name: "Вся книга" })
+      .closest("label");
+    expect(scopeBook).toHaveClass("export__option");
+    expect(scopeBook?.parentElement).toHaveClass("export__options");
+    expect(
+      screen.getByRole("radio", { name: "Глава" }).closest("label"),
+    ).toHaveClass("export__option");
+    for (const name of ["Markdown", "DOCX"]) {
+      expect(screen.getByRole("radio", { name }).closest("label")).toHaveClass(
+        "export__option",
+      );
+    }
+
+    const submit = screen.getByRole("button", {
+      name: "Отправить файл в чат",
+    });
+    expect(submit).toHaveClass("button", "button--primary", "button--full");
+
+    await user.click(screen.getByRole("radio", { name: "Markdown" }));
+    await user.click(submit);
+
+    const receipt = await screen.findByRole("status");
+    expect(receipt).toHaveClass("export__result", "export__result--sent");
+    expect(receipt).toHaveAttribute("role", "status");
+    expect(screen.getByText("Файл отправлен в чат бота")).toHaveClass(
+      "export__result-title",
+    );
+    expect(screen.getByText("Повесть.md")).toHaveClass("export__result-file");
   });
 });
 

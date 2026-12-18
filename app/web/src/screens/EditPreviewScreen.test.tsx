@@ -91,6 +91,56 @@ describe("экран «Предпросмотр правки»: данные", (
     expect(server.callsTo(`/api/edits/${EDIT_ID}`)).toHaveLength(2);
   });
 
+  it("оформляет блоки «до/после» и действия предпросмотра", async () => {
+    const server = createServer();
+    seedPreview(server);
+    renderPreview({ server });
+
+    const summaryHeading = await screen.findByRole("heading", {
+      level: 2,
+      name: "Что изменится",
+    });
+    expect(summaryHeading).toHaveClass("edit-preview__title");
+    expect(summaryHeading).toHaveAttribute("id", "edit-preview-summary");
+    const section = summaryHeading.closest("section");
+    expect(section).toHaveClass("edit-preview");
+    expect(section).toHaveAttribute("aria-labelledby", "edit-preview-summary");
+    expect(screen.getByText(server.summary)).toHaveClass(
+      "edit-preview__summary",
+    );
+    expect(screen.getByText("Абзац 1 · глава «Начало»")).toHaveClass(
+      "edit-preview__meta",
+    );
+
+    const beforeHeading = screen.getByRole("heading", { level: 3, name: "До" });
+    const afterHeading = screen.getByRole("heading", {
+      level: 3,
+      name: "После",
+    });
+    expect(beforeHeading).toHaveClass("edit-preview__fragment-title");
+    expect(afterHeading).toHaveClass("edit-preview__fragment-title");
+    const beforePart = beforeHeading.closest(".edit-preview__fragment-part");
+    const afterPart = afterHeading.closest(".edit-preview__fragment-part");
+    expect(beforePart).toHaveClass("edit-preview__fragment-part--before");
+    expect(afterPart).toHaveClass("edit-preview__fragment-part--after");
+    const blocks = fragmentBlocks();
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]?.parentElement).toBe(beforePart);
+    expect(blocks[1]?.parentElement).toBe(afterPart);
+
+    expect(document.querySelector(".edit-preview__actions")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Применить" })).toHaveClass(
+      "button",
+      "button--primary",
+      "button--full",
+    );
+    expect(screen.getByRole("button", { name: "Отменить" })).toHaveClass(
+      "button",
+      "button--secondary",
+      "button--full",
+    );
+  });
+
   it("длинный фрагмент отдаётся целиком: данные не обрезаются", async () => {
     const before = Array.from(
       { length: 300 },

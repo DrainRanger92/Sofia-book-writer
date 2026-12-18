@@ -531,7 +531,7 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
           </Button>
 
           {result?.kind === "sent" ? (
-            <div className="export__result" role="status">
+            <div className="export__result export__result--sent" role="status">
               <p className="export__result-title">{SENT_MESSAGE}</p>
               <p className="export__result-file">{result.filename}</p>
               <p className="field__hint">

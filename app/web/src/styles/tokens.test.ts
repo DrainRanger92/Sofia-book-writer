@@ -280,6 +280,10 @@ describe("дизайн-токены", () => {
       ["--accent-text", "--accent", 3],
       ["--danger", "--surface", 3],
       ["--success", "--surface", 3],
+      ["--accent", "--accent-soft", 4.5],
+      ["--success", "--success-soft", 4.5],
+      ["--danger", "--danger-soft", 4.5],
+      ["--text", "--success-soft", 4.5],
     ];
     for (const theme of THEMES) {
       for (const [foreground, background, minimum] of pairs) {
@@ -566,6 +570,258 @@ describe("вёрстка экранов «Книги», «Главы», «Гла
     ]) {
       expect(ruleBody(COMPONENTS, selector), selector).toMatch(
         /overflow-wrap:\s*anywhere/,
+      );
+    }
+  });
+});
+
+describe("вёрстка экранов «Черновики», «Правка», «Предпросмотр», «Экспорт» и стартового", () => {
+  it("оформляет карточки черновиков со статусами, целью и действиями", () => {
+    const card = ruleBody(COMPONENTS, ".drafts__card");
+    expect(card).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(card).toMatch(/background:\s*var\(--surface\)/);
+    expect(card).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
+    expect(card).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(card).toMatch(/transition:/);
+
+    const head = ruleBody(COMPONENTS, ".drafts__head");
+    expect(head).toMatch(/display:\s*flex/);
+    expect(head).toMatch(/flex-wrap:\s*wrap/);
+    expect(head).toMatch(/min-width:\s*0/);
+
+    const status = ruleBody(COMPONENTS, ".drafts__status");
+    expect(status).toMatch(/border-radius:\s*var\(--radius-pill\)/);
+    expect(status).toMatch(/font-size:\s*var\(--font-size-sm\)/);
+    expect(status).toMatch(/font-weight:\s*var\(--font-weight-semibold\)/);
+    expect(status).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".drafts__status--unconfirmed")).toMatch(
+      /background:\s*var\(--accent\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__status--busy")).toMatch(
+      /background:\s*var\(--accent-soft\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__stage--busy")).toMatch(
+      /color:\s*var\(--accent\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__status--ready")).toMatch(
+      /background:\s*var\(--success-soft\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__stage--ready")).toMatch(
+      /color:\s*var\(--success\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__status--failed")).toMatch(
+      /background:\s*var\(--danger-soft\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__stage--failed")).toMatch(
+      /color:\s*var\(--danger\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__status--draft")).toMatch(
+      /background:\s*var\(--surface-elevated\)/,
+    );
+
+    expect(ruleBody(COMPONENTS, ".drafts__target")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+    expect(ruleBody(COMPONENTS, ".drafts__preview")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+
+    const actions = ruleBody(COMPONENTS, ".drafts__actions");
+    expect(actions).toMatch(/display:\s*flex/);
+    expect(actions).toMatch(/flex-wrap:\s*wrap/);
+    expect(actions).toMatch(/min-width:\s*0/);
+    expect(ruleBody(COMPONENTS, ".drafts__actions > .button")).toMatch(
+      /flex:\s*1 1 auto/,
+    );
+
+    const summary = ruleBody(COMPONENTS, ".drafts__summary");
+    expect(summary).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(summary).toMatch(/min-width:\s*var\(--tap-min\)/);
+    expect(ruleBody(COMPONENTS, ".drafts__summary:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    const option = ruleBody(COMPONENTS, ".drafts__option");
+    expect(option).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(option).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".drafts__option:focus-within")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    const checked = ruleBody(COMPONENTS, ".drafts__option:has(input:checked)");
+    expect(checked).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(checked).toMatch(/background:\s*var\(--accent-soft\)/);
+  });
+
+  it("оформляет вкладки, панели и состояние отправки правки", () => {
+    const panel = ruleBody(COMPONENTS, ".edit__panel");
+    expect(panel).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(panel).toMatch(/background:\s*var\(--surface\)/);
+    expect(panel).toMatch(/box-shadow:\s*var\(--shadow-md\)/);
+    expect(panel).toMatch(/min-width:\s*0/);
+    expect(panel).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".edit__panel[hidden]")).toMatch(
+      /display:\s*none/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit__panel-title")).toMatch(
+      /font-weight:\s*var\(--font-weight-bold\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit__chapter")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit__hint")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+
+    const timer = ruleBody(COMPONENTS, ".edit__timer");
+    expect(timer).toMatch(/background:\s*var\(--surface-muted\)/);
+    expect(timer).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(timer).toMatch(/font-weight:\s*var\(--font-weight-bold\)/);
+
+    const sending = ruleBody(COMPONENTS, ".edit__sending");
+    expect(sending).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(sending).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
+  });
+
+  it("оформляет блоки «до/после» и сохраняет прокрутку фрагмента", () => {
+    const preview = ruleBody(COMPONENTS, ".edit-preview");
+    expect(preview).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(preview).toMatch(/background:\s*var\(--surface\)/);
+    expect(preview).toMatch(/box-shadow:\s*var\(--shadow-md\)/);
+    expect(preview).toMatch(/overflow-wrap:\s*anywhere/);
+
+    expect(ruleBody(COMPONENTS, ".edit-preview__title")).toMatch(
+      /font-weight:\s*var\(--font-weight-bold\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit-preview__summary")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+    expect(ruleBody(COMPONENTS, ".edit-preview__meta")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+
+    const part = ruleBody(COMPONENTS, ".edit-preview__fragment-part");
+    expect(part).toMatch(/border-radius:\s*var\(--radius\)/);
+    expect(part).toMatch(/background:\s*var\(--surface-muted\)/);
+    expect(part).toMatch(/min-width:\s*0/);
+    expect(ruleBody(COMPONENTS, ".edit-preview__fragment-part--before")).toMatch(
+      /border-color:\s*var\(--border-strong\)/,
+    );
+    const after = ruleBody(COMPONENTS, ".edit-preview__fragment-part--after");
+    expect(after).toMatch(/border-color:\s*var\(--success\)/);
+    expect(after).toMatch(/background:\s*var\(--success-soft\)/);
+    expect(
+      ruleBody(
+        COMPONENTS,
+        ".edit-preview__fragment-part--after .edit-preview__fragment-title",
+      ),
+    ).toMatch(/color:\s*var\(--success\)/);
+
+    const text = ruleBody(COMPONENTS, ".edit-preview__fragment-text");
+    expect(text).toMatch(/white-space:\s*pre-wrap/);
+    expect(text).toMatch(/max-height:[^;]+;/);
+    expect(text).toMatch(/overflow-y:\s*auto/);
+    expect(text).not.toMatch(/overflow:\s*hidden|text-overflow/);
+
+    const actions = ruleBody(COMPONENTS, ".edit-preview__actions");
+    expect(actions).toMatch(/display:\s*flex/);
+    expect(actions).toMatch(/flex-wrap:\s*wrap/);
+    expect(actions).toMatch(/min-width:\s*0/);
+  });
+
+  it("оформляет формы, варианты и квитанцию экспорта", () => {
+    expect(ruleBody(COMPONENTS, ".export")).toMatch(/min-width:\s*0/);
+    const group = ruleBody(COMPONENTS, ".export__group");
+    expect(group).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(group).toMatch(/background:\s*var\(--surface\)/);
+    expect(group).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
+    expect(group).toMatch(/min-width:\s*0/);
+    expect(group).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".export__summary")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+
+    const options = ruleBody(COMPONENTS, ".export__options");
+    expect(options).toMatch(/flex-wrap:\s*wrap/);
+    expect(options).toMatch(/min-width:\s*0/);
+    const option = ruleBody(COMPONENTS, ".export__option");
+    expect(option).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(option).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".export__option:focus-within")).toMatch(
+      /outline:\s*var\(--focus-ring\)/,
+    );
+    const checked = ruleBody(COMPONENTS, ".export__option:has(input:checked)");
+    expect(checked).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(checked).toMatch(/background:\s*var\(--accent-soft\)/);
+
+    const result = ruleBody(COMPONENTS, ".export__result");
+    expect(result).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(result).toMatch(/box-shadow:\s*var\(--shadow-md\)/);
+    expect(result).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".export__result--sent")).toMatch(
+      /border-color:\s*var\(--success\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".export__result--sent")).toMatch(
+      /background:\s*var\(--success-soft\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".export__result--empty")).toMatch(
+      /border-style:\s*dashed/,
+    );
+    const file = ruleBody(COMPONENTS, ".export__result-file");
+    expect(file).toMatch(/border-radius:\s*var\(--radius-sm\)/);
+    expect(file).toMatch(/background:\s*var\(--surface-muted\)/);
+    expect(file).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".export__result-text")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+  });
+
+  it("оформляет стартовый экран в стиле карточек", () => {
+    const start = ruleBody(COMPONENTS, ".open-from-bot");
+    expect(start).toMatch(/border-radius:\s*var\(--radius-lg\)/);
+    expect(start).toMatch(/background:\s*var\(--surface\)/);
+    expect(start).toMatch(/box-shadow:\s*var\(--shadow-md\)/);
+    expect(start).toMatch(/text-align:\s*center/);
+    expect(start).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(ruleBody(COMPONENTS, ".open-from-bot__text")).toMatch(
+      /line-height:\s*var\(--line-height\)/,
+    );
+  });
+
+  it("переносит длинные подписи и держит зоны нажатия ≥44 px на всех экранах", () => {
+    for (const selector of [
+      ".drafts__status",
+      ".drafts__stage",
+      ".drafts__target",
+      ".drafts__preview",
+      ".drafts__full-text",
+      ".drafts__option",
+      ".edit__chapter",
+      ".edit__hint",
+      ".edit__panel-title",
+      ".edit-preview__title",
+      ".edit-preview__summary",
+      ".edit-preview__meta",
+      ".edit-preview__fragment-text",
+      ".export__summary",
+      ".export__result",
+      ".export__result-file",
+      ".export__result-text",
+      ".open-from-bot",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /overflow-wrap:\s*anywhere/,
+      );
+    }
+
+    for (const selector of [
+      ".button",
+      ".field__control",
+      ".edit__tab",
+      ".drafts__summary",
+      ".drafts__option",
+      ".export__option",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /min-height:\s*var\(--tap-min\)/,
       );
     }
   });

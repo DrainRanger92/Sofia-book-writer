@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
@@ -351,6 +351,79 @@ describe("экран «Правка главы»: вкладки", () => {
     await user.keyboard("{ArrowRight}");
     expect(voiceTab).toHaveFocus();
     expect(voiceTab).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("оформляет вкладки правки, панели, таймер и состояние отправки", async () => {
+    const user = userEvent.setup();
+    const server = createServer();
+    const harness = createRecorderHarness();
+    renderEdit({
+      server,
+      recorder: harness.recorder,
+      uploader: new FakeEditUploader(),
+    });
+
+    const voiceTab = await screen.findByRole("tab", { name: "Голосом" });
+    const textTab = screen.getByRole("tab", { name: "Текстом" });
+    expect(voiceTab.closest(".edit__tabs")).not.toBeNull();
+    expect(voiceTab).toHaveClass("edit__tab", "edit__tab--active");
+    expect(textTab).toHaveClass("edit__tab");
+    expect(textTab).not.toHaveClass("edit__tab--active");
+    expect(screen.getByText(/Глава: Начало/u)).toHaveClass("edit__chapter");
+
+    const voicePanel = document.getElementById("edit-voice-panel");
+    const textPanel = document.getElementById("edit-text-panel");
+    expect(voicePanel).toHaveClass("edit__panel");
+    expect(voicePanel).not.toHaveAttribute("hidden");
+    expect(textPanel).toHaveClass("edit__panel");
+    expect(textPanel).toHaveAttribute("hidden");
+    expect(
+      screen.getByRole("heading", { level: 2, name: "Инструкция голосом" }),
+    ).toHaveClass("edit__panel-title");
+
+    const start = screen.getByRole("button", { name: "Начать запись" });
+    expect(start).toHaveClass("button", "button--primary", "button--full");
+    await user.click(start);
+    const timer = await screen.findByRole("timer", {
+      name: "Длительность записи",
+    });
+    expect(timer).toHaveClass("edit__timer");
+    expect(
+      screen.getByRole("button", { name: "Остановить и отправить" }),
+    ).toHaveClass("button", "button--primary");
+    await user.click(screen.getByRole("button", { name: "Отменить запись" }));
+
+    await user.click(textTab);
+    expect(textTab).toHaveClass("edit__tab", "edit__tab--active");
+    expect(textTab).toHaveAttribute("aria-selected", "true");
+    expect(voicePanel).toHaveAttribute("hidden");
+    expect(textPanel).not.toHaveAttribute("hidden");
+    expect(screen.getByText("Инструкция текстом")).toHaveClass(
+      "edit__panel-title",
+    );
+
+    const field = screen.getByRole("textbox", {
+      name: "Что изменить в главе",
+    });
+    expect(field).toHaveClass("field__control");
+    await user.type(field, "Сократи первый абзац.");
+    const gate = deferred<void>();
+    server.textGate = gate;
+    await user.click(
+      screen.getByRole("button", { name: "Отправить инструкцию" }),
+    );
+    const sending = document.querySelector(".edit__sending");
+    expect(sending).not.toBeNull();
+    expect(within(sending as HTMLElement).getByRole("status")).toHaveTextContent(
+      "Готовлю правку…",
+    );
+    gate.resolve();
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Предпросмотр правки",
+      }),
+    ).toBeInTheDocument();
   });
 });
 
