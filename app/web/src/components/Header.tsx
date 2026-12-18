@@ -2,10 +2,16 @@ import { useEffect, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useTelegram } from "../telegram/context";
 import { Icon } from "./Icon";
+import { useTmaLayout } from "./TmaLayoutContext";
 
 /**
  * Заголовок экрана с возвратом. Возврат есть на каждом шаге: ссылка в шапке
  * и Telegram BackButton через адаптер (на «Книгах» back скрыт).
+ *
+ * Внутри `AppLayout` возврат идёт через его координатор BackButton: открытое
+ * меню закрывается первым, а обработчик экрана снимается при размонтировании.
+ * Вне оболочки (компонентные тесты) `Header` работает с `TelegramContext`
+ * напрямую, как раньше.
  */
 export interface HeaderProps {
   title: string;
@@ -56,9 +62,16 @@ function HeaderView({
  */
 function HeaderWithoutBack(props: HeaderProps): ReactNode {
   const telegram = useTelegram();
+  const layout = useTmaLayout();
   useEffect(() => {
+    if (layout) {
+      layout.setScreenBackVisible(false);
+      return () => {
+        layout.setScreenBackVisible(false);
+      };
+    }
     telegram.showBackButton(false);
-  }, [telegram]);
+  }, [layout, telegram]);
   return <HeaderView {...props} />;
 }
 
@@ -67,9 +80,20 @@ function HeaderWithBack({
   ...rest
 }: HeaderProps & { backTo: string }): ReactNode {
   const telegram = useTelegram();
+  const layout = useTmaLayout();
   const navigate = useNavigate();
 
   useEffect(() => {
+    if (layout) {
+      const unregister = layout.registerScreenBack(() => {
+        navigate(backTo);
+      });
+      layout.setScreenBackVisible(true);
+      return () => {
+        unregister();
+        layout.setScreenBackVisible(false);
+      };
+    }
     telegram.showBackButton(true);
     const unsubscribe = telegram.onBackButton(() => {
       navigate(backTo);
@@ -78,7 +102,7 @@ function HeaderWithBack({
       unsubscribe();
       telegram.showBackButton(false);
     };
-  }, [telegram, backTo, navigate]);
+  }, [layout, telegram, backTo, navigate]);
 
   return <HeaderView {...rest} backHref={backTo} />;
 }

@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider, createMemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
@@ -9,6 +10,7 @@ import { PATHS, routes } from "./routes";
 import { OpenFromBotScreen } from "./screens/OpenFromBotScreen";
 import { TelegramProvider } from "./telegram/context";
 import { fakeTelegram } from "./test/fakes";
+import { TEST_SESSION_RESPONSE } from "./test/session";
 
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
@@ -19,15 +21,17 @@ const EDIT_ID = "33333333-3333-4333-8333-333333333333";
  * сеть не используется. Ответ зависит от пути, поэтому экраны «Главы» и «Глава»
  * получают валидные данные, а не список книг.
  */
-const fakeClient = (): ApiClient =>
+const fakeClient = (textItems: unknown[] = []): ApiClient =>
   new ApiClient({
     getInitData: () => "test-init-data",
     fetchImpl: async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       let body: string;
-      if (url === "/api/dictation/texts" && method === "GET") {
-        body = JSON.stringify({ items: [] });
+      if (url === "/api/session" && method === "GET") {
+        body = JSON.stringify(TEST_SESSION_RESPONSE);
+      } else if (url === "/api/dictation/texts" && method === "GET") {
+        body = JSON.stringify({ items: textItems });
       } else if (/^\/api\/books\/[^/]+\/chapters$/u.test(url)) {
         body = JSON.stringify({
           book: {
@@ -97,13 +101,16 @@ const fakeClient = (): ApiClient =>
     },
   });
 
-async function open(path: string): Promise<ReturnType<typeof createMemoryRouter>> {
+async function open(
+  path: string,
+  client: ApiClient = fakeClient(),
+): Promise<ReturnType<typeof createMemoryRouter>> {
   // В одном тесте проверяется несколько путей — предыдущий рендер снимаем,
   // чтобы заголовки не дублировались в DOM.
   cleanup();
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   render(
-    <ApiClientProvider client={fakeClient()}>
+    <ApiClientProvider client={client}>
       <QueryClientProvider client={createAppQueryClient()}>
         <RouterProvider router={router} />
       </QueryClientProvider>
@@ -120,7 +127,9 @@ const expectRedirect = async (path: string): Promise<void> => {
 
 describe("маршруты мини-приложения", () => {
   it("объявляет все обязательные маршруты", () => {
-    const declared = routes.map((route) => route.path);
+    const declared = routes.flatMap(function paths(route): Array<string | undefined> {
+      return [route.path, ...(route.children ?? []).flatMap(paths)];
+    });
     for (const path of [
       "/books",
       "/books/:bookId/chapters",
@@ -280,6 +289,67 @@ describe("маршруты мини-приложения", () => {
       await open(path);
       const link = await screen.findByRole("link", { name: "Черновики" });
       expect(link).toHaveAttribute("href", PATHS.drafts);
+    }
+  });
+
+  it("оборачивает экраны оболочкой TMA и открывает меню-переплёт со счётчиком черновиков", async () => {
+    const user = userEvent.setup();
+    const router = await open(PATHS.books, fakeClient([{ id: "1" }, { id: "2" }, { id: "3" }]));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Книги" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Тихая книга")).toHaveClass(
+      "tma-header__book",
+    );
+    const menu = screen.getByRole("button", { name: "Открыть меню блокнота" });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(menu);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Навигация по блокноту",
+    });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    expect(menu).toHaveAttribute("aria-expanded", "true");
+    const chapterLink = within(dialog).getByRole("link", { name: "Глава" });
+    expect(chapterLink).toHaveAttribute("href", `/chapters/${CHAPTER_ID}`);
+    const draftsLink = within(dialog).getByRole("link", { name: "Черновики" });
+    expect(draftsLink).toHaveAttribute("href", PATHS.drafts);
+    await waitFor(() => {
+      expect(within(draftsLink).getByText("3")).toHaveClass(
+        "binding-drawer__count",
+      );
+    });
+    expect(within(dialog).getByRole("link", { name: "Оглавление" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(within(dialog).getByRole("link", { name: "Экспорт" })).toHaveAttribute(
+      "href",
+      PATHS.export,
+    );
+
+    await user.click(within(dialog).getByRole("link", { name: "Оглавление" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(menu).toHaveAttribute("aria-expanded", "false");
+    expect(router.state.location.pathname).toBe(PATHS.books);
+  });
+
+  it("не выводит initData в DOM на старых маршрутах", async () => {
+    for (const path of [
+      PATHS.books,
+      PATHS.chapters(BOOK_ID),
+      PATHS.chapter(CHAPTER_ID),
+      PATHS.dictate(CHAPTER_ID),
+      PATHS.edit(CHAPTER_ID),
+      PATHS.editPreview(EDIT_ID),
+      PATHS.export,
+      PATHS.drafts,
+    ]) {
+      await open(path);
+      expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+      expect(document.documentElement.outerHTML).not.toContain("test-init-data");
     }
   });
 });

@@ -43,6 +43,7 @@ import {
   createAuthorClient,
   initDataFor,
   openTma,
+  screenMain,
   useTmaFixture,
 } from "./e2e-harness";
 import { fakeTelegram } from "./fakes";
@@ -126,13 +127,13 @@ describe("e2e TMA: второй автор", () => {
       uploader: f.createUploader(bobInitData),
     });
     expect(await screen.findByText("У вас пока нет книг")).toBeInTheDocument();
-    expect(screen.queryByText("Книга Анны")).toBeNull();
+    expect(screenMain().queryByText("Книга Анны")).toBeNull();
 
     // Своя книга и глава: у Бориса появляется активная цель для проверки
     // «поддельные id не переключают и не меняют мои данные».
     await user.type(screen.getByLabelText("Название книги"), "Книга Бориса");
     await user.click(screen.getByRole("button", { name: "Создать" }));
-    const bobBookRow = (await screen.findByText("Книга Бориса")).closest(
+    const bobBookRow = (await screenMain().findByText("Книга Бориса")).closest(
       "li",
     ) as HTMLElement;
     await user.click(
@@ -303,7 +304,7 @@ describe("e2e TMA: второй автор", () => {
     expect(
       await screen.findByText("Книга не найдена среди ваших книг."),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Книга Анны")).toBeNull();
+    expect(screenMain().queryByText("Книга Анны")).toBeNull();
 
     await bobView.router.navigate(`/chapters/${chapterId}`);
     expect(

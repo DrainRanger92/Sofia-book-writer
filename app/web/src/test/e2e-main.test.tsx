@@ -34,6 +34,7 @@ import {
   ALICE_USERNAME,
   createAuthorClient,
   openTma,
+  screenMain,
   useTmaFixture,
   type TmaE2EFixture,
 } from "./e2e-harness";
@@ -119,7 +120,7 @@ describe("e2e TMA: основной путь автора через шесть 
 
     await user.type(screen.getByLabelText("Название книги"), BOOK_TITLE);
     await user.click(screen.getByRole("button", { name: "Создать" }));
-    const bookRow = await screen.findByText(BOOK_TITLE);
+    const bookRow = await screenMain().findByText(BOOK_TITLE);
     expect(within(bookRow.closest("li") as HTMLElement).getByText("Активная")).toBeInTheDocument();
 
     // --- Экран «Главы»: три главы, активной становится последняя.
@@ -297,7 +298,7 @@ describe("e2e TMA: основной путь автора через шесть 
     await view.router.navigate(PATHS.books);
     await user.type(await screen.findByLabelText("Название книги"), EMPTY_BOOK_TITLE);
     await user.click(screen.getByRole("button", { name: "Создать" }));
-    expect(await screen.findByText(EMPTY_BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(EMPTY_BOOK_TITLE)).toBeInTheDocument();
     await view.router.navigate(PATHS.export);
     await user.click(await screen.findByRole("radio", { name: "Markdown" }));
     await user.click(screen.getByRole("button", { name: "Отправить файл в чат" }));
@@ -307,7 +308,7 @@ describe("e2e TMA: основной путь автора через шесть 
     // Переключение активной книги возвращает выбор на «Роман о Софии».
     await view.router.navigate(PATHS.books);
     await screen.findByRole("heading", { level: 1, name: "Книги" });
-    const firstBookRow = (await screen.findByText(BOOK_TITLE)).closest(
+    const firstBookRow = (await screenMain().findByText(BOOK_TITLE)).closest(
       "li",
     ) as HTMLElement;
     await user.click(

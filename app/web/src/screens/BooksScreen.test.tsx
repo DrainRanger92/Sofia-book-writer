@@ -27,6 +27,7 @@ import {
   TEST_INIT_DATA,
   type Deferred,
 } from "../test/fakes";
+import { TEST_SESSION_INFO, withTestSession } from "../test/session";
 
 /**
  * Компонентные тесты экрана «Книги» (T-007) на фейковом API.
@@ -195,7 +196,7 @@ function renderApp(
   const initData = options.initData ?? TEST_INIT_DATA;
   const client = new ApiClient({
     getInitData: () => initData,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   window.history.pushState({}, "", "/books");
   render(<App telegram={fakeTelegram(initData)} client={client} />);
@@ -211,7 +212,7 @@ function renderBooksWithCache(
 ): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   render(
     <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>
@@ -597,6 +598,7 @@ describe("экран «Книги»: удаление с инлайн-подтв
       totalWords: 0,
     });
     queryClient.setQueryData(dictationTextsQueryKey, { texts: [] });
+    queryClient.setQueryData(queryKeys.session, TEST_SESSION_INFO);
 
     renderBooksWithCache(server, queryClient);
     await screen.findByText("Первая книга");
@@ -638,6 +640,7 @@ describe("экран «Книги»: удаление с инлайн-подтв
 
     expect(queryClient.getQueryData(queryKeys.structure(BOOK_A))).toBeUndefined();
     expect(queryClient.getQueryState(dictationTextsQueryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(queryKeys.session)?.isInvalidated).toBe(true);
   });
 
   it("удаление последней активной книги показывает пустое состояние", async () => {

@@ -25,6 +25,7 @@ import {
   type TestBook,
   type TestChapter,
 } from "../test/dictation-fakes";
+import { withTestSession } from "../test/session";
 import { TelegramProvider } from "../telegram/context";
 
 /**
@@ -217,7 +218,7 @@ function renderChapter(
   const telegram = options.telegram ?? fakeTelegramWithBack(TEST_INIT_DATA);
   const client = new ApiClient({
     getInitData: () => telegram.initData,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   window.history.pushState({}, "", options.path ?? `/chapters/${CHAPTER_ID}`);
   render(<App telegram={telegram} client={client} />);
@@ -232,7 +233,7 @@ function renderChapter(
 function renderWithoutChapter(server: FakeChapterServer): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   render(
     <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>

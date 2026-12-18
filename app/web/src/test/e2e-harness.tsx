@@ -27,7 +27,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider, type RouteObject } from "react-router-dom";
 import { request as httpRequest } from "node:http";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -92,6 +92,7 @@ import { DictationScreen } from "../screens/DictationScreen";
 import { EditScreen } from "../screens/EditScreen";
 import { TelegramProvider } from "../telegram/context";
 import type { TelegramContext } from "../telegram/adapter";
+import { LampProvider } from "../theme/context";
 import { createRecorderHarness, type RecorderHarness } from "./dictation-fakes";
 import { fakeTelegram } from "./fakes";
 
@@ -551,9 +552,10 @@ function e2eRoutes(
   fixture: TmaE2EFixture,
   uploader: AudioUploader,
 ): RouteObject[] {
-  return routes.map((route) => {
+  const mapRoute = (route: RouteObject): RouteObject => {
+    let next: RouteObject = route;
     if (route.path === "/chapters/:chapterId/dictate") {
-      return {
+      next = {
         ...route,
         element: (
           <DictationScreen
@@ -562,9 +564,8 @@ function e2eRoutes(
           />
         ),
       };
-    }
-    if (route.path === "/chapters/:chapterId/edit") {
-      return {
+    } else if (route.path === "/chapters/:chapterId/edit") {
+      next = {
         ...route,
         element: (
           <EditScreen
@@ -574,8 +575,17 @@ function e2eRoutes(
         ),
       };
     }
-    return route;
-  });
+    if (next.children) {
+      next = { ...next, children: next.children.map(mapRoute) };
+    }
+    return next;
+  };
+  return routes.map(mapRoute);
+}
+
+/** Основной контент экрана без глобальной шапки TMA: для точных текстовых проверок. */
+export function screenMain(): ReturnType<typeof within> {
+  return within(screen.getByRole("main"));
 }
 
 export interface TmaView {
@@ -608,13 +618,15 @@ function AuthorizedRoot({
   );
   useEffect(() => onUnauthorized(() => setUnauthorized(true)), []);
   return (
-    <TelegramProvider context={telegram}>
-      <ApiClientProvider client={client}>
-        <QueryClientProvider client={queryClient}>
-          {unauthorized ? <OpenFromBotScreen /> : <RouterProvider router={router} />}
-        </QueryClientProvider>
-      </ApiClientProvider>
-    </TelegramProvider>
+    <LampProvider>
+      <TelegramProvider context={telegram}>
+        <ApiClientProvider client={client}>
+          <QueryClientProvider client={queryClient}>
+            {unauthorized ? <OpenFromBotScreen /> : <RouterProvider router={router} />}
+          </QueryClientProvider>
+        </ApiClientProvider>
+      </TelegramProvider>
+    </LampProvider>
   );
 }
 

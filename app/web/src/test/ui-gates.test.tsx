@@ -25,6 +25,7 @@ import { App } from "../App";
 import { ApiClient } from "../api/client";
 import { PATHS } from "../paths";
 import { apiError, fakeTelegram } from "./fakes";
+import { withTestSession } from "./session";
 
 // `import.meta.dirname` не зависит от cwd и обёртки CI (в отличие от
 // `process.cwd()`); в jsdom он доступен, потому что тест исполняет Node.
@@ -262,7 +263,8 @@ describe("initData не утекает в DOM и консоль", () => {
       const telegram = fakeTelegram(INIT_DATA_MARKER);
       const client = new ApiClient({
         getInitData: () => INIT_DATA_MARKER,
-        fetchImpl: (async () => apiError(404, "not_found", "Не найдено.")) as typeof fetch,
+        fetchImpl: withTestSession((async () =>
+          apiError(404, "not_found", "Не найдено.")) as typeof fetch),
       });
 
       window.history.pushState({}, "", route.path);

@@ -40,6 +40,7 @@ import {
   TEST_INIT_DATA,
   type Deferred,
 } from "../test/fakes";
+import { withTestSession } from "../test/session";
 
 const ACTIVE_BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_BOOK_ID = "22222222-2222-4222-8222-222222222222";
@@ -335,7 +336,7 @@ function renderExport(
 ): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   window.history.pushState({}, "", path);
   render(<App telegram={fakeTelegram(TEST_INIT_DATA)} client={client} />);

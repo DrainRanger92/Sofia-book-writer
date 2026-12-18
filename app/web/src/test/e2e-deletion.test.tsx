@@ -43,6 +43,7 @@ import {
   createLoopbackFetch,
   initDataFor,
   openTma,
+  screenMain,
   useTmaFixture,
   type TmaE2EFixture,
 } from "./e2e-harness";
@@ -126,12 +127,14 @@ function createObservedClient(
 }
 
 function rowOf(title: string): HTMLElement {
-  const titleNode = screen.getByText(title);
-  const row = titleNode.closest("li");
-  if (row === null) {
+  const rows = screen
+    .getAllByText(title)
+    .map((node) => node.closest("li"))
+    .filter((row): row is HTMLLIElement => row !== null);
+  if (rows.length === 0) {
     throw new Error(`e2e: не найдена строка «${title}»`);
   }
-  return row;
+  return rows[0]!;
 }
 
 function deleteRequests(requests: readonly ObservedRequest[]): ObservedRequest[] {
@@ -168,8 +171,8 @@ describe("e2e TMA: удаление книги", () => {
     const { client, requests } = createObservedClient(f, f.aliceInitData);
     const view = openTma({ fixture: f, client, initialEntries: [PATHS.books] });
 
-    expect(await screen.findByText(BOOK_TITLE)).toBeInTheDocument();
-    expect(await screen.findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     expect(within(rowOf(BOOK_TITLE)).getByText("Активная")).toBeInTheDocument();
     view.queryClient.setQueryData(queryKeys.structure(target.id), {
       book: { id: target.id, title: BOOK_TITLE, isActive: true },
@@ -206,13 +209,13 @@ describe("e2e TMA: удаление книги", () => {
       within(rowOf(BOOK_TITLE)).getByRole("button", { name: "Да" }),
     );
     await waitFor(() => {
-      expect(screen.queryByText(BOOK_TITLE)).toBeNull();
+      expect(screenMain().queryByText(BOOK_TITLE)).toBeNull();
     });
     expect(deleteRequests(requests)).toEqual([
       { method: "DELETE", path: `/api/books/${target.id}`, status: 204 },
     ]);
     // Активной книги больше нет, остальные книги не потеряны.
-    expect(screen.getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     const remaining = rowOf(OTHER_BOOK_TITLE);
     expect(within(remaining).queryByText("Активная")).toBeNull();
     expect(
@@ -245,7 +248,7 @@ describe("e2e TMA: удаление книги", () => {
       within(rowOf(OTHER_BOOK_TITLE)).getByRole("button", { name: "Да" }),
     );
     expect(await screen.findByText("У вас пока нет книг")).toBeInTheDocument();
-    expect(screen.queryByText(OTHER_BOOK_TITLE)).toBeNull();
+    expect(screenMain().queryByText(OTHER_BOOK_TITLE)).toBeNull();
     expect((await f.aliceClient.get<BooksResponse>("/api/books")).books).toEqual([]);
 
     expectCleanLogs(f, [BOOK_TITLE, OTHER_BOOK_TITLE]);
@@ -276,8 +279,8 @@ describe("e2e TMA: удаление книги", () => {
       },
     });
     openTma({ fixture: f, client, initialEntries: [PATHS.books] });
-    expect(await screen.findByText(BOOK_TITLE)).toBeInTheDocument();
-    expect(await screen.findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     await user.click(
       within(rowOf(BOOK_TITLE)).getByRole("button", {
         name: `Удалить книгу «${BOOK_TITLE}»`,
@@ -287,8 +290,8 @@ describe("e2e TMA: удаление книги", () => {
       within(rowOf(BOOK_TITLE)).getByRole("button", { name: "Да" }),
     );
     expect(await screen.findByText("Мини-приложение недоступно.")).toBeInTheDocument();
-    expect(screen.getByText(BOOK_TITLE)).toBeInTheDocument();
-    expect(screen.getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     expect(within(rowOf(BOOK_TITLE)).getByText("Удалить?")).toBeInTheDocument();
     expect((await f.aliceClient.get<BooksResponse>("/api/books")).books).toHaveLength(2);
 
@@ -299,8 +302,8 @@ describe("e2e TMA: удаление книги", () => {
     expect(
       await screen.findByText("Нет соединения с сервером. Проверьте сеть."),
     ).toBeInTheDocument();
-    expect(screen.getByText(BOOK_TITLE)).toBeInTheDocument();
-    expect(screen.getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     expect(within(rowOf(BOOK_TITLE)).getByText("Удалить?")).toBeInTheDocument();
 
     failure = null;
@@ -308,9 +311,9 @@ describe("e2e TMA: удаление книги", () => {
       within(rowOf(BOOK_TITLE)).getByRole("button", { name: "Да" }),
     );
     await waitFor(() => {
-      expect(screen.queryByText(BOOK_TITLE)).toBeNull();
+      expect(screenMain().queryByText(BOOK_TITLE)).toBeNull();
     });
-    expect(screen.getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     expect(deleteRequests(requests)).toEqual([
       { method: "DELETE", path: `/api/books/${target.id}`, status: 503 },
       { method: "DELETE", path: `/api/books/${target.id}`, status: 0 },
@@ -326,8 +329,8 @@ describe("e2e TMA: удаление книги", () => {
     const stale = await createBookViaApi(f.aliceClient, BOOK_TITLE);
     const { client, requests } = createObservedClient(f, f.aliceInitData);
     const view = openTma({ fixture: f, client, initialEntries: [PATHS.books] });
-    expect(await screen.findByText(BOOK_TITLE)).toBeInTheDocument();
-    expect(await screen.findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(BOOK_TITLE)).toBeInTheDocument();
+    expect(await screenMain().findByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
 
     // Книгу уже удалили в другой сессии: UI получает 404 и показывает «Не найдено.».
     await f.aliceClient.delete(`/api/books/${stale.id}`);
@@ -341,9 +344,9 @@ describe("e2e TMA: удаление книги", () => {
     );
     expect(await screen.findByText("Не найдено.")).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.queryByText(BOOK_TITLE)).toBeNull();
+      expect(screenMain().queryByText(BOOK_TITLE)).toBeNull();
     });
-    expect(screen.getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
+    expect(screenMain().getByText(OTHER_BOOK_TITLE)).toBeInTheDocument();
     expect(screen.queryByText("Удалить?")).toBeNull();
     expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
     expect(deleteRequests(requests)).toEqual([
@@ -378,7 +381,7 @@ describe("e2e TMA: удаление книги", () => {
       telegram: fakeTelegram(bobInitData),
       initialEntries: [PATHS.books],
     });
-    expect(await screen.findByText("Книга Бориса")).toBeInTheDocument();
+    expect(await screenMain().findByText("Книга Бориса")).toBeInTheDocument();
     await user.click(
       within(rowOf("Книга Бориса")).getByRole("button", {
         name: "Удалить книгу «Книга Бориса»",
@@ -391,7 +394,7 @@ describe("e2e TMA: удаление книги", () => {
     await waitFor(() => {
       expect(screen.queryByText("Удалить?")).toBeNull();
     });
-    expect(screen.getByText("Книга Бориса")).toBeInTheDocument();
+    expect(screenMain().getByText("Книга Бориса")).toBeInTheDocument();
     expect(deleteRequests(bobObserved.requests)).toEqual([
       { method: "DELETE", path: `/api/books/${aliceBook.id}`, status: 404 },
     ]);

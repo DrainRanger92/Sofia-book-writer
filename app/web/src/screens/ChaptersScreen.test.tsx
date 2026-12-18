@@ -24,6 +24,7 @@ import {
   TEST_INIT_DATA,
   type Deferred,
 } from "../test/fakes";
+import { TEST_SESSION_INFO, withTestSession } from "../test/session";
 import { TelegramProvider } from "../telegram/context";
 
 /**
@@ -300,7 +301,7 @@ function renderApp(
   const initData = options.initData ?? TEST_INIT_DATA;
   const client = new ApiClient({
     getInitData: () => initData,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   window.history.pushState({}, "", path);
   render(<App telegram={fakeTelegram(initData)} client={client} />);
@@ -314,7 +315,7 @@ function renderApp(
 function renderWithoutBook(server: FakeChaptersServer): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   render(
     <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>
@@ -341,7 +342,7 @@ function renderChaptersWithCache(
 ): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
-    fetchImpl: server.fetch as typeof fetch,
+    fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   render(
     <TelegramProvider context={fakeTelegram(TEST_INIT_DATA)}>
@@ -883,6 +884,7 @@ describe("экран «Главы»: удаление с инлайн-подтв
     queryClient.setQueryData(queryKeys.chapter(idFor(1)), { chapter: {} });
     queryClient.setQueryData(queryKeys.books, { books: [], activeBookId: null });
     queryClient.setQueryData(dictationTextsQueryKey, { texts: [] });
+    queryClient.setQueryData(queryKeys.session, TEST_SESSION_INFO);
 
     renderChaptersWithCache(server, queryClient);
     await screen.findByText("Начало");
@@ -918,6 +920,7 @@ describe("экран «Главы»: удаление с инлайн-подтв
     expect(queryClient.getQueryData(queryKeys.chapter(idFor(1)))).toBeUndefined();
     expect(queryClient.getQueryState(queryKeys.books)?.isInvalidated).toBe(true);
     expect(queryClient.getQueryState(dictationTextsQueryKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(queryKeys.session)?.isInvalidated).toBe(true);
   });
 
   it("удаление активной главы сбрасывает активную и позиции, последней — пустое состояние", async () => {

@@ -2340,6 +2340,384 @@ textarea.field__control {
   animation: details-reveal var(--transition-base) var(--ease-standard) both;
 }
 
+/* Каркас навигации TMA (T-009): оболочка, шапка с лампой, «корешок» и
+   выдвижное меню-переплёт. Только токены палитры и движения. */
+.app-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  min-width: 0;
+}
+
+.app-layout__content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.app-layout__content[aria-hidden="true"] {
+  overflow: hidden;
+}
+
+.app-layout__spine {
+  position: fixed;
+  top: 38%;
+  left: calc(var(--safe-left) + var(--space-1));
+  z-index: var(--z-header);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  padding: 0;
+  border: 1px solid var(--lamp-border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-elevated);
+  color: var(--accent);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--font-size-lg);
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--transition-fast) var(--ease-standard),
+    border-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
+}
+
+.app-layout__spine:hover {
+  background: var(--surface-muted);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+}
+
+.app-layout__spine:active {
+  transform: scale(var(--motion-press-scale));
+}
+
+.app-layout__spine:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.tma-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-header);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: var(--content-max);
+  min-width: var(--content-min);
+  margin: 0 auto;
+  padding: calc(var(--space-2) + var(--safe-top))
+    calc(var(--space-3) + var(--safe-right)) var(--space-2)
+    calc(var(--space-3) + var(--safe-left));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.tma-header__menu {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: var(--font-size-title-md);
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--transition-fast) var(--ease-standard),
+    border-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
+}
+
+.tma-header__menu:hover {
+  border-color: var(--lamp-border);
+  background: var(--surface-elevated);
+}
+
+.tma-header__menu:active {
+  transform: scale(var(--motion-press-scale));
+}
+
+.tma-header__menu:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.tma-header__book {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--font-size-title-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
+.lamp-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: var(--font-size-label-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--transition-fast) var(--ease-standard),
+    border-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    box-shadow var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
+}
+
+.lamp-toggle[aria-pressed="true"] {
+  border-color: var(--lamp-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 0 0 2px var(--lamp-glow);
+}
+
+.lamp-toggle:hover {
+  border-color: var(--lamp-border);
+}
+
+.lamp-toggle:active {
+  transform: scale(var(--motion-press-scale));
+}
+
+.lamp-toggle:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.lamp-toggle__label {
+  white-space: nowrap;
+}
+
+.binding-drawer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-sheet);
+  display: flex;
+  justify-content: flex-start;
+}
+
+.binding-drawer__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--backdrop);
+  animation: backdrop-in var(--transition-base) var(--ease-standard) both;
+}
+
+.binding-drawer__panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(86vw, var(--content-max));
+  max-width: var(--content-max);
+  height: 100%;
+  padding: calc(var(--space-4) + var(--safe-top))
+    calc(var(--space-4) + var(--safe-right))
+    calc(var(--space-5) + var(--safe-bottom))
+    calc(var(--space-4) + var(--safe-left));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-right: 1px solid var(--border-strong);
+  border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  animation: drawer-in var(--transition-base) var(--ease-standard) both;
+}
+
+.binding-drawer__panel:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.binding-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.binding-drawer__title {
+  font-family: var(--font-display);
+  font-size: var(--font-size-title-lg);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+}
+
+.binding-drawer__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: var(--font-size-title-md);
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--transition-fast) var(--ease-standard),
+    border-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
+}
+
+.binding-drawer__close:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-elevated);
+}
+
+.binding-drawer__close:active {
+  transform: scale(var(--motion-press-scale));
+}
+
+.binding-drawer__close:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.binding-drawer__nav {
+  min-width: 0;
+}
+
+.binding-drawer__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.binding-drawer__item {
+  min-width: 0;
+}
+
+.binding-drawer__link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-tight);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition:
+    background-color var(--transition-fast) var(--ease-standard),
+    border-color var(--transition-fast) var(--ease-standard),
+    color var(--transition-fast) var(--ease-standard);
+}
+
+.binding-drawer__link:hover {
+  background: var(--surface-muted);
+  text-decoration: none;
+}
+
+.binding-drawer__link:focus-visible {
+  background: var(--surface-muted);
+  text-decoration: none;
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+  box-shadow: var(--focus-ring-shadow);
+}
+
+.binding-drawer__link--active {
+  border-color: var(--lamp-border);
+  background: var(--surface-elevated);
+  color: var(--accent);
+  font-weight: var(--font-weight-semibold);
+}
+
+.binding-drawer__icon {
+  flex-shrink: 0;
+  font-size: var(--font-size-title-md);
+}
+
+.binding-drawer__label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.binding-drawer__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--space-5);
+  min-height: var(--space-5);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: var(--font-size-label-md);
+  font-weight: var(--font-weight-bold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+@keyframes drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--space-6) * -1));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* reduced-motion: убираем движение и масштаб, оставляя статичный индикатор
    загрузки (полосы скелетона и подпись «Загрузка…»). */
 @media (prefers-reduced-motion: reduce) {
@@ -2350,7 +2728,11 @@ textarea.field__control {
   .drafts__summary:active,
   .sheet__close:active:not(:disabled),
   .tabs__tab:active:not(:disabled),
-  .search-field__clear:active:not(:disabled) {
+  .search-field__clear:active:not(:disabled),
+  .app-layout__spine:active,
+  .tma-header__menu:active,
+  .lamp-toggle:active,
+  .binding-drawer__close:active {
     transform: none;
   }
 
@@ -2368,6 +2750,8 @@ textarea.field__control {
   .toast,
   .sheet__panel,
   .sheet__backdrop,
+  .binding-drawer__panel,
+  .binding-drawer__backdrop,
   .waveform__bar,
   .drafts__details[open] > :not(summary),
   .drafts__picker[open] > :not(summary) {

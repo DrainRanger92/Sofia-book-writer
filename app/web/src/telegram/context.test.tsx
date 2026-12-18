@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { AppLayout } from "../components/AppLayout";
 import { createTelegramContext, type TelegramContext } from "./adapter";
 import { TelegramProvider, useTelegram } from "./context";
 
@@ -124,5 +126,72 @@ describe("TelegramProvider: тема не управляет режимом и s
       </TelegramProvider>,
     );
     expect(screen.getByTestId("safe-area")).toHaveTextContent("47/0/34/0");
+  });
+});
+
+describe("TelegramProvider: оболочка TMA и BackButton", () => {
+  it("передаёт BackButton оболочке, закрывает меню, снимает подписку и не выводит initData", () => {
+    const marker = "init-data-marker-from-context";
+    const handlers = new Set<() => void>();
+    let unsubscribed = 0;
+    const context = fakeContext({
+      initData: marker,
+      onBackButton: (handler) => {
+        handlers.add(handler);
+        return () => {
+          handlers.delete(handler);
+          unsubscribed += 1;
+        };
+      },
+    });
+    const view = render(
+      <TelegramProvider context={context}>
+        <MemoryRouter initialEntries={["/books"]}>
+          <Routes>
+            <Route
+              element={
+                <AppLayout
+                  bookTitle="Книга из контекста"
+                  activeChapterId={null}
+                  draftsCount={null}
+                />
+              }
+            >
+              <Route
+                path="/books"
+                element={
+                  <main>
+                    <h1>Книги</h1>
+                  </main>
+                }
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </TelegramProvider>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Открыть меню блокнота" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Открыть меню блокнота" }),
+    );
+    expect(
+      screen.getByRole("dialog", { name: "Навигация по блокноту" }),
+    ).toBeInTheDocument();
+    expect(handlers.size).toBe(1);
+
+    act(() => {
+      for (const handler of [...handlers]) {
+        handler();
+      }
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    expect(document.documentElement.outerHTML).not.toContain(marker);
+    view.unmount();
+    expect(handlers.size).toBe(0);
+    expect(unsubscribed).toBeGreaterThanOrEqual(1);
   });
 });

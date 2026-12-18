@@ -207,11 +207,9 @@
 - `components.test.tsx` и при необходимости `styles/tokens.test.ts` дополнены проверками новых компонентов и состояний (открытие/закрытие шторки фоном/кнопкой/Escape и возврат фокуса, роли и `aria`-связи вкладок и скрытие неактивной панели, тона бейджей, очистка поиска, `aria-hidden` волны и иконок, «Да»/«Отмена» и блокировка `InlineConfirm`, скелетон/ошибка/тост); существующие проверки компонентов и экранов проходят без ослабления
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `web/src/components/*`, `web/src/styles/components.css`, при необходимости `web/src/styles/tokens.css` и тестами `web/src/components/`, `web/src/styles/`; экраны, сервер и защищённые пути не тронуты
 
-## Бэклог
-
 ### T-009: Каркас навигации TMA: шапка с лампой, меню-переплёт, «корешок», сессия и счётчик черновиков
 - тип: app
-- статус: pending
+- статус: done
 - зависит: T-007, T-008
 - размер: M
 
@@ -229,6 +227,8 @@
 - `AppLayout` оборачивает все существующие экраны TMA (кроме «Откройте из бота») через вложенный маршрут с `<Outlet/>`; существующие пути и экраны (`/books`, `/books/:bookId/chapters`, `/chapters/:chapterId`, `/chapters/:chapterId/dictate`, `/chapters/:chapterId/edit`, `/edits/:editId`, `/export`, `/drafts`) продолжают открываться и работать; Telegram BackButton корректно закрывает открытое меню и не вызывает обработчики после размонтирования
 - Тесты `TmaHeader`/`LampToggle`/`BindingDrawer`/`AppLayout` и обновлённые `routes.test.tsx`, `App.test.tsx`, `telegram/context.test.tsx` проверяют разметку и доступность шапки/меню, открытие/закрытие всеми способами, фокус, счётчик, переключение лампы без сети, работу старых маршрутов и отсутствие утечек `initData`; существующие тесты экранов обновлены под сессионный запрос без ослабления проверок
 - `SOFIA_TEST_BUILD=1 npm test`, `npm run lint` и `npm run build` в `app/` зелёные; изменения ограничены `web/src/App.tsx`, `web/src/routes.tsx`, `web/src/paths.ts`, `web/src/api/session.ts`, `web/src/api/query.ts`, `web/src/api/context.tsx`, `web/src/components/*`, `web/src/styles/*`, `web/src/test/*` и тестами `web/src/`; сервер и защищённые пути не тронуты
+
+## Бэклог
 
 ### T-010: Основной экран «Глава»: активная глава, тапабельные абзацы, действия и undo
 - тип: app
