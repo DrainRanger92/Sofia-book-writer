@@ -1,6 +1,7 @@
 /* Компоненты мини-приложения: только CSS-переменные из tokens.css. */
 
 .screen {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -20,6 +21,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
 }
 
 /* Прямые секции экрана — flex-дети колонки: `min-width: 0` не даёт длинным
@@ -32,6 +34,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-width: 0;
   min-height: var(--tap-min);
   padding-top: var(--space-1);
 }
@@ -52,11 +55,11 @@
   font-size: var(--font-size-lg);
   line-height: 1;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .header__back:hover {
@@ -118,11 +121,11 @@
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .button:hover:not(:disabled) {
@@ -228,6 +231,9 @@
 }
 
 .field__control {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: var(--tap-min);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
@@ -235,11 +241,12 @@
   background: var(--surface-elevated);
   color: var(--text);
   box-shadow: var(--shadow-sm);
+  overflow-wrap: anywhere;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .field__control:hover:not(:disabled) {
@@ -408,10 +415,10 @@ textarea.field__control {
   overflow-wrap: anywhere;
   animation: toast-in var(--transition-base) var(--ease-standard);
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 @keyframes toast-in {
@@ -482,7 +489,7 @@ textarea.field__control {
   position: absolute;
   inset: 0;
   background: var(--backdrop);
-  animation: backdrop-in var(--transition-base) var(--ease-standard) both;
+  animation: backdrop-in var(--motion-surface) var(--ease-surface) both;
 }
 
 .sheet__panel {
@@ -499,7 +506,7 @@ textarea.field__control {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-lg);
-  animation: sheet-in var(--transition-base) var(--ease-standard) both;
+  animation: sheet-in var(--motion-surface) var(--ease-surface) both;
 }
 
 .sheet__panel:focus-visible {
@@ -512,8 +519,10 @@ textarea.field__control {
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-4) calc(var(--space-4) + var(--safe-right))
-    var(--space-2) calc(var(--space-4) + var(--safe-left));
+  min-width: 0;
+  padding: calc(var(--space-4) + var(--safe-top))
+    calc(var(--space-4) + var(--safe-right)) var(--space-2)
+    calc(var(--space-4) + var(--safe-left));
   border-bottom: 1px solid var(--border);
 }
 
@@ -544,11 +553,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .sheet__close:hover:not(:disabled) {
@@ -576,6 +585,7 @@ textarea.field__control {
   flex: 1 1 auto;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
   min-height: 0;
   padding: var(--space-4) calc(var(--space-4) + var(--safe-right))
     calc(var(--space-5) + var(--safe-bottom))
@@ -642,11 +652,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .tabs__tab:hover:not(:disabled):not([aria-selected="true"]) {
@@ -800,10 +810,10 @@ textarea.field__control {
   appearance: none;
   -webkit-appearance: none;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .search-field__input::-webkit-search-cancel-button {
@@ -843,11 +853,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .search-field__clear:hover:not(:disabled) {
@@ -1072,6 +1082,7 @@ textarea.field__control {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1079,9 +1090,9 @@ textarea.field__control {
   box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .book:hover {
@@ -1098,6 +1109,7 @@ textarea.field__control {
 
 .book__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-2);
@@ -1127,7 +1139,8 @@ textarea.field__control {
   line-height: var(--line-height-tight);
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-sm);
 }
 
@@ -1157,6 +1170,7 @@ textarea.field__control {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .chapters__list {
@@ -1176,6 +1190,7 @@ textarea.field__control {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1183,9 +1198,9 @@ textarea.field__control {
   box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .chapter:hover {
@@ -1202,6 +1217,7 @@ textarea.field__control {
 
 .chapter__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--space-2);
   min-width: 0;
@@ -1242,7 +1258,9 @@ textarea.field__control {
 .chapter__badge {
   display: inline-flex;
   align-items: center;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--accent);
@@ -1252,7 +1270,7 @@ textarea.field__control {
   line-height: var(--line-height-tight);
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-sm);
 }
 
@@ -1261,6 +1279,7 @@ textarea.field__control {
   color: var(--muted);
   font-size: var(--font-size-sm);
   line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .chapter__rename {
@@ -1295,6 +1314,7 @@ textarea.field__control {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1331,6 +1351,7 @@ textarea.field__control {
 .chapter-view__all {
   display: inline-flex;
   align-items: center;
+  min-width: var(--tap-min);
   min-height: var(--tap-min);
   border-radius: var(--radius-sm);
   color: var(--muted);
@@ -1339,7 +1360,7 @@ textarea.field__control {
   line-height: var(--line-height-tight);
   overflow-wrap: anywhere;
   text-decoration: none;
-  transition: color var(--transition-fast) var(--ease-standard);
+  transition: color var(--motion-state) var(--ease-state);
 }
 
 .chapter-view__all:hover {
@@ -1379,13 +1400,15 @@ textarea.field__control {
 
 .chapter-view__paragraph {
   margin: 0;
+  min-width: var(--tap-min);
+  min-height: var(--tap-min);
   border-radius: var(--radius-sm);
   color: var(--text);
   font-family: var(--font-display);
   font-size: var(--font-size-body-lg);
   line-height: var(--line-height-body-lg);
   cursor: pointer;
-  transition: background-color var(--transition-fast) var(--ease-standard);
+  transition: background-color var(--motion-state) var(--ease-state);
 }
 
 .chapter-view__paragraph:hover {
@@ -1451,11 +1474,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .dictation__tab:hover:not(:disabled):not([aria-selected="true"]),
@@ -1617,7 +1640,7 @@ textarea.field__control {
   display: block;
   height: 100%;
   background: var(--accent);
-  transition: width var(--transition-fast) linear;
+  transition: width var(--motion-state) linear;
 }
 
 .dictation__progress-label {
@@ -1625,6 +1648,7 @@ textarea.field__control {
   color: var(--muted);
   font-size: var(--font-size-sm);
   line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .dictation__result {
@@ -1665,6 +1689,7 @@ textarea.field__control {
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .dictation__pending {
@@ -1963,9 +1988,9 @@ textarea.field__control {
   box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .export__group:hover {
@@ -2019,10 +2044,10 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .export__option:hover:not(:has(input:disabled)) {
@@ -2163,12 +2188,15 @@ textarea.field__control {
 /* Навигация TMA: ссылка «Черновики» в шапке, зона нажатия не меньше 44 px. */
 .header__action {
   display: flex;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .header__action > .button {
   padding-inline: var(--space-3);
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* Стартовый экран «Откройте из бота»: пустое состояние в стиле карточек. */
@@ -2232,9 +2260,9 @@ textarea.field__control {
   box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state);
 }
 
 .drafts__card:hover {
@@ -2337,9 +2365,9 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .drafts__summary:hover {
@@ -2413,7 +2441,7 @@ textarea.field__control {
   align-items: center;
   flex: 1 1 auto;
   gap: var(--space-2);
-  min-width: 0;
+  min-width: var(--tap-min);
   min-height: var(--tap-min);
   padding: 0 var(--space-3);
   border: 1px solid var(--border);
@@ -2426,8 +2454,8 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    border-color var(--transition-fast) var(--ease-standard),
-    background-color var(--transition-fast) var(--ease-standard);
+    border-color var(--motion-state) var(--ease-state),
+    background-color var(--motion-state) var(--ease-state);
 }
 
 .drafts__option:hover:not(:has(input:disabled)) {
@@ -2514,6 +2542,7 @@ textarea.field__control {
   color: var(--muted);
   font-size: var(--font-size-sm);
   line-height: var(--line-height);
+  overflow-wrap: anywhere;
 }
 
 .drafts__list-section {
@@ -2717,6 +2746,63 @@ textarea.field__control {
   }
 }
 
+/* Переходы страниц: новый экран внутри оболочки входит (pageTurnIn 280 ms),
+   а уходящий лист — подложка-страница `::after` — уходит (pageTurnOut 220 ms).
+   Только декоративный сдвиг/прозрачность: `pointer-events: none` не блокирует
+   ввод, а анимация не скрывает контент от тестов. Базовая `opacity: 0` у
+   подложки: когда анимация отключена (prefers-reduced-motion), непрозрачный
+   фон `var(--bg)` не остаётся поверх `.screen` и не закрывает контент. */
+@keyframes pageTurnOut {
+  from {
+    opacity: 1;
+    transform: none;
+  }
+
+  to {
+    opacity: 0;
+    transform: translateX(calc(var(--space-4) * -1));
+  }
+}
+
+@keyframes pageTurnIn {
+  from {
+    opacity: 0;
+    transform: translateX(var(--space-4));
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.app-layout__content > .screen {
+  animation: pageTurnIn var(--motion-page-in) var(--ease-surface) both;
+}
+
+.app-layout__content > .screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  opacity: 0;
+  pointer-events: none;
+  animation: pageTurnOut var(--motion-page-out) var(--ease-surface) both;
+}
+
+/* Подъём активной карточки (320 ms): карточка «встаёт» на место после
+   выбора, не скрывая содержимое и не блокируя нажатия. */
+@keyframes bookRise {
+  from {
+    transform: translateY(var(--space-2)) scale(var(--motion-press-scale));
+  }
+
+  to {
+    transform: none;
+  }
+}
+
 .card,
 .book,
 .chapter,
@@ -2729,6 +2815,14 @@ textarea.field__control {
 .toc__chapters,
 .drafts__list {
   animation: enter-up var(--transition-base) var(--ease-standard) both;
+}
+
+/* Подъём активной карточки (320 ms): правило идёт после группы `enter-up`,
+   иначе при равной специфичности (0,1,0) побеждало бы более позднее
+   `enter-up` и `bookRise` не применялся бы. */
+.book--active,
+.chapter--active {
+  animation: bookRise var(--motion-book-rise) var(--ease-surface) both;
 }
 
 /* Раскрытие `details`: контент мягко появляется при открытии, без задержки. */
@@ -2778,11 +2872,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .app-layout__spine:hover {
@@ -2837,11 +2931,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .tma-header__menu:hover {
@@ -2890,11 +2984,11 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    box-shadow var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .lamp-toggle[aria-pressed="true"] {
@@ -2919,7 +3013,8 @@ textarea.field__control {
 }
 
 .lamp-toggle__label {
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .binding-drawer {
@@ -2934,7 +3029,7 @@ textarea.field__control {
   position: absolute;
   inset: 0;
   background: var(--backdrop);
-  animation: backdrop-in var(--transition-base) var(--ease-standard) both;
+  animation: backdrop-in var(--motion-surface) var(--ease-surface) both;
 }
 
 .binding-drawer__panel {
@@ -2956,7 +3051,7 @@ textarea.field__control {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-lg);
-  animation: drawer-in var(--transition-base) var(--ease-standard) both;
+  animation: drawer-in var(--motion-surface) var(--ease-surface) both;
 }
 
 .binding-drawer__panel:focus-visible {
@@ -2969,15 +3064,18 @@ textarea.field__control {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  min-width: 0;
   padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--border);
 }
 
 .binding-drawer__title {
+  min-width: 0;
   font-family: var(--font-display);
   font-size: var(--font-size-title-lg);
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
 }
 
 .binding-drawer__close {
@@ -2997,10 +3095,10 @@ textarea.field__control {
   cursor: pointer;
   touch-action: manipulation;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard),
-    transform var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state),
+    transform var(--motion-state) var(--ease-state);
 }
 
 .binding-drawer__close:hover {
@@ -3052,9 +3150,9 @@ textarea.field__control {
   text-decoration: none;
   overflow-wrap: anywhere;
   transition:
-    background-color var(--transition-fast) var(--ease-standard),
-    border-color var(--transition-fast) var(--ease-standard),
-    color var(--transition-fast) var(--ease-standard);
+    background-color var(--motion-state) var(--ease-state),
+    border-color var(--motion-state) var(--ease-state),
+    color var(--motion-state) var(--ease-state);
 }
 
 .binding-drawer__link:hover {
@@ -3085,6 +3183,7 @@ textarea.field__control {
 .binding-drawer__label {
   flex: 1 1 auto;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .binding-drawer__count {
@@ -3135,9 +3234,13 @@ textarea.field__control {
   }
 
   .screen,
+  .app-layout__content > .screen,
+  .app-layout__content > .screen::after,
   .card,
   .book,
+  .book--active,
   .chapter,
+  .chapter--active,
   .drafts__card,
   .state,
   .books__form,

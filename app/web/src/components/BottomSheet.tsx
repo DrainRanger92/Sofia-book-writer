@@ -26,14 +26,14 @@ const FOCUSABLE_SELECTOR = [
 function focusableWithin(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter((element) => !element.hasAttribute("hidden"));
+  ).filter((element) => element.closest("[hidden]") === null);
 }
 
 /**
  * Нижняя шторка-диалог: `role="dialog"`, `aria-modal="true"`,
  * `aria-labelledby`, закрытие фоном/кнопкой «Закрыть»/Escape, блокировка
  * прокрутки фона, начальный фокус и возврат фокуса, прокрутка содержимого,
- * safe-area и появление около 220 ms (`--transition-base`). Компонент
+ * safe-area и появление около 220 ms (`--motion-surface`). Компонент
  * презентационный: открытое состояние и действие закрытия задаёт экран.
  */
 export function BottomSheet({
@@ -97,15 +97,19 @@ export function BottomSheet({
       }
       const first = focusable[0]!;
       const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      const insidePanel =
+        active instanceof Node && currentPanel.contains(active);
       if (event.shiftKey) {
         if (
-          document.activeElement === first ||
-          document.activeElement === currentPanel
+          active === first ||
+          active === currentPanel ||
+          !insidePanel
         ) {
           event.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last) {
+      } else if (active === last || !insidePanel) {
         event.preventDefault();
         first.focus();
       }

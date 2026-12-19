@@ -38,6 +38,48 @@ const ruleBody = (css: string, selector: string): string => {
   return rule.body;
 };
 
+// Каскад без reduced-motion: для простого набора классов выбираем правило
+// с animation по специфичности и порядку, как это делает браузер.
+const COMPONENTS_BASE = COMPONENTS.slice(
+  0,
+  COMPONENTS.indexOf("@media (prefers-reduced-motion: reduce)"),
+);
+
+const winningAnimation = (classes: readonly string[]): string => {
+  const classSet = new Set(classes);
+  let winner: { specificity: number; order: number; body: string } | null =
+    null;
+  for (const [order, rule] of cssRules(COMPONENTS_BASE).entries()) {
+    if (!/animation\s*:/u.test(rule.body)) {
+      continue;
+    }
+    for (const selector of selectorsOf(rule)) {
+      const tokens = selector.match(/\.[\w-]+/gu) ?? [];
+      if (tokens.length === 0) {
+        continue;
+      }
+      if (selector.replace(/\.[\w-]+/gu, "").trim() !== "") {
+        continue;
+      }
+      if (!tokens.every((token) => classSet.has(token.slice(1)))) {
+        continue;
+      }
+      const specificity = tokens.length;
+      if (
+        winner === null ||
+        specificity > winner.specificity ||
+        (specificity === winner.specificity && order > winner.order)
+      ) {
+        winner = { specificity, order, body: rule.body };
+      }
+    }
+  }
+  if (!winner) {
+    throw new Error(`Нет animation для ${classes.join(".")}`);
+  }
+  return winner.body;
+};
+
 const parseVars = (block: string): Record<string, string> => {
   const vars: Record<string, string> = {};
   for (const match of block.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/gu)) {
@@ -624,11 +666,17 @@ describe("дизайн-токены", () => {
       ["--text-dim", "--surface", 4.5],
       ["--accent", "--bg", 4.5],
       ["--accent", "--surface", 4.5],
-      ["--accent-text", "--accent", 3],
+      ["--text", "--surface-elevated", 4.5],
+      ["--muted", "--surface-elevated", 4.5],
+      ["--accent", "--surface-elevated", 4.5],
+      ["--accent-text", "--accent", 4.5],
       ["--danger", "--surface", 3],
       ["--success", "--surface", 3],
       ["--warning", "--surface", 3],
+      ["--danger", "--surface-elevated", 4.5],
+      ["--success", "--surface-elevated", 4.5],
       ["--accent", "--accent-soft", 4.5],
+      ["--text", "--accent-soft", 4.5],
       ["--success", "--success-soft", 4.5],
       ["--danger", "--danger-soft", 4.5],
       ["--text", "--success-soft", 4.5],
@@ -837,10 +885,12 @@ describe("переиспользуемые компоненты дизайн-с�
 
   it("оформляет шторку, вкладки, бейджи, поиск, волну и подтверждение из токенов", () => {
     const sheetPanel = ruleBody(COMPONENTS, ".sheet__panel");
-    expect(sheetPanel).toMatch(/animation:\s*sheet-in var\(--transition-base\)/);
+    expect(sheetPanel).toMatch(
+      /animation:\s*sheet-in var\(--motion-surface\) var\(--ease-surface\)/,
+    );
     expect(sheetPanel).toMatch(/border-radius:\s*var\(--radius-xl\)/);
     expect(ruleBody(COMPONENTS, ".sheet__backdrop")).toMatch(
-      /animation:\s*backdrop-in var\(--transition-base\)/,
+      /animation:\s*backdrop-in var\(--motion-surface\) var\(--ease-surface\)/,
     );
     const sheetContent = ruleBody(COMPONENTS, ".sheet__content");
     expect(sheetContent).toMatch(/overflow-y:\s*auto/);
@@ -1542,9 +1592,17 @@ describe("переходы, микро-анимации и reduced-motion", () =
     for (const selector of [
       ".button:active:not(:disabled)",
       ".header__back:active",
+      ".tabs__tab:active:not(:disabled)",
       ".dictation__tab:active:not(:disabled)",
       ".edit__tab:active:not(:disabled)",
+      ".search-field__clear:active:not(:disabled)",
       ".drafts__summary:active",
+      ".export__option:active:not(:has(input:disabled))",
+      ".sheet__close:active:not(:disabled)",
+      ".app-layout__spine:active",
+      ".tma-header__menu:active",
+      ".lamp-toggle:active",
+      ".binding-drawer__close:active",
     ]) {
       expect(componentsReduced, selector).toContain(selector);
     }
@@ -1552,20 +1610,32 @@ describe("переходы, микро-анимации и reduced-motion", () =
 
     for (const selector of [
       ".screen",
+      ".app-layout__content > .screen",
+      ".app-layout__content > .screen::after",
       ".card",
       ".book",
+      ".book--active",
       ".chapter",
+      ".chapter--active",
       ".drafts__card",
       ".state",
       ".books__list",
       ".chapters__list",
       ".drafts__list",
       ".toast",
+      ".sheet__panel",
+      ".sheet__backdrop",
+      ".binding-drawer__panel",
+      ".binding-drawer__backdrop",
+      ".waveform__bar",
+      ".loading__skeleton-line",
+      ".button__spinner",
       ".drafts__details[open] > :not(summary)",
       ".drafts__picker[open] > :not(summary)",
     ]) {
       expect(componentsReduced, selector).toContain(selector);
     }
+    expect(componentsReduced).toMatch(/animation:\s*none/u);
     expect(componentsReduced).toMatch(
       /\.button__spinner,\s*\.loading__skeleton-line\s*\{[^}]*animation:\s*none/su,
     );
@@ -1581,6 +1651,355 @@ describe("переходы, микро-анимации и reduced-motion", () =
     expect(componentsReduced).not.toMatch(
       /\.loading__label\s*\{[^}]*opacity:\s*0\b/u,
     );
+  });
+});
+
+describe("движение дизайн-системы", () => {
+  it("переводит страницы, поднимает активную карточку и использует --motion-state", () => {
+    const css = stripComments(COMPONENTS);
+    expect(css).toMatch(
+      /@keyframes pageTurnIn\s*\{[^}]*from\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateX\(var\(--space-4\)\)[^}]*\}[^}]*to\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*none/su,
+    );
+    expect(css).toMatch(
+      /@keyframes pageTurnOut\s*\{[^}]*from\s*\{[^}]*opacity:\s*1;[^}]*transform:\s*none[^}]*\}[^}]*to\s*\{[^}]*opacity:\s*0;[^}]*transform:\s*translateX\(calc\(var\(--space-4\) \* -1\)\)/su,
+    );
+    expect(css).toMatch(
+      /@keyframes bookRise\s*\{[^}]*from\s*\{[^}]*transform:\s*translateY\(var\(--space-2\)\)\s*scale\(var\(--motion-press-scale\)\)[^}]*\}[^}]*to\s*\{[^}]*transform:\s*none/su,
+    );
+
+    // Вход экрана и уход листа — живые правила: у уходящего листа есть
+    // подложка `::after` с pageTurnOut, а не мёртвый класс `.screen--leaving`.
+    expect(ruleBody(COMPONENTS, ".app-layout__content > .screen")).toMatch(
+      /animation:\s*pageTurnIn var\(--motion-page-in\) var\(--ease-surface\)/u,
+    );
+    const pageTurnOutRule = ruleBody(
+      COMPONENTS,
+      ".app-layout__content > .screen::after",
+    );
+    expect(pageTurnOutRule).toMatch(/content:\s*""/u);
+    expect(pageTurnOutRule).toMatch(/pointer-events:\s*none/u);
+    expect(pageTurnOutRule).toMatch(
+      /animation:\s*pageTurnOut var\(--motion-page-out\) var\(--ease-surface\)/u,
+    );
+    expect(css).not.toMatch(/\.screen--leaving\b/u);
+
+    // Каскад: активная карточка получает bookRise после общей группы enter-up.
+    expect(winningAnimation(["book", "book--active"])).toMatch(
+      /animation:\s*bookRise var\(--motion-book-rise\) var\(--ease-surface\)/u,
+    );
+    expect(winningAnimation(["chapter", "chapter--active"])).toMatch(
+      /animation:\s*bookRise var\(--motion-book-rise\) var\(--ease-surface\)/u,
+    );
+    expect(winningAnimation(["book"])).toMatch(
+      /animation:\s*enter-up var\(--transition-base\)/u,
+    );
+    expect(winningAnimation(["chapter"])).toMatch(
+      /animation:\s*enter-up var\(--transition-base\)/u,
+    );
+
+    // Смена состояний и отклик нажатия — 150 ms из --motion-state.
+    for (const selector of [
+      ".button",
+      ".field__control",
+      ".header__back",
+      ".tabs__tab",
+      ".dictation__tab",
+      ".edit__tab",
+      ".drafts__summary",
+      ".search-field__clear",
+      ".chapter-view__paragraph",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), `${selector}: transition`).toMatch(
+        /transition:[\s\S]*var\(--motion-state\)/u,
+      );
+    }
+
+    // Появление меню — 220 ms из --motion-surface (шторка проверяется в
+    // «оформляет шторку...», меню-переплёт — в BindingDrawer.test.tsx).
+    expect(ruleBody(COMPONENTS, ".binding-drawer__backdrop")).toMatch(
+      /animation:\s*backdrop-in var\(--motion-surface\) var\(--ease-surface\)/u,
+    );
+
+    // Только CSS: без JS-задержек и скрытия контента во время эффектов.
+    expect(css).not.toMatch(/animation-delay\s*:/u);
+    expect(css).not.toMatch(/visibility:\s*hidden/u);
+    expect(css).not.toMatch(/@import|url\(|https?:/iu);
+  });
+
+  it("не перекрывает экран подложкой перехода, когда анимация отключена", () => {
+    const pageSheet = ".app-layout__content > .screen::after";
+
+    // reduced-motion выключает pageTurnOut: в components.css подложка стоит в
+    // группе с `animation: none`, а global.css гасит анимации универсально.
+    const componentsReducedStart = COMPONENTS.indexOf(
+      "@media (prefers-reduced-motion: reduce)",
+    );
+    expect(componentsReducedStart).toBeGreaterThan(-1);
+    const reducedRules = cssRules(COMPONENTS.slice(componentsReducedStart));
+    expect(
+      reducedRules.some(
+        (rule) =>
+          selectorsOf(rule).includes(pageSheet) &&
+          /animation:\s*none/u.test(rule.body),
+      ),
+      "components.css: reduced-motion должен отключать анимацию подложки",
+    ).toBe(true);
+    const globalReducedStart = GLOBAL.indexOf(
+      "@media (prefers-reduced-motion: reduce)",
+    );
+    expect(globalReducedStart).toBeGreaterThan(-1);
+    expect(stripComments(GLOBAL.slice(globalReducedStart))).toMatch(
+      /\*\s*,\s*\*\s*::before\s*,\s*\*\s*::after\s*\{[^}]*animation:\s*none\s*!important/su,
+    );
+
+    // Без анимации видимость подложки задают только базовые правила: при
+    // непрозрачном фоне `--bg` она прозрачна (`opacity: 0`), поэтому содержимое
+    // `.screen` не остаётся закрытым пустым фоном.
+    const baseRules = cssRules(COMPONENTS_BASE).filter((rule) =>
+      selectorsOf(rule).includes(pageSheet),
+    );
+    expect(baseRules.length).toBeGreaterThan(0);
+    expect(ruleBody(COMPONENTS_BASE, pageSheet)).toMatch(
+      /background:\s*var\(--bg\)/u,
+    );
+    const baseOpacities = baseRules.flatMap((rule) =>
+      [...rule.body.matchAll(/opacity\s*:\s*([^;]+);/gu)].map((match) =>
+        match[1]?.trim(),
+      ),
+    );
+    expect(baseOpacities).toEqual(["0"]);
+    // И reduced-motion не поднимает прозрачность подложки обратно.
+    expect(
+      reducedRules
+        .filter((rule) => selectorsOf(rule).includes(pageSheet))
+        .map((rule) => rule.body)
+        .join("\n"),
+    ).not.toMatch(/opacity\s*:/u);
+  });
+});
+
+describe("доступность и мобильные контракты 320–430 px", () => {
+  it("держит фокусное кольцо контрастным на поверхностях обеих мод", () => {
+    for (const theme of THEMES) {
+      expect(theme.vars["--focus-ring"]).toContain(
+        theme.vars["--accent"] ?? "",
+      );
+      expect(theme.vars["--focus-ring-offset"]).toBeDefined();
+      expect(theme.vars["--focus-ring-shadow"]).toBeDefined();
+      for (const surface of ["--bg", "--surface", "--surface-elevated"]) {
+        const ratio = contrastRatio(
+          theme.vars["--accent"] ?? "",
+          theme.vars[surface] ?? "",
+          theme.vars["--surface"],
+        );
+        expect(
+          ratio,
+          `${theme.name}: фокусное кольцо на ${surface} = ${ratio.toFixed(2)}:1`,
+        ).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  it("даёт видимый фокус всем интерактивным элементам и шторкам в обеих модах", () => {
+    for (const selector of [
+      ".button:focus-visible",
+      ".field__control:focus-visible",
+      ".header__back:focus-visible",
+      ".sheet__close:focus-visible",
+      ".sheet__panel:focus-visible",
+      ".tabs__tab:focus-visible",
+      ".search-field__input:focus-visible",
+      ".search-field__clear:focus-visible",
+      ".dictation__tab:focus-visible",
+      ".edit__tab:focus-visible",
+      ".drafts__summary:focus-visible",
+      ".drafts__option:focus-within",
+      ".export__option:focus-within",
+      ".chapter-view__paragraph:focus-visible",
+      ".chapter-view__all:focus-visible",
+      ".app-layout__spine:focus-visible",
+      ".tma-header__menu:focus-visible",
+      ".lamp-toggle:focus-visible",
+      ".binding-drawer__panel:focus-visible",
+      ".binding-drawer__close:focus-visible",
+      ".binding-drawer__link:focus-visible",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), selector).toMatch(
+        /outline:\s*var\(--focus-ring\)/,
+      );
+    }
+    expect(ruleBody(COMPONENTS, ".binding-drawer__link:focus-visible")).toMatch(
+      /box-shadow:\s*var\(--focus-ring-shadow\)/,
+    );
+  });
+
+  it("держит зоны интерактивных элементов и кнопок закрытия ≥44×44 px", () => {
+    for (const selector of [
+      ".button",
+      ".header__back",
+      ".toast__close",
+      ".sheet__close",
+      ".search-field__clear",
+      ".drafts__summary",
+      ".drafts__option",
+      ".export__option",
+      ".binding-drawer__close",
+      ".binding-drawer__link",
+      ".app-layout__spine",
+      ".tma-header__menu",
+      ".lamp-toggle",
+      ".chapter-view__all",
+      ".chapter-view__paragraph",
+    ]) {
+      const body = ruleBody(COMPONENTS, selector);
+      expect(body, `${selector}: min-width`).toMatch(
+        /min-width:\s*var\(--tap-min\)/,
+      );
+      expect(body, `${selector}: min-height`).toMatch(
+        /min-height:\s*var\(--tap-min\)/,
+      );
+    }
+    for (const selector of [
+      ".field__control",
+      ".search-field__input",
+      ".tabs__tab",
+      ".dictation__tab",
+      ".edit__tab",
+    ]) {
+      const body = ruleBody(COMPONENTS, selector);
+      expect(body, `${selector}: min-height`).toMatch(
+        /min-height:\s*var\(--tap-min\)/,
+      );
+      expect(body, `${selector}: ширина не обнуляется`).toMatch(
+        /min-width:\s*(?:var\(--tap-min\)|0)/,
+      );
+    }
+  });
+
+  it("не допускает горизонтального переполнения и обрезанных подписей на 320–430 px", () => {
+    const css = stripComments(COMPONENTS);
+    expect(css).not.toMatch(/text-overflow\s*:/u);
+    expect(css).not.toMatch(/white-space:\s*nowrap/u);
+
+    for (const selector of [
+      ".screen__body",
+      ".screen > *",
+      ".header",
+      ".header__titles",
+      ".header__action",
+      ".book",
+      ".book__head",
+      ".book__title",
+      ".chapter",
+      ".chapter__head",
+      ".chapter__title",
+      ".chapter-view",
+      ".chapter-view__head",
+      ".toc",
+      ".toc__book-head",
+      ".toc__book-main",
+      ".toc__form",
+      ".dictation__panel",
+      ".dictation__recorder",
+      ".edit__panel",
+      ".edit-preview",
+      ".edit-preview__fragment",
+      ".export",
+      ".export__group",
+      ".drafts",
+      ".drafts__card",
+      ".drafts__head",
+      ".drafts__title-row",
+      ".drafts__sheet",
+      ".sheet__header",
+      ".sheet__title",
+      ".sheet__content",
+      ".toast__message",
+      ".binding-drawer__header",
+      ".binding-drawer__title",
+      ".binding-drawer__label",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), `${selector}: min-width`).toMatch(
+        /min-width:\s*0/,
+      );
+    }
+
+    for (const selector of [
+      ".book__actions",
+      ".chapter__actions",
+      ".chapter-view__top",
+      ".chapter-view__actions",
+      ".dictation__actions",
+      ".drafts__actions",
+      ".drafts__head",
+      ".drafts__title-row",
+      ".drafts__variants",
+      ".drafts__rename-actions",
+      ".drafts__sheet-actions",
+      ".inline-confirm__actions",
+      ".toc__book-head",
+      ".toc__form-actions",
+      ".edit-preview__actions",
+    ]) {
+      expect(ruleBody(COMPONENTS, selector), `${selector}: flex-wrap`).toMatch(
+        /flex-wrap:\s*wrap/,
+      );
+    }
+
+    for (const selector of [
+      ".header__title",
+      ".header__subtitle",
+      ".header__action > .button",
+      ".book__badge",
+      ".book__title",
+      ".chapter__badge",
+      ".chapter__title",
+      ".chapter__meta",
+      ".chapters__total",
+      ".chapter-view__title",
+      ".dictation__progress-label",
+      ".dictation__result-meta",
+      ".drafts__searching",
+      ".drafts__title",
+      ".drafts__sheet-title",
+      ".binding-drawer__title",
+      ".binding-drawer__label",
+      ".lamp-toggle__label",
+      ".sheet__title",
+      ".field__control",
+    ]) {
+      expect(
+        ruleBody(COMPONENTS, selector),
+        `${selector}: overflow-wrap`,
+      ).toMatch(/overflow-wrap:\s*anywhere/);
+    }
+
+    // Safe-area учитывается у экранов, шапок, шторки и меню.
+    for (const selector of [
+      ".screen",
+      ".binding-drawer__panel",
+    ]) {
+      const body = ruleBody(COMPONENTS, selector);
+      for (const edge of ["top", "bottom", "left", "right"]) {
+        expect(body, `${selector}: safe-${edge}`).toContain(
+          `var(--safe-${edge})`,
+        );
+      }
+    }
+    for (const selector of [".tma-header", ".sheet__header"]) {
+      const body = ruleBody(COMPONENTS, selector);
+      for (const edge of ["top", "left", "right"]) {
+        expect(body, `${selector}: safe-${edge}`).toContain(
+          `var(--safe-${edge})`,
+        );
+      }
+    }
+    const sheetContent = ruleBody(COMPONENTS, ".sheet__content");
+    for (const edge of ["bottom", "left", "right"]) {
+      expect(sheetContent, `sheet__content: safe-${edge}`).toContain(
+        `var(--safe-${edge})`,
+      );
+    }
   });
 });
 

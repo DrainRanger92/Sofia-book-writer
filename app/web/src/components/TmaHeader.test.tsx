@@ -86,8 +86,33 @@ describe("TmaHeader: шапка TMA", () => {
       /outline:\s*var\(--focus-ring\)/u,
     );
     expect(rule(".tma-header")).toContain("var(--safe-top)");
+    expect(rule(".tma-header__book")).toMatch(/min-width:\s*0/u);
     expect(rule(".tma-header__book")).toMatch(/overflow-wrap:\s*anywhere/u);
     expect(rule(".lamp-toggle")).toMatch(/min-width:\s*var\(--tap-min\)/u);
     expect(rule(".lamp-toggle")).toMatch(/min-height:\s*var\(--tap-min\)/u);
+    expect(rule(".lamp-toggle:focus-visible")).toMatch(
+      /outline:\s*var\(--focus-ring\)/u,
+    );
+    expect(rule(".lamp-toggle__label")).toMatch(
+      /overflow-wrap:\s*anywhere/u,
+    );
+  });
+
+  it("переносит длинное название книги, не обрезая его", () => {
+    const longTitle =
+      "Очень длинное название книги, которое должно переноситься на 320 px без обрезки";
+    render(
+      <LampProvider>
+        <TmaHeader
+          bookTitle={longTitle}
+          menuOpen={false}
+          onOpenMenu={() => undefined}
+        />
+      </LampProvider>,
+    );
+    const title = screen.getByText(longTitle);
+    expect(title).toHaveClass("tma-header__book");
+    expect(title).toHaveTextContent(longTitle);
+    expect(rule(".tma-header")).not.toMatch(/overflow:\s*hidden/u);
   });
 });

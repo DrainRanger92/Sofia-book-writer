@@ -383,6 +383,27 @@ function SheetHarness(): ReactNode {
   );
 }
 
+function SheetWithHiddenHarness(): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button type="button" onClick={() => setOpen(true)}>
+        Открыть шторку со скрытой панелью
+      </button>
+      <BottomSheet
+        open={open}
+        title="Шторка со скрытыми вкладками"
+        onClose={() => setOpen(false)}
+      >
+        <button type="button">Видимое действие</button>
+        <div hidden>
+          <button type="button">Скрытое действие</button>
+        </div>
+      </BottomSheet>
+    </div>
+  );
+}
+
 function TabsHarness(): ReactNode {
   const [value, setValue] = useState("voice");
   return (
@@ -505,6 +526,24 @@ describe("переиспользуемые компоненты", () => {
     expect(bodyOverflow()).toBe("hidden");
     first.unmount();
     expect(bodyOverflow()).toBe("");
+  });
+
+  it("BottomSheet удерживает фокус, пропуская скрытые панели вкладок", async () => {
+    render(<SheetWithHiddenHarness />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Открыть шторку со скрытой панелью" }),
+    );
+    const close = screen.getByRole("button", { name: "Закрыть" });
+    const visible = screen.getByRole("button", { name: "Видимое действие" });
+    expect(close).toHaveFocus();
+
+    // Скрытая кнопка в конце DOM не должна становиться последней точкой
+    // фокус-ловушки: Shift+Tab с первой кнопки ведёт на видимое действие.
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(visible).toHaveFocus();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(close).toHaveFocus();
   });
 
   it("Tabs связывает вкладки и панели, оставляя неактивную панель в DOM с hidden", async () => {
@@ -719,13 +758,15 @@ describe("переиспользуемые компоненты", () => {
 describe("стили переиспользуемых компонентов", () => {
   it("оформляет нижнюю шторку с прокруткой, safe-area и появлением ~220 ms", () => {
     const panel = rule(".sheet__panel");
-    expect(panel).toMatch(/animation:\s*sheet-in var\(--transition-base\)/u);
+    expect(panel).toMatch(
+      /animation:\s*sheet-in var\(--motion-surface\) var\(--ease-surface\)/u,
+    );
     expect(panel).toMatch(/max-height:\s*var\(--sheet-max-height\)/u);
     expect(panel).toMatch(/border-radius:\s*var\(--radius-xl\)/u);
     expect(rule(".sheet")).toMatch(/z-index:\s*var\(--z-sheet\)/u);
     expect(rule(".sheet__backdrop")).toMatch(/background:\s*var\(--backdrop\)/u);
     expect(rule(".sheet__backdrop")).toMatch(
-      /animation:\s*backdrop-in var\(--transition-base\)/u,
+      /animation:\s*backdrop-in var\(--motion-surface\) var\(--ease-surface\)/u,
     );
     const content = rule(".sheet__content");
     expect(content).toMatch(/overflow-y:\s*auto/u);

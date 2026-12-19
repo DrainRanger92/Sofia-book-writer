@@ -30,6 +30,7 @@ interface DrawerHarnessProps {
   initialPath?: string;
   activeChapterId?: string | null;
   draftsCount?: number | null;
+  withReturnFocus?: boolean;
 }
 
 function DrawerHarness({
@@ -37,6 +38,7 @@ function DrawerHarness({
   initialPath = "/books",
   activeChapterId = CHAPTER_ID,
   draftsCount = 2,
+  withReturnFocus = true,
 }: DrawerHarnessProps): ReactNode {
   const [open, setOpen] = useState(initialOpen);
   const menuRef = useRef<HTMLButtonElement | null>(null);
@@ -59,7 +61,7 @@ function DrawerHarness({
         }}
         activeChapterId={activeChapterId}
         draftsCount={draftsCount}
-        returnFocusRef={menuRef}
+        returnFocusRef={withReturnFocus ? menuRef : undefined}
       />
     </MemoryRouter>
   );
@@ -183,6 +185,18 @@ describe("BindingDrawer: меню-переплёт", () => {
     expect(document.activeElement).toBe(last);
   });
 
+  it("возвращает фокус на элемент, открывший меню, даже без returnFocusRef", async () => {
+    const user = userEvent.setup();
+    render(<DrawerHarness withReturnFocus={false} />);
+    const trigger = screen.getByRole("button", { name: "Меню" });
+    await user.click(trigger);
+    expect(drawer()).toBeInTheDocument();
+    expect(drawer().contains(document.activeElement)).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
   it("задаёт зоны ≥44×44 px для «корешка», кнопки закрытия и разделов", () => {
     for (const selector of [
       ".app-layout__spine",
@@ -201,5 +215,22 @@ describe("BindingDrawer: меню-переплёт", () => {
     );
     expect(rule(".binding-drawer__panel")).toContain("var(--safe-left)");
     expect(rule(".binding-drawer__panel")).toContain("var(--safe-top)");
+    expect(rule(".binding-drawer__panel")).toMatch(
+      /animation:\s*drawer-in var\(--motion-surface\)/u,
+    );
+    expect(rule(".binding-drawer__title")).toMatch(
+      /overflow-wrap:\s*anywhere/u,
+    );
+    expect(rule(".binding-drawer__title")).toMatch(/min-width:\s*0/u);
+    expect(rule(".binding-drawer__label")).toMatch(
+      /overflow-wrap:\s*anywhere/u,
+    );
+    const reduced = COMPONENTS_CSS.slice(
+      COMPONENTS_CSS.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
+    expect(reduced).toContain(".binding-drawer__panel");
+    expect(reduced).toContain(".binding-drawer__backdrop");
+    expect(reduced).toMatch(/animation:\s*none/u);
+    expect(reduced).toMatch(/transform:\s*none/u);
   });
 });

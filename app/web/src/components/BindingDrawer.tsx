@@ -31,7 +31,7 @@ const FOCUSABLE_SELECTOR = [
 function focusableWithin(container: HTMLElement): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-  ).filter((element) => !element.hasAttribute("hidden"));
+  ).filter((element) => element.closest("[hidden]") === null);
 }
 
 /** Раздел меню, соответствующий текущему маршруту. */
@@ -88,6 +88,10 @@ export function BindingDrawer({
     if (!open) {
       return;
     }
+    const previousFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     const panel = panelRef.current;
     if (panel) {
       const initial = focusableWithin(panel)[0] ?? panel;
@@ -133,7 +137,7 @@ export function BindingDrawer({
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
-      const target = returnFocusRef?.current;
+      const target = returnFocusRef?.current ?? previousFocus;
       if (target?.isConnected) {
         target.focus();
       }
