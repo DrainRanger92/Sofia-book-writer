@@ -1305,32 +1305,65 @@ describe("вёрстка экранов «Черновики», «Правка»
 
   it("оформляет формы, варианты и квитанцию экспорта", () => {
     expect(ruleBody(COMPONENTS, ".export")).toMatch(/min-width:\s*0/);
+    expect(ruleBody(COMPONENTS, ".export")).toMatch(
+      /font-family:\s*var\(--font-body\)/,
+    );
+    const select = ruleBody(COMPONENTS, ".export__select");
+    expect(select).toMatch(/width:\s*100%/);
+    expect(select).toMatch(/min-width:\s*0/);
     const group = ruleBody(COMPONENTS, ".export__group");
     expect(group).toMatch(/border-radius:\s*var\(--radius-lg\)/);
     expect(group).toMatch(/background:\s*var\(--surface\)/);
     expect(group).toMatch(/box-shadow:\s*var\(--shadow-sm\)/);
     expect(group).toMatch(/min-width:\s*0/);
     expect(group).toMatch(/overflow-wrap:\s*anywhere/);
+    const legend = ruleBody(COMPONENTS, ".export__legend");
+    expect(legend).toMatch(/font-family:\s*var\(--font-display\)/);
+    expect(legend).toMatch(/font-size:\s*var\(--font-size-title-md\)/);
     expect(ruleBody(COMPONENTS, ".export__summary")).toMatch(
       /overflow-wrap:\s*anywhere/,
     );
 
     const options = ruleBody(COMPONENTS, ".export__options");
-    expect(options).toMatch(/flex-wrap:\s*wrap/);
+    expect(options).toMatch(/display:\s*grid/);
+    expect(options).toMatch(
+      /grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/,
+    );
     expect(options).toMatch(/min-width:\s*0/);
     const option = ruleBody(COMPONENTS, ".export__option");
     expect(option).toMatch(/min-height:\s*var\(--tap-min\)/);
+    expect(option).toMatch(/min-width:\s*var\(--tap-min\)/);
+    expect(option).toMatch(/font-family:\s*var\(--font-body\)/);
     expect(option).toMatch(/overflow-wrap:\s*anywhere/);
     expect(ruleBody(COMPONENTS, ".export__option:focus-within")).toMatch(
       /outline:\s*var\(--focus-ring\)/,
     );
+    const active = ruleBody(COMPONENTS, ".export__option--active");
+    expect(active).toMatch(/border-color:\s*var\(--accent\)/);
+    expect(active).toMatch(/background:\s*var\(--accent-soft\)/);
     const checked = ruleBody(COMPONENTS, ".export__option:has(input:checked)");
     expect(checked).toMatch(/border-color:\s*var\(--accent\)/);
     expect(checked).toMatch(/background:\s*var\(--accent-soft\)/);
+    expect(ruleBody(COMPONENTS, ".export__preview")).toMatch(
+      /border-radius:\s*var\(--radius\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".export__preview")).toMatch(
+      /background:\s*var\(--surface-muted\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".export__preview")).toMatch(
+      /font-family:\s*var\(--font-body\)/,
+    );
+    expect(ruleBody(COMPONENTS, ".export__preview")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+    const previewName = ruleBody(COMPONENTS, ".export__preview-name");
+    expect(previewName).toMatch(/font-family:\s*var\(--font-display\)/);
+    expect(previewName).toMatch(/overflow-wrap:\s*anywhere/);
 
     const result = ruleBody(COMPONENTS, ".export__result");
     expect(result).toMatch(/border-radius:\s*var\(--radius-lg\)/);
     expect(result).toMatch(/box-shadow:\s*var\(--shadow-md\)/);
+    expect(result).toMatch(/font-family:\s*var\(--font-body\)/);
     expect(result).toMatch(/overflow-wrap:\s*anywhere/);
     expect(ruleBody(COMPONENTS, ".export__result--sent")).toMatch(
       /border-color:\s*var\(--success\)/,
@@ -1341,9 +1374,13 @@ describe("вёрстка экранов «Черновики», «Правка»
     expect(ruleBody(COMPONENTS, ".export__result--empty")).toMatch(
       /border-style:\s*dashed/,
     );
+    expect(ruleBody(COMPONENTS, ".export__result-title")).toMatch(
+      /font-family:\s*var\(--font-display\)/,
+    );
     const file = ruleBody(COMPONENTS, ".export__result-file");
     expect(file).toMatch(/border-radius:\s*var\(--radius-sm\)/);
     expect(file).toMatch(/background:\s*var\(--surface-muted\)/);
+    expect(file).toMatch(/font-family:\s*var\(--font-body\)/);
     expect(file).toMatch(/overflow-wrap:\s*anywhere/);
     expect(ruleBody(COMPONENTS, ".export__result-text")).toMatch(
       /overflow-wrap:\s*anywhere/,
@@ -1380,6 +1417,10 @@ describe("вёрстка экранов «Черновики», «Правка»
       ".edit-preview__meta",
       ".edit-preview__fragment-text",
       ".export__summary",
+      ".export__legend",
+      ".export__option-text",
+      ".export__preview",
+      ".export__preview-name",
       ".export__result",
       ".export__result-file",
       ".export__result-text",

@@ -1,5 +1,6 @@
 /**
- * Экран «Экспорт» (specs/003-tma/plan.md §5.1, US-5, T-016).
+ * Экран «Экспорт» (specs/003-tma/plan.md §5.1, US-5, T-016;
+ * specs/009-tma-prototype-redesign/plan.md §7.6, 009/T-015).
  *
  * Экран собирает файл через `POST /api/export` и не скачивает его: сервер
  * сам отправляет Markdown/DOCX в личный чат автора (ADR-025), а TMA получает
@@ -12,6 +13,13 @@
  * выбирает книгу. Открытие из экрана «Глава» (`/export?bookId=…&chapterId=…`)
  * предвыбирает книгу, главу и вариант «глава»; чужая или исчезнувшая цель не
  * подставляется и объясняется сообщением «Не найдено.».
+ *
+ * Область («вся книга»/«глава») и формат — карточки-сегменты с явным активным
+ * состоянием; под ними показывается предпросмотр имени файла «Будет отправлен:
+ * …» (имя книги или главы и расширение выбранного формата), пока формат не
+ * выбран — только название цели. Оформление — в терминах токенов дизайн-системы
+ * (шрифты `--font-display`/`--font-body`, зоны ≥44 px, 320–430 px без
+ * горизонтальной прокрутки), каркас — `AppLayout` и `Header` с возвратом.
  *
  * Экспорт ничего не меняет: экран не вызывает `activate`, не пишет структуру в
  * кэш и не трогает текст главы. Формат выбирается явно (по умолчанию не
@@ -65,6 +73,13 @@ const PRESELECT_NOT_FOUND_MESSAGE =
 const PICK_BOOK_MESSAGE = "Выберите книгу.";
 const PICK_CHAPTER_MESSAGE = "Выберите главу.";
 const SENT_MESSAGE = "Файл отправлен в чат бота";
+const PREVIEW_LABEL = "Предпросмотр файла";
+
+/** Расширение файла в предпросмотре имени: совпадает с рендерерами сервера. */
+const FORMAT_EXTENSION: Readonly<Record<ExportFormat, string>> = {
+  markdown: "md",
+  docx: "docx",
+};
 
 /** Параметры ссылки из экрана «Глава»: ids проверяются до запросов. */
 interface Preselection {
@@ -198,6 +213,28 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
     picked !== null ? picked.chapterId : (preselectChapter?.id ?? null);
   const scope: ExportScope =
     picked !== null ? picked.scope : preselectChapter !== null ? "chapter" : "book";
+  // Цель предпросмотра: книга или выбранная глава, чьё название попадёт в имя
+  // файла. Пока формат не выбран, показываем только цель — без расширения.
+  const selectedChapter =
+    selectedChapterId === null
+      ? null
+      : (structure?.chapters.find(
+          (chapter) => chapter.id === selectedChapterId,
+        ) ?? null);
+  const previewTargetTitle =
+    scope === "book"
+      ? (selectedBook?.title ?? null)
+      : (selectedChapter?.title ?? null);
+  const previewFileName =
+    previewTargetTitle !== null && format !== null
+      ? `${previewTargetTitle}.${FORMAT_EXTENSION[format]}`
+      : null;
+  const previewText =
+    previewFileName !== null
+      ? `Будет отправлен: ${previewFileName}`
+      : previewTargetTitle !== null
+        ? `Будет отправлен: ${previewTargetTitle}`
+        : "Будет отправлен: выберите цель";
   // Экспорт возможен, когда книги загрузились и структура выбранной книги уже
   // известна: без глав нельзя проверить цель «глава» и показать формат.
   const ready = selectedBookId !== null && structure !== undefined;
@@ -375,7 +412,7 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
             </label>
             <select
               id="export-book"
-              className="field__control"
+              className="field__control export__select"
               value={selectedBookId ?? ""}
               onChange={handleBookChange}
               disabled={pending}
@@ -421,14 +458,20 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
           {selectedBookId !== null && structure !== undefined ? (
             <>
               <fieldset className="export__group" disabled={pending}>
-                <legend className="field__label">Что экспортировать</legend>
+                <legend className="export__legend">Что экспортировать</legend>
                 <p className="export__summary">
                   {`Глав: ${structure.chapters.length} · Всего: ${wordsLabel(
                     structure.totalWords,
                   )}`}
                 </p>
                 <div className="export__options">
-                  <label className="export__option">
+                  <label
+                    className={
+                      scope === "book"
+                        ? "export__option export__option--active"
+                        : "export__option"
+                    }
+                  >
                     <input
                       type="radio"
                       name="export-scope"
@@ -438,9 +481,15 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
                         handleScopeChange("book");
                       }}
                     />
-                    <span>Вся книга</span>
+                    <span className="export__option-text">Вся книга</span>
                   </label>
-                  <label className="export__option">
+                  <label
+                    className={
+                      scope === "chapter"
+                        ? "export__option export__option--active"
+                        : "export__option"
+                    }
+                  >
                     <input
                       type="radio"
                       name="export-scope"
@@ -451,7 +500,7 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
                         handleScopeChange("chapter");
                       }}
                     />
-                    <span>Глава</span>
+                    <span className="export__option-text">Глава</span>
                   </label>
                 </div>
 
@@ -468,7 +517,7 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
                     </label>
                     <select
                       id="export-chapter"
-                      className="field__control"
+                      className="field__control export__select"
                       value={selectedChapterId ?? ""}
                       onChange={handleChapterChange}
                       disabled={pending || scope !== "chapter"}
@@ -494,10 +543,17 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
               </fieldset>
 
               <fieldset className="export__group" disabled={pending}>
-                <legend className="field__label">Формат</legend>
+                <legend className="export__legend">Формат</legend>
                 <div className="export__options">
                   {EXPORT_FORMAT_OPTIONS.map((option) => (
-                    <label className="export__option" key={option.value}>
+                    <label
+                      className={
+                        format === option.value
+                          ? "export__option export__option--active"
+                          : "export__option"
+                      }
+                      key={option.value}
+                    >
                       <input
                         type="radio"
                         name="export-format"
@@ -507,11 +563,18 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
                           handleFormatChange(option.value);
                         }}
                       />
-                      <span>{option.label}</span>
+                      <span className="export__option-text">
+                        {option.label}
+                      </span>
                     </label>
                   ))}
                 </div>
               </fieldset>
+
+              <div className="export__preview" aria-live="polite">
+                <p className="export__preview-label">{PREVIEW_LABEL}</p>
+                <p className="export__preview-name">{previewText}</p>
+              </div>
             </>
           ) : null}
 

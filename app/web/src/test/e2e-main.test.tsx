@@ -316,7 +316,7 @@ describe("e2e TMA: основной путь автора через шесть 
     await user.click(await screen.findByRole("radio", { name: "Markdown" }));
     await user.click(screen.getByRole("button", { name: "Отправить файл в чат" }));
     expect(await screen.findByText("Файл отправлен в чат бота")).toBeInTheDocument();
-    expect(screen.getByText(/\.md$/u)).toBeInTheDocument();
+    expect(document.querySelector(".export__result-file")?.textContent).toMatch(/\.md$/u);
 
     expect(f.messaging.documents).toHaveLength(1);
     const markdown = f.messaging.documents[0];
@@ -333,7 +333,7 @@ describe("e2e TMA: основной путь автора через шесть 
     await waitFor(() => {
       expect(f.messaging.documents).toHaveLength(2);
     });
-    expect(screen.getByText(/\.docx$/u)).toBeInTheDocument();
+    expect(document.querySelector(".export__result-file")?.textContent).toMatch(/\.docx$/u);
     const docx = f.messaging.documents[1];
     expect(docx?.chatId).toBe(ALICE_TELEGRAM_ID);
     expect(docx?.document.mimeType).toBe(DOCX_MIME_TYPE);

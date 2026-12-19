@@ -1934,10 +1934,20 @@ textarea.field__control {
   flex-direction: column;
   gap: var(--space-4);
   min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-body);
+  overflow-wrap: anywhere;
 }
 
 .export__field {
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.export__select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .export__group {
@@ -1946,7 +1956,7 @@ textarea.field__control {
   gap: var(--space-3);
   min-width: 0;
   margin: 0;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -1962,52 +1972,62 @@ textarea.field__control {
   box-shadow: var(--shadow-md);
 }
 
-.export__group > legend {
+.export__group > legend,
+.export__legend {
   padding: 0 var(--space-1);
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--font-size-title-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
 }
 
 .export__summary {
   margin: 0;
   color: var(--muted);
-  font-size: var(--font-size-sm);
+  font-family: var(--font-body);
+  font-size: var(--font-size-body-md);
   font-weight: var(--font-weight-medium);
-  line-height: var(--line-height);
+  line-height: var(--line-height-body-md);
   overflow-wrap: anywhere;
 }
 
 .export__options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2);
   min-width: 0;
 }
 
 .export__option {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  flex: 1 1 auto;
   gap: var(--space-2);
-  min-width: 0;
+  min-width: var(--tap-min);
   min-height: var(--tap-min);
-  padding: 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
   color: var(--text);
-  font-size: var(--font-size-md);
-  line-height: var(--line-height);
+  font-family: var(--font-body);
+  font-size: var(--font-size-body-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
   overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
   transition:
     border-color var(--transition-fast) var(--ease-standard),
     background-color var(--transition-fast) var(--ease-standard),
-    box-shadow var(--transition-fast) var(--ease-standard);
+    box-shadow var(--transition-fast) var(--ease-standard),
+    transform var(--transition-fast) var(--ease-standard);
 }
 
 .export__option:hover:not(:has(input:disabled)) {
   border-color: var(--border-strong);
-  background: var(--surface-muted);
+  background: var(--surface-elevated);
 }
 
 .export__option:focus-within {
@@ -2016,9 +2036,18 @@ textarea.field__control {
   box-shadow: var(--focus-ring-shadow);
 }
 
+.export__option--active,
 .export__option:has(input:checked) {
   border-color: var(--accent);
   background: var(--accent-soft);
+  color: var(--text);
+  box-shadow:
+    inset 0 0 0 1px var(--accent),
+    var(--shadow-sm);
+}
+
+.export__option:active:not(:has(input:disabled)) {
+  transform: scale(var(--motion-press-scale));
 }
 
 .export__option:has(input:disabled) {
@@ -2034,6 +2063,48 @@ textarea.field__control {
   accent-color: var(--accent);
 }
 
+.export__option-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.export__preview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  box-shadow: var(--shadow-sm);
+  font-family: var(--font-body);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.export__preview-label {
+  margin: 0;
+  color: var(--muted);
+  font-family: var(--font-body);
+  font-size: var(--font-size-label-md);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-label-md);
+  line-height: var(--line-height-label-md);
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.export__preview-name {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--font-size-title-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-tight);
+  overflow-wrap: anywhere;
+}
+
 .export__result {
   display: flex;
   flex-direction: column;
@@ -2044,6 +2115,7 @@ textarea.field__control {
   border-radius: var(--radius-lg);
   background: var(--surface-elevated);
   box-shadow: var(--shadow-md);
+  font-family: var(--font-body);
   overflow-wrap: anywhere;
 }
 
@@ -2061,7 +2133,8 @@ textarea.field__control {
 .export__result-title {
   margin: 0;
   color: var(--text);
-  font-size: var(--font-size-md);
+  font-family: var(--font-display);
+  font-size: var(--font-size-title-md);
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-tight);
   overflow-wrap: anywhere;
@@ -2069,11 +2142,11 @@ textarea.field__control {
 
 .export__result-file {
   margin: 0;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--surface-muted);
   color: var(--text);
-  font-family: monospace;
+  font-family: var(--font-body);
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-semibold);
   overflow-wrap: anywhere;
@@ -2082,6 +2155,7 @@ textarea.field__control {
 .export__result-text {
   margin: 0;
   color: var(--muted);
+  font-family: var(--font-body);
   line-height: var(--line-height);
   overflow-wrap: anywhere;
 }
@@ -3049,6 +3123,7 @@ textarea.field__control {
   .dictation__tab:active:not(:disabled),
   .edit__tab:active:not(:disabled),
   .drafts__summary:active,
+  .export__option:active:not(:has(input:disabled)),
   .sheet__close:active:not(:disabled),
   .tabs__tab:active:not(:disabled),
   .search-field__clear:active:not(:disabled),

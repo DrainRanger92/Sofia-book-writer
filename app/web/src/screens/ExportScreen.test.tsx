@@ -11,6 +11,8 @@
  * глава остаются прежними, а запросов активации (`/activate`) нет вовсе.
  */
 import {
+  act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -36,11 +38,13 @@ import {
   apiError,
   deferred,
   fakeTelegram,
+  fakeTelegramWithBack,
   jsonResponse,
   TEST_INIT_DATA,
   type Deferred,
 } from "../test/fakes";
 import { withTestSession } from "../test/session";
+import type { TelegramContext } from "../telegram/adapter";
 
 const ACTIVE_BOOK_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_BOOK_ID = "22222222-2222-4222-8222-222222222222";
@@ -141,7 +145,7 @@ class FakeExportServer {
   /** Пока не разрешён, `POST /api/export` не отвечает. */
   exportGate: Deferred<void> | null = null;
   /** Один раз отвечает этой ошибкой (сеть, `502 export_failed`, другое). */
-  failExportWith: Response | null = null;
+  failExportWith: Response | Error | null = null;
   private readonly replies = new Map<string, ExportResponse>();
   private readonly unauthorized: boolean;
 
@@ -262,6 +266,9 @@ class FakeExportServer {
     if (this.failExportWith !== null) {
       const failure = this.failExportWith;
       this.failExportWith = null;
+      if (failure instanceof Error) {
+        throw failure;
+      }
       return failure;
     }
 
@@ -333,13 +340,14 @@ class FakeExportServer {
 function renderExport(
   server: FakeExportServer,
   path = "/export",
+  telegram: TelegramContext = fakeTelegram(TEST_INIT_DATA),
 ): void {
   const client = new ApiClient({
     getInitData: () => TEST_INIT_DATA,
     fetchImpl: withTestSession(server.fetch as typeof fetch),
   });
   window.history.pushState({}, "", path);
-  render(<App telegram={fakeTelegram(TEST_INIT_DATA)} client={client} />);
+  render(<App telegram={telegram} client={client} />);
 }
 
 /** Ждёт загрузку книг и выбранную книгу по умолчанию. */
@@ -402,6 +410,72 @@ describe("экран «Экспорт»: выбор книги и главы", (
       `/api/books/${ACTIVE_BOOK_ID}/chapters`,
     ]);
     expect(server.calls.some((call) => /activate/u.test(call.url))).toBe(false);
+  });
+
+  it("показывает активные сегменты области и формата и предпросмотр «Будет отправлен: …»", async () => {
+    const user = userEvent.setup();
+    const server = new FakeExportServer();
+
+    renderExport(server);
+    await waitForBook(ACTIVE_BOOK_ID);
+    await screen.findByText("Глав: 2 · Всего: 150 слов");
+
+    const scopeBook = screen.getByRole("radio", { name: "Вся книга" });
+    const scopeChapter = screen.getByRole("radio", { name: "Глава" });
+    const markdown = screen.getByRole("radio", { name: "Markdown" });
+    const docx = screen.getByRole("radio", { name: "DOCX" });
+
+    // Явное активное состояние сегментов: класс на карточке и checked у radio.
+    expect(scopeBook).toBeChecked();
+    expect(scopeBook.closest("label")).toHaveClass(
+      "export__option",
+      "export__option--active",
+    );
+    expect(scopeChapter.closest("label")).toHaveClass("export__option");
+    expect(scopeChapter.closest("label")).not.toHaveClass(
+      "export__option--active",
+    );
+    expect(markdown.closest("label")).not.toHaveClass("export__option--active");
+    expect(docx.closest("label")).not.toHaveClass("export__option--active");
+
+    // До выбора формата предпросмотр показывает только цель.
+    expect(document.querySelector(".export__preview")).toHaveClass(
+      "export__preview",
+    );
+    expect(screen.getByText("Предпросмотр файла")).toHaveClass(
+      "export__preview-label",
+    );
+    expect(screen.getByText("Будет отправлен: Повесть")).toHaveClass(
+      "export__preview-name",
+    );
+
+    await user.click(markdown);
+    expect(markdown).toBeChecked();
+    expect(markdown.closest("label")).toHaveClass("export__option--active");
+    expect(scopeBook.closest("label")).toHaveClass("export__option--active");
+    expect(screen.getByText("Будет отправлен: Повесть.md")).toHaveClass(
+      "export__preview-name",
+    );
+
+    await user.click(scopeChapter);
+    expect(scopeChapter).toBeChecked();
+    expect(scopeChapter.closest("label")).toHaveClass("export__option--active");
+    expect(scopeBook.closest("label")).not.toHaveClass("export__option--active");
+    expect(screen.getByText("Будет отправлен: Начало.md")).toBeInTheDocument();
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Глава" }),
+      SECOND_CHAPTER_ID,
+    );
+    expect(screen.getByText("Будет отправлен: Поединок.md")).toBeInTheDocument();
+
+    await user.click(docx);
+    expect(docx).toBeChecked();
+    expect(docx.closest("label")).toHaveClass("export__option--active");
+    expect(markdown.closest("label")).not.toHaveClass("export__option--active");
+    expect(
+      screen.getByText("Будет отправлен: Поединок.docx"),
+    ).toBeInTheDocument();
   });
 
   it("выбор другой книги загружает её главы и не меняет активную книгу", async () => {
@@ -691,6 +765,59 @@ describe("экран «Экспорт»: отправка файла", () => {
     expect(server.calls.some((call) => call.method === "POST")).toBe(false);
   });
 
+  it("ошибки 400, 409, 502, 503 и сети показывают русский текст с повтором", async () => {
+    const scenarios: ReadonlyArray<{
+      readonly failure: Response | Error;
+      readonly expected: string;
+    }> = [
+      {
+        failure: apiError(400, "validation_error", "Некорректный запрос экспорта."),
+        expected: "Некорректный запрос экспорта.",
+      },
+      {
+        failure: apiError(409, "busy", "Экспорт уже выполняется. Попробуйте ещё раз."),
+        expected: "Экспорт уже выполняется. Попробуйте ещё раз.",
+      },
+      {
+        failure: apiError(
+          502,
+          "export_failed",
+          "Не удалось отправить файл в чат. Попробуйте ещё раз.",
+        ),
+        expected: "Не удалось отправить файл в чат. Попробуйте ещё раз.",
+      },
+      {
+        failure: apiError(503, "unavailable", "Сервис временно недоступен."),
+        expected: "Сервис временно недоступен.",
+      },
+      {
+        failure: new TypeError("Failed to fetch"),
+        expected: "Нет соединения с сервером. Проверьте сеть.",
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const user = userEvent.setup();
+      const server = new FakeExportServer();
+      server.failExportWith = scenario.failure;
+
+      renderExport(server);
+      await waitForBook(ACTIVE_BOOK_ID);
+      await user.click(await screen.findByRole("radio", { name: "Markdown" }));
+      await user.click(
+        screen.getByRole("button", { name: "Отправить файл в чат" }),
+      );
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(scenario.expected);
+      expect(
+        within(alert).getByRole("button", { name: "Повторить" }),
+      ).toBeInTheDocument();
+      expect(server.sentFiles).toEqual([]);
+      cleanup();
+    }
+  });
+
   it("ошибка: русский текст, повтор с тем же ключом и сохранённый выбор", async () => {
     const user = userEvent.setup();
     const server = new FakeExportServer();
@@ -822,6 +949,74 @@ describe("экран «Экспорт»: вёрстка формы и квита
       "export__result-title",
     );
     expect(screen.getByText("Повесть.md")).toHaveClass("export__result-file");
+  });
+});
+
+describe("экран «Экспорт»: возврат и оболочка", () => {
+  it("ссылка «Назад» и Telegram BackButton ведут в главу из предвыбора", async () => {
+    const user = userEvent.setup();
+    const server = new FakeExportServer();
+    const telegram = fakeTelegramWithBack(TEST_INIT_DATA);
+    const path = `/export?bookId=${OTHER_BOOK_ID}&chapterId=${OTHER_CHAPTER_ID}`;
+
+    renderExport(server, path, telegram);
+    await waitForBook(OTHER_BOOK_ID);
+
+    const backLink = screen.getByRole("link", { name: "Назад" });
+    expect(backLink).toHaveAttribute("href", `/chapters/${OTHER_CHAPTER_ID}`);
+    await waitFor(() => {
+      expect(telegram.isBackVisible()).toBe(true);
+    });
+    await user.click(backLink);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`/chapters/${OTHER_CHAPTER_ID}`);
+    });
+    cleanup();
+
+    renderExport(server, path, telegram);
+    await waitForBook(OTHER_BOOK_ID);
+    await waitFor(() => {
+      expect(telegram.isBackVisible()).toBe(true);
+    });
+    act(() => {
+      telegram.pressBack();
+    });
+    await waitFor(() => {
+      expect(window.location.pathname).toBe(`/chapters/${OTHER_CHAPTER_ID}`);
+    });
+  });
+
+  it("меню-переплёт открывает /export, где по умолчанию выбрана активная книга", async () => {
+    const user = userEvent.setup();
+    const server = new FakeExportServer();
+
+    renderExport(server, "/toc");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Оглавление" }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Открыть меню блокнота" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Навигация по блокноту",
+    });
+    const exportLink = within(dialog).getByRole("link", { name: "Экспорт" });
+    expect(exportLink).toHaveAttribute("href", "/export");
+
+    await user.click(exportLink);
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/export");
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Экспорт" }),
+    ).toBeInTheDocument();
+    const bookSelect = await waitForBook(ACTIVE_BOOK_ID);
+    expect(bookSelect).toHaveValue(ACTIVE_BOOK_ID);
+    expect(
+      screen.getByRole("radio", { name: "Вся книга" }),
+    ).toBeChecked();
+    expect(server.calls.some((call) => /activate/u.test(call.url))).toBe(false);
   });
 });
 
