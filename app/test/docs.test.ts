@@ -83,6 +83,24 @@ const ADR_DOCS = [
     text: readText("memory/decisions/036-deploy-docs-pilot-and-rollback.md"),
   },
 ];
+const ADR_009 = {
+  titleSearch: {
+    name: "memory/decisions/082-draft-title-search-and-book-rename.md",
+    text: readText(
+      "memory/decisions/082-draft-title-search-and-book-rename.md",
+    ),
+  },
+  paragraphScope: {
+    name: "memory/decisions/083-paragraph-scoped-edit-contract.md",
+    text: readText("memory/decisions/083-paragraph-scoped-edit-contract.md"),
+  },
+  visualSystem: {
+    name: "memory/decisions/084-tma-visual-system-lamp-and-navigation.md",
+    text: readText(
+      "memory/decisions/084-tma-visual-system-lamp-and-navigation.md",
+    ),
+  },
+};
 const PACKAGE = JSON.parse(readText("package.json")) as {
   scripts?: Record<string, string>;
 };
@@ -105,6 +123,9 @@ const DOCS: ReadonlyArray<{ name: string; text: string }> = [
     name: "memory/decisions/067-edit-plan-wrapper-delete-and-visual-direction.md",
     text: ADR_067,
   },
+  ADR_009.titleSearch,
+  ADR_009.paragraphScope,
+  ADR_009.visualSystem,
 ];
 
 /** Признаки настоящих секретов и строк подключения, которым не место в docs. */
@@ -1139,6 +1160,274 @@ describe("спека 008: удаление, план правки и визуа�
       "decisions/067-edit-plan-wrapper-delete-and-visual-direction.md",
     );
     expect(MEMORY).toContain("ADR-067");
+  });
+});
+
+describe("спека 009: TMA-прототип, лампа, поиск/название и область правки (T-018)", () => {
+  it("README и AGENTS описывают новую структуру TMA, маршруты, шторки и редиректы", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "/toc",
+        "/dictation",
+        "/drafts",
+        "/export",
+        "/chapters/:chapterId",
+        "/chapters/:chapterId/edit",
+        "/edits/:editId",
+        "/chapters/:chapterId/dictate",
+        "/books/:bookId/chapters",
+        "TocScreen",
+        "EditSheet",
+        "DraftSheet",
+        "BottomSheet",
+        "TmaHeader",
+        "BindingDrawer",
+        "AppLayout",
+        "TmaLayoutContext",
+        "меню-переплёт",
+        "кореш",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/`\/`|маршрут `\/`|экран «Глава» `\/`/u);
+      expect(doc).toMatch(/редирект/iu);
+    }
+    expect(README).toContain("/chapters/:id");
+  });
+
+  it("описывает шапку, ручной режим лампы, компоненты и CSS-контракты", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "TmaHeader",
+        "LampToggle",
+        "BindingDrawer",
+        "LampProvider",
+        "useLampMode",
+        "theme/lamp.ts",
+        "Daylight",
+        "Evening Lamp",
+        "evening",
+        "data-lamp",
+        "sessionStorage",
+        "sofia.lamp.mode",
+        "colorScheme",
+        "theme-color",
+        "prefers-reduced-motion",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/в памяти/u);
+      expect(doc).toMatch(/по умолчанию/u);
+    }
+    for (const marker of [
+      "BottomSheet",
+      "SegmentedTabs",
+      "Badge",
+      "StatusBadge",
+      "SearchField",
+      "Waveform",
+      "InlineConfirm",
+      "Icon",
+      "AppLayout",
+      "tokens.css",
+      "global.css",
+      "components.css",
+      "--motion-state",
+      "--motion-surface",
+      "--motion-book-rise",
+      "--motion-wave",
+      ".sheet",
+      ".binding-drawer",
+      ".app-layout__spine",
+      ".lamp-toggle",
+      ".chapter-view__text",
+      ".edit-preview__fragment-text",
+      ".drafts__full-text",
+      "sheet-in",
+      "drawer-in",
+      "wavePulse",
+      "bookRise",
+      "pageTurnOut",
+      "hidden",
+    ]) {
+      expect(README, marker).toContain(marker);
+    }
+    expect(AGENTS).toContain("web/src/theme/lamp.ts");
+    expect(AGENTS).toContain("BottomSheet.tsx");
+    expect(AGENTS).toContain("BindingDrawer.tsx");
+    expect(AGENTS).toContain("TmaHeader.tsx");
+    expect(AGENTS).toContain("EditSheet.tsx");
+  });
+
+  it("описывает название и серверный поиск черновиков и переименование книги", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "PATCH /api/dictation/texts/:textId",
+        "GET /api/dictation/texts?q=",
+        "title",
+        "006_dictation_texts_title.sql",
+        "title_too_long",
+        "400 validation_error",
+        "404 not_found",
+        "503 tma_unavailable",
+        "Без названия",
+        "PATCH /api/books/:bookId",
+        "renameBook",
+        "IDEMPOTENT_ROUTES",
+        "domain/dictation-texts.ts",
+        "service",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/200/u);
+      expect(doc).toMatch(/название/iu);
+      expect(doc).toMatch(/поиск/iu);
+      expect(doc).toMatch(/русск/iu);
+    }
+    expect(README).toContain("Строка поиска не длиннее 200 символов.");
+    expect(AGENTS).toContain("normalizeDictationTitle");
+    expect(AGENTS).toContain("updateTitle");
+  });
+
+  it("описывает область правки абзаца и сохранение CAS/идемпотентности", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "paragraphIndex",
+        "X-Edit-Paragraph-Index",
+        "400 invalid_paragraph",
+        "422 scope_violation",
+        "validateEditParagraphScope",
+        "shorten_paragraph",
+        "replace_text",
+        "move_block",
+        "delete_last",
+        "?paragraph=N",
+        "edit_stale",
+        "Idempotency-Key",
+        "Правка абзаца",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/глава не изменена|главу не меняет|не меняет/u);
+      expect(doc).toMatch(/409/u);
+    }
+    expect(README).toContain("EDIT_PARAGRAPH_INDEX_MESSAGE");
+    expect(AGENTS).toContain("api/edits.ts");
+    expect(AGENTS).toContain("api/upload.ts");
+  });
+
+  it("описывает поток «Диктовка → Черновики», гарантии 007 и troubleshooting", () => {
+    for (const doc of [README, AGENTS]) {
+      for (const marker of [
+        "POST /api/dictation/audio",
+        "/draft",
+        "/format",
+        "/drafts",
+        "Остановить и сохранить",
+        "промежуточной расшифровки",
+        "бессрочн",
+        "FormattingQueue",
+        "draft_saved",
+        "format_not_ready",
+        "chapter_busy",
+        "Idempotency-Key",
+        "pending_dictations",
+      ]) {
+        expect(doc, marker).toContain(marker);
+      }
+      expect(doc).toMatch(/стоп записи|остановк/iu);
+    }
+    for (const marker of [
+      "Troubleshooting",
+      "invalid_paragraph",
+      "scope_violation",
+      "title_too_long",
+      "data-lamp",
+      "sessionStorage",
+      "sofia.lamp.mode",
+      "PATCH /api/books/:bookId",
+    ]) {
+      expect(README, marker).toContain(marker);
+    }
+  });
+
+  it("новые ADR-082…084 фиксируют решения, индекс MEMORY.md ссылается на них", () => {
+    for (const marker of [
+      "dictation_texts.title",
+      "006_dictation_texts_title.sql",
+      "PATCH /api/dictation/texts/:textId",
+      "GET /api/dictation/texts?q=",
+      "title_too_long",
+      "404 not_found",
+      "PATCH /api/books/:bookId",
+      "renameBook",
+      "Без названия",
+      "бессрочн",
+    ]) {
+      expect(ADR_009.titleSearch.text, marker).toContain(marker);
+    }
+    for (const marker of [
+      "paragraphIndex",
+      "X-Edit-Paragraph-Index",
+      "400 invalid_paragraph",
+      "422 scope_violation",
+      "validateEditParagraphScope",
+      "shorten_paragraph",
+      "replace_text",
+      "move_block",
+      "delete_last",
+      "edit_stale",
+      "Idempotency-Key",
+      "PlanningError",
+    ]) {
+      expect(ADR_009.paragraphScope.text, marker).toContain(marker);
+    }
+    for (const marker of [
+      "data-lamp",
+      "Evening Lamp",
+      "Daylight",
+      "sessionStorage",
+      "sofia.lamp.mode",
+      "LampProvider",
+      "useLampMode",
+      "prefers-reduced-motion",
+      "/toc",
+      "/dictation",
+      "/drafts",
+      "/export",
+      "TocScreen",
+      "EditSheet",
+      "DraftSheet",
+      "BindingDrawer",
+      "TmaHeader",
+      "LampToggle",
+      "POST /api/dictation/audio",
+      "ADR-070",
+      "ADR-081",
+    ]) {
+      expect(ADR_009.visualSystem.text, marker).toContain(marker);
+    }
+    for (const adr of Object.values(ADR_009)) {
+      expect(MEMORY).toContain(adr.name.replace("memory/", ""));
+      for (const secret of ["МАРКЕР-РУКОПИСИ", "TELEGRAM_BOT_TOKEN="]) {
+        expect(adr.text).not.toContain(secret);
+      }
+    }
+    for (const marker of ["ADR-082", "ADR-083", "ADR-084", "Состояние спеки 009"]) {
+      expect(MEMORY, marker).toContain(marker);
+    }
+    expect(MEMORY).toMatch(/T-001…T-018/u);
+    expect(MEMORY).not.toContain("T-001…T-018 закрыты");
+  });
+
+  it("документация не отрицает запрос сессии на «Диктовке» и помечает старые описания историческими", () => {
+    for (const doc of [README, AGENTS]) {
+      expect(doc).not.toMatch(/без\s+запроса\s+`GET \/api\/session`/u);
+      expect(doc).toMatch(/запрашивает\s+`GET \/api\/session`/u);
+    }
+    expect(README).not.toMatch(/этот\s+запрос\s+не\s+делает/u);
+    expect(AGENTS).toContain("Исторические описания экранов (спеки 003/007/008)");
+    expect(AGENTS).toMatch(/не\s+описывают\s+текущее поведение/u);
   });
 });
 

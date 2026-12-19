@@ -71,6 +71,25 @@ HTTPS-туннель, сборку UI, переменные, лимиты и с�
 токены, компоненты, все семь экранов, CSS-эффекты и `prefers-reduced-motion`);
 сквозные e2e удаления и обёртки плана — T-011, документация, ADR и docs-гейт —
 T-012.
+Спека 009 (T-001…T-019): перенос TMA на визуальную систему «Yasnaya Polyana &
+Lamp» и структуру прототипа — основной экран «Глава» `/` с тапабельными
+абзацами, единое «Оглавление» `/toc` (старые `/books`,
+`/books/:bookId/chapters` редиректят), меню-переплёт с «корешком» и шапкой
+(`TmaHeader`, `LampToggle`, `BindingDrawer`, `AppLayout`), нижние шторки
+«Правка главы» (`EditSheet`) и «Просмотр черновика» (`DraftSheet`), «Диктовка»
+`/dictation` (старый `/chapters/:id/dictate` редиректит) с потоком «стоп записи →
+черновики → `/drafts`» и «Экспорт» `/export`. Режим лампы — ручной локальный
+для сессии (`theme/lamp.ts`, `LampProvider`, `sessionStorage` с fallback в
+памяти, по умолчанию `evening`, `data-lamp`, без бэкенда и Telegram
+`colorScheme`). Серверные расширения: `title` и поиск черновиков (`PATCH
+/api/dictation/texts/:textId`, `GET /api/dictation/texts?q=…`, миграция
+`006_dictation_texts_title.sql`), переименование книги (`PATCH
+/api/books/:bookId`) и область правки абзаца (`paragraphIndex`/
+`X-Edit-Paragraph-Index`, `400 invalid_paragraph`, `422 scope_violation`).
+Документация, ADR-082…ADR-084, индекс памяти и `test/docs.test.ts` обновлены в
+T-018; T-019 устранил флейк проверки `-1` в тесте идемпотентности области;
+ручной чек-лист владельца с чекбоксами не менялся, новых переменных окружения
+нет.
 
 ## Правила и границы
 
@@ -146,6 +165,104 @@ T-012.
   `components.css` отключает анимации, переходы и трансформации, сохраняя
   статичный индикатор и подпись загрузки. Визуальную приёмку выполняет
   владелец вручную (ADR-047/ADR-058).
+- **Визуальная система и режим лампы (спека 009).** Палитры «Yasnaya Polyana &
+  Lamp» живут в `web/src/styles/tokens.css` под атрибутом `data-lamp` на
+  `<html>`: `:root`/`[data-lamp="evening"]` — Evening Lamp (по умолчанию),
+  `[data-lamp="daylight"]` — Daylight; селекторы `[data-theme]` удалены.
+  Типографика — Lora (`--font-display`) и Manrope (`--font-body`) системными
+  стеками, без `@font-face`/`@import`, внешних шрифтов и иконочных шрифтов
+  (иконки — инлайновые SVG в `Icon`). Режим лампы ручной и локальный для
+  сессии: `web/src/theme/lamp.ts` (`LampMode = "evening" | "daylight"`,
+  `DEFAULT_LAMP_MODE = "evening"`, `LAMP_STORAGE_KEY = "sofia.lamp.mode"`,
+  `LAMP_ATTRIBUTE = "data-lamp"`, безопасные `readStoredLampMode`/
+  `writeStoredLampMode` с `try/catch`, `resolveLampMode`, `applyLampMode` с
+  `meta[name="theme-color"]`), `LampProvider`/`useLampMode` в `App`; запись в
+  `sessionStorage` только при явном переключении, при недоступном хранилище
+  режим живёт в памяти до нового монтирования, на бэкенд не сохраняется.
+  Telegram `colorScheme`/`themeParams` не задают моду (`TelegramProvider` не
+  пишет `data-theme`), поле адаптера сохранено для совместимости. Движение —
+  CSS-only по токенам `--motion-state`/`--motion-surface`/`--motion-page-*`/
+  `--motion-book-rise`/`--motion-wave` (`@keyframes enter-up`,
+  `details-reveal`, `loading-shimmer`, `toast-in`, `button-spin`, `sheet-in`,
+  `backdrop-in`, `drawer-in`, `pageTurnOut`, `pageTurnIn`, `bookRise`,
+  `wavePulse`); `@media (prefers-reduced-motion: reduce)` в `global.css` и
+  `components.css` отключает/минимизирует анимации, переходы и трансформации,
+  сохраняя статичный индикатор и подпись загрузки. Контракты и каскад
+  проверяет `web/src/styles/tokens.test.ts`; `hygiene` сбрасывает `data-lamp`,
+  `sessionStorage` и `theme-color`. Визуальную приёмку выполняет владелец.
+- **Серверная валидация, название и поиск черновиков (спека 009).** Название
+  черновика — nullable `dictation_texts.title` (аддитивная миграция
+  `006_dictation_texts_title.sql`, `add column if not exists title text`), в
+  домене `DICTATION_TITLE_MAX_LENGTH = 200`, `normalizeDictationTitle`
+  (`null`/пустая/пробельная строка → `null`, иначе `trim` 0…200 code points,
+  длиннее — `DictationTitleTooLongError`); «Без названия» — только UI-фолбэк.
+  `GET /api/dictation/texts?q=…` читает `q` через `zod` (пустой → весь список,
+  >200 → русская `400`) и ищет только среди активных записей владельца
+  `lower(coalesce(title,'')) like $2 or lower(raw_text) like $2` (без
+  `strpos`/`ESCAPE`, совместимо с `pg-mem`); поиск не меняет статусы и не
+  удаляет записи. `PATCH /api/dictation/texts/:textId` (`{ title: string |
+  null }`) идемпотентен и без `Idempotency-Key` (`IDEMPOTENT_ROUTES` не
+  менялся), `400 validation_error`/`400 title_too_long` с русским текстом,
+  одинаковый `404 not_found` для чужих/несуществующих/удалённых/подтверждённых
+  и невалидных id, `503 tma_unavailable`; DTO списка и деталей содержат
+  `title`. `PATCH /api/books/:bookId` переименовывает книгу через
+  `BookService.renameBook`/`BookRepository.updateTitle` с общей валидацией
+  1…200, `200 { book }`, `400`/`404`/`503` и без изменения глав, активных
+  сущностей и черновиков. UI (`TocScreen`, `DraftsScreen`, `DraftSheet`,
+  `SearchField`) вызывает API, не дублирует серверную валидацию/поиск и
+  сохраняет введённый текст при ошибке. В логах нет названий и текстов.
+- **Область правки абзаца (спека 009).** Абзацы нумеруются с 0 по
+  `splitParagraphs`. `POST /api/edits/text` принимает `{ instruction,
+  paragraphIndex? }`, `POST /api/edits/audio` — заголовок
+  `X-Edit-Paragraph-Index` (проверяется до чтения тела/интейка); невалидный
+  индекс — `400 validation_error` с `EDIT_PARAGRAPH_INDEX_MESSAGE`. В
+  `ports/llm.ts` `PlanEditInput.paragraphIndex?`; `planEditUserPrompt` при
+  заданной области разрешает только `shorten_paragraph` и `replace_text`
+  внутри абзаца `[N]`, запрещая `move_block`, `delete_last`, другие абзацы и
+  замену вне/с изменением числа абзацев; `domain/edit-plan.ts`
+  `validateEditParagraphScope`/`buildEditPlan` дают
+  `EditPlanApplicationError("scope-violation")`. `EditService` проверяет индекс
+  до LLM (нет абзаца/пустая глава → `400 invalid_paragraph` без правки и LLM)
+  и повторно область после схемы (нарушение → `422 scope_violation`, план не
+  сохранён, глава не изменена, ключ освобождён). Адаптеры передают индекс в
+  промпт/`buildEditPlan`; в логах только индекс, длины и статусы. Без
+  `paragraphIndex` поведение свободной правки прежнее; CAS/`409 edit_stale`,
+  `edit_already_decided`, `no_active_chapter`, `chapter_busy` и
+  `Idempotency-Key` сохраняются. Веб-клиенты (`api/edits.ts`, `api/upload.ts`)
+  шлют область только при задании; UI передаёт `?paragraph=N` и показывает
+  плашку «Правка абзаца N».
+- **Структура TMA и поток «Диктовка → Черновики» (спека 009).** `AppLayout`
+  оборачивает все экраны маршрута (кроме «Откройте из бота»): `TmaHeader`
+  (меню, название активной книги из `GET /api/session`, `LampToggle`),
+  кнопка-«корешок» (`aria-label="Раскрыть переплёт"`), `BindingDrawer`
+  (`role="dialog"`, `aria-modal`, разделы «Глава», «Черновики» со счётчиком,
+  «Оглавление», «Экспорт»; Escape/фон/кнопка/выбор раздела, фокус-ловушка,
+  возврат фокуса) и `TmaLayoutContext` для единственного Telegram BackButton
+  (сначала закрывает меню). Маршруты: `/` — активная «Глава» из сессии,
+  `/toc` — «Оглавление», `/chapters/:chapterId` — глава по id,
+  `/chapters/:chapterId/edit?paragraph=N` и `/edits/:editId` — шторка
+  «Правка главы» (`EditSheet`), `/dictation`, `/drafts`, `/export`;
+  `/books`, `/books/:bookId`, `/books/:bookId/chapters`, `/chapters` →
+  `/toc`, `/chapters/:chapterId/dictate` → `/dictation`, fallback → `/toc`,
+  невалидный UUID → `/` или ближайший родитель. `BooksScreen.tsx`/
+  `ChaptersScreen.tsx` — тонкие реэкспорты `TocScreen` для совместимости;
+  `EditScreen`/`EditPreviewScreen` не маршрутизируются. `/dictation` после
+  нажатия «Остановить и сохранить» выполняет `POST /api/dictation/audio` →
+  `POST /api/dictation/texts/:textId/draft` → `POST
+  /api/dictation/texts/:textId/format` (`Idempotency-Key` на попытку) и ведёт
+  на `/drafts`; промежуточной расшифровки и четырёх действий на экране нет,
+  вкладка «Текст» по-прежнему пишет в активную главу/`pending_dictations`.
+  Экран «Диктовка» всегда запрашивает `GET /api/session` (активная глава и
+  шапка), в том числе при недоступных `MediaRecorder`/микрофоне: проблема
+  объясняется по-русски без ссылки на бота, а вкладка «Текст» остаётся
+  доступной.
+  Гарантии спеки 007 (бессрочные `dictation_texts`, ASR+фоновая очередь,
+  явное подтверждение через CAS, `draft_saved` при удалённой цели, `409
+  format_not_ready`/`chapter_busy`, изоляция, бот игнорирует голосовые)
+  сохранены; действия и статусы перенесены в карточки/шторку «Черновиков».
+  Исторические описания экранов спек 003/007/008 ниже помечены отдельно и не
+  описывают текущее поведение: актуальная структура — в этом правиле и в
+  `README.md` (основной экран «Глава», «Оглавление», шторки, `DraftSheet`).
 - **Документация — инструкция.** `README.md` позволяет пройти сценарии без
   чтения кода; `test/docs.test.ts` проверяет ключи env, скрипты `package.json`,
   пути, маршруты и разделы-контракты, а не точные формулировки. Секреты —
@@ -197,34 +314,42 @@ src/
   http/api/idempotency.ts # Idempotency-Key: обязательность, replay, busy, 409
   http/api/audio-upload.ts # заголовки и тело аудио WebView (MIME, 1…600 с, лимит)
   http/api/handlers/session.ts # GET /api/session: публичные данные автора
-  http/api/handlers/books.ts   # GET/POST /api/books, POST .../activate и
+  http/api/handlers/books.ts   # GET/POST /api/books, PATCH /api/books/:bookId
+                      # (renameBook, 200 {book}, 400/404/503), POST .../activate и
                       # DELETE /api/books/:bookId (204, без Idempotency-Key) поверх BookService
   http/api/handlers/chapters.ts # структура, создание, переименование, move/activate,
                       # DELETE /api/chapters/:chapterId (204, перенумерация) и
                       # полный текст главы (T-005)
   http/api/handlers/dictation.ts # голос (только ASR → dictation_texts), текст
                       # диктовки, pending: состояние и однократное применение (T-010, 007)
-  http/api/handlers/dictation-texts.ts # /api/dictation/texts: список, детали,
-                      # format/draft/confirm/DELETE (007/T-004)
-  http/api/handlers/edits.ts # правки: предпросмотр (T-011), apply/reject/undo
-                      # с блокировкой главы и CAS (T-012)
+  http/api/handlers/dictation-texts.ts # /api/dictation/texts: список с серверным
+                      # поиском ?q=, детали с title, PATCH :textId (title 0…200,
+                      # title_too_long, 404), format/draft/confirm/DELETE (007/T-004, 009/T-002)
+  http/api/handlers/edits.ts # правки: предпросмотр с paragraphIndex/
+                      # X-Edit-Paragraph-Index (400 invalid_paragraph, 422 scope_violation),
+                      # apply/reject/undo с блокировкой главы и CAS (T-011, T-012, 009/T-005)
   http/api/handlers/export.ts # POST /api/export: ExportService → файл в чат автора (T-013)
-  http/api/dto.ts     # Book/Chapter → DTO контрактов, без ownerId, Date и служебных полей
-  api/contracts.ts    # zod-схемы и типы запросов/ответов книг, глав, диктовки,
-                      # текстов/черновиков (dictationTextsList/Detail/Format/
-                      # Draft/Confirm…, dictationAudioResponseSchema), правок и
-                      # экспорта, общие для API и UI
+  http/api/dto.ts     # Book/Chapter/DictationText → DTO контрактов (включая title),
+                      # без ownerId, Date и служебных полей
+  api/contracts.ts    # zod-схемы и типы запросов/ответов книг (renameBookRequestSchema/
+                      # renameBookResponseSchema), глав, диктовки, текстов/черновиков
+                      # (dictationTextsList/Detail/Format/Draft/Confirm…,
+                      # dictationTextTitleRequestSchema, dictationTextsListQuerySchema,
+                      # title и title_too_long, dictationAudioResponseSchema), правок
+                      # (paragraphIndex, EDIT_PARAGRAPH_INDEX_HEADER/EDIT_PARAGRAPH_*)
+                      # и экспорта, общие для API и UI
   db/pool.ts          # пул pg, TLS по DATABASE_SSL, closePool
   db/readiness.ts     # /ready: пул + schema_migrations
   db/migrator.ts      # идемпотентный раннер SQL-миграций
   db/migrations/*.sql # схема: один файл = одна версия (003 — api_requests,
-                      # 004 — позиции глав, 005_dictation_texts.sql — тексты/черновики)
+                      # 004 — позиции глав, 005_dictation_texts.sql — тексты/черновики,
+                      # 006_dictation_texts_title.sql — nullable title черновика)
   db/query.ts         # Queryable: общий контракт pg.Pool и pg-mem, мапперы строк
   db/transaction.ts   # createTransactionRunner: begin/commit/rollback на соединении
-  db/repositories/    # Postgres-репозитории: authors, books, chapters, audio-files
-                      # (+ retention), dictation (fragments, runs), edits,
-                      # pending-dictations, dictation-texts (очередь и CAS),
-                      # api-requests, index
+  db/repositories/    # Postgres-репозитории: authors, books (+ updateTitle),
+                      # chapters, audio-files (+ retention), dictation (fragments,
+                      # runs), edits, pending-dictations, dictation-texts (очередь,
+                      # CAS, title, renameTitle/searchActive), api-requests, index
   domain/types.ts     # Author, Book, Chapter, Edit, IncomingEvent, структура и пустые состояния
   domain/errors.ts    # NotFoundError, ValidationError, ChapterBusyError, TranscriptionError,
                       # PlanningError, ExportDeliveryError без чужих данных
@@ -232,15 +357,18 @@ src/
                       # summarizeExport и текст пустой книги — общий для API и UI
   domain/edit-plan.ts # строгая схема EditPlan (zod) и нормализация только
                       # однозначной обёртки {"<тип>":{…}} до safeParse (без
-                      # type/вложенных типов, payload не мутируется), применение операций, baseHash
+                      # type/вложенных типов, payload не мутируется), применение операций, baseHash,
+                      # validateEditParagraphScope и scope-violation для области абзаца
   domain/edit-preview.ts # предпросмотр правки: детерминированный затронутый абзац
                       # (shorten_paragraph, move_block, delete_last, replace_text)
   domain/idempotency.ts# ключ UUID, TTL 24 ч, зависание 120 с, санитайзер ответа
   domain/dictation.ts # склейка фрагментов, статусы прогонов (включая recognized),
                       # pending, TTL, downloadMs
-  domain/dictation-texts.ts # DictationText, state unconfirmed/draft,
+  domain/dictation-texts.ts # DictationText (title: string | null), state unconfirmed/draft,
                       # formatStatus idle/queued/running/ready/failed, переходы,
-                      # DRAFT_SAVED_MESSAGE и доменные ошибки
+                      # DRAFT_SAVED_MESSAGE, нормализация title 0…200
+                      # (DICTATION_TITLE_MAX_LENGTH, DictationTitleTooLongError)
+                      # и поискового запроса, доменные ошибки
   domain/title.ts     # нормализация названий книг и глав (1…200 символов)
   domain/word-count.ts# объём главы в словах, итог по книге
   domain/audio.ts     # лимит 600 с, TTL, расширение файла, доступность аудио
@@ -252,10 +380,11 @@ src/
                       # InlineButton — callback_data или web_app URL
   ports/audio.ts      # AudioStoragePort: сохранить/удалить исходное аудио
   ports/asr.ts        # AsrPort: аудио + MIME → текст расшифровки; ASR_LANGUAGE
-  ports/llm.ts        # LlmPort: formatTranscript и planEdit → EditPlan; переэкспорт типов
+  ports/llm.ts        # LlmPort: formatTranscript и planEdit → EditPlan; PlanEditInput
+                      # с необязательным paragraphIndex; переэкспорт типов
   ports/export.ts     # ExportStoragePort: временный файл экспорта
   services/authors.ts # ensureAuthor по telegram_id, обновление профиля
-  services/books.ts   # создание/список/переключение/удаление книг
+  services/books.ts   # создание/список/переключение/удаление/переименование книг (renameBook)
   services/chapters.ts# главы, перестановка, активная глава, структура с объёмом,
                       # контекст экрана «Глава» (getChapterContext)
   services/audio.ts   # доступность аудио по TTL для ASR (T-007)
@@ -265,12 +394,14 @@ src/
                       # голосового bot-only пути нет (007/T-007)
   services/dictation.ts # голос TMA — только ASR → dictation_texts; текстовая
                       # диктовка → LLM → активная глава/pending, метрики
-  services/dictation-texts.ts # список/детали/черновик/format/confirm/remove,
+  services/dictation-texts.ts # список/поиск (searchActive)/переименование (rename,
+                      # title 0…200, null)/детали/черновик/format/confirm/remove,
                       # владелец первым аргументом, подтверждение через CAS
   services/formatting-queue.ts # фоновая очередь в процессе: queued → running,
                       # LLM formatTranscript → ready/failed, аренда и рестарт
-  services/edits.ts   # правки: инструкция (в TMA), TTL режима, план, подтверждение,
-                      # отказ, undo — общий для HTTP API
+  services/edits.ts   # правки: инструкция (в TMA) с проверкой области абзаца
+                      # (400 invalid_paragraph до LLM, 422 scope_violation после схемы),
+                      # TTL режима, план, подтверждение, отказ, undo — общий для HTTP API
   services/export.ts  # экспорт книги/главы в Markdown/DOCX: формат проверяется
                       # isExportFormat, рендер, файл, sendDocument, очистка
   services/idempotency.ts # резервирование ключа, повтор, busy, освобождение
@@ -289,10 +420,15 @@ src/
   adapters/asr.ts     # ASR: Gemini + один повтор по бюджету p95 + fallback Groq
   adapters/asr-http.ts # ASR-исходы попытки поверх общих HTTP-хелперов
   adapters/http.ts    # общие для ASR/LLM: fetch с таймаутом, классификация 429/5xx, JSON
-  adapters/llm.ts     # LLM: Gemini + валидация плана zod + один повтор по бюджету p95
+  adapters/llm.ts     # LLM: выбор провайдера (opencode-go по умолчанию, Gemini явно),
+                      # валидация плана zod, paragraphIndex, один повтор по бюджету p95
   adapters/llm-prompts.ts # русские провайдер-нейтральные промпты: PLAN_EDIT_SYSTEM_PROMPT
                       # требует плоскую операцию с обязательным type и запрещает обёртку;
+                      # planEditUserPrompt добавляет ограничение области абзаца;
                       # FORMAT_TRANSCRIPT_SYSTEM_PROMPT и EDIT_PLAN_RESPONSE_SCHEMA
+  adapters/opencode/
+    llm.ts            # opencode-go OpenAI-совместимый chat/completions: formatTranscript/
+                      # planEdit, paragraphIndex/scope-violation, без утечек текста/ключа
   adapters/gemini/
     asr.ts            # Gemini Transcribe 1: inline-аудио, ru-RU, формы steps/generateContent, ключ в заголовке
     llm.ts            # Gemini 4 Hydrogen: generateContent, responseSchema, ключ в заголовке
@@ -325,49 +461,69 @@ web/
   tsconfig.json         # strict + jsx react-jsx + DOM; проверяется `npm run lint`
   src/
     main.tsx            # createRoot + стили tokens/global/components
-    App.tsx             # адаптер и API-клиент, QueryClient, RouterProvider,
+    App.tsx             # адаптер и API-клиент, QueryClient, LampProvider, RouterProvider,
                         # без initData/401 → «Откройте из бота» без запросов
-    paths.ts            # PATHS экранов без React (ссылки без циклических импортов)
-    routes.tsx          # реэкспорт PATHS, guard id, catch-all на /books, родительские экраны
+    paths.ts            # PATHS экранов без React (home `/`, toc, dictation, drafts,
+                        # export, chapter, edit/editParagraph, editPreview),
+                        # LEGACY_PATHS (/books*), FALLBACK_PATH `/toc`, exportFromChapter
+    routes.tsx          # реэкспорт PATHS, guard id, редиректы /books* и
+                        # /chapters/:id/dictate, AppLayout и шторки через ChapterScreen
     telegram/adapter.ts # единственное чтение window.Telegram.WebApp; мост __SOFIA_NATIVE__
-    telegram/context.tsx# TelegramProvider/useTelegram, тема data-theme
+    telegram/context.tsx# TelegramProvider/useTelegram; тему/data-theme не пишет
+    theme/lamp.ts       # чистое ядро режима лампы: LampMode evening/daylight,
+                        # DEFAULT_LAMP_MODE, LAMP_STORAGE_KEY sofia.lamp.mode,
+                        # data-lamp, sessionStorage с try/catch/fallback, theme-color
+    theme/context.tsx   # LampProvider/useLampMode: состояние, явная запись,
+                        # память при недоступном хранилище, без сети
     api/client.ts       # X-Telegram-Init-Data, таймаут, ApiError, onUnauthorized, RequestOptions
     api/context.tsx     # ApiClientProvider/useApiClient/useBooksApi/useChaptersApi,
                         # useDictationApi/useDictationTextsApi/useSessionApi/
                         # useEditsApi/useExportApi
-    api/books.ts        # GET/POST /api/books, activate, bookPath и remove →
-                        # DELETE /api/books/:bookId без Idempotency-Key
+    api/books.ts        # GET/POST /api/books, activate, rename (PATCH /api/books/:bookId),
+                        # bookPath и remove → DELETE /api/books/:bookId без Idempotency-Key
     api/chapters.ts     # структура, текст главы, создание, переименование, move/activate,
                         # remove → DELETE /api/chapters/:chapterId без Idempotency-Key
-    api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort
+    api/upload.ts       # XHR аудио: заголовки, onprogress, timeout, abort;
+                        # необязательный X-Edit-Paragraph-Index для правки абзаца
     api/dictation.ts    # голос ASR, текстовая диктовка, pending, пути текстов
-    api/dictation-texts.ts # GET/POST /api/dictation/texts*: список, детали,
-                        # format/draft/confirm (Idempotency-Key), DELETE; ключи кэша
-    api/edits.ts        # инструкция текстом, предпросмотр, apply/reject/undo
-                        # правки и обязательный Idempotency-Key инструкции
+    api/dictation-texts.ts # GET/POST /api/dictation/texts*: список с ?q=, детали,
+                        # PATCH переименования (title), format/draft/confirm
+                        # (Idempotency-Key), DELETE; ключи ["dictation-texts", q] и кэш
+    api/edits.ts        # инструкция текстом с paragraphIndex, предпросмотр,
+                        # apply/reject/undo правки и обязательный Idempotency-Key инструкции
     api/export.ts       # POST /api/export: цель и формат, обязательный
                         # Idempotency-Key, квитанция sent/empty-book (T-016)
-    api/session.ts      # GET /api/session: публичные данные и botUsername;
-                        # экран «Диктовка» ссылку на бота не использует
-    api/query.ts        # ключи и настройки TanStack Query, повтор по кнопке
-    components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState, Loading, Toast;
-                        # Button — варианты/спиннер, Field — field--invalid, States — скелетон,
-                        # Toast — варианты/кнопка закрытия, Header — перенос длинного текста
-    screens/            # books (T-007; удаление с инлайн-подтверждением), chapters (T-008; удаление),
-                        # chapter (T-009), dictation (T-014, 007/T-005), drafts (007/T-006),
-                        # edit (T-015), edit-preview (T-015), export (T-016),
-                        # open-from-bot
-    styles/             # tokens.css (тёплые light/dark, градиент, тени, радиусы,
-                        # типографика, --focus-ring, --transition-*/--motion-*, safe-area, 44px),
+    api/session.ts      # GET /api/session: SessionInfo (activeBook/activeChapter,
+                        # botUsername), info(); «Диктовка» ссылку на бота не использует
+    api/query.ts        # ключи и настройки TanStack Query (session, structure,
+                        # chapter, bottles/dictation-texts), повтор по кнопке
+    components/         # Screen, Header, Button, Field, Card, EmptyState, ErrorState,
+                        # Loading, Toast, Icon, BottomSheet.tsx (портал/фокус),
+                        # Tabs/SegmentedTabs, Badge/StatusBadge, SearchField,
+                        # Waveform, InlineConfirm, TmaHeader.tsx, LampToggle,
+                        # BindingDrawer.tsx, AppLayout, EditSheet.tsx,
+                        # TmaLayoutContext; все презентационные, без API и innerHTML
+    screens/            # chapter (`/` и /chapters/:id, абзацы, шторка правки и
+                        # предпросмотр), toc (TocScreen `/toc`), dictation (`/dictation`),
+                        # drafts (DraftsScreen `/drafts` + DraftSheet), export (`/export`),
+                        # open-from-bot; BooksScreen/ChaptersScreen — тонкие реэкспорты
+                        # TocScreen для совместимости (старые EditScreen/EditPreviewScreen
+                        # не маршрутизируются)
+    styles/             # tokens.css (Evening Lamp по умолчанию и Daylight под
+                        # data-lamp, Lora/Manrope, --lamp-glow/--lamp-border, тени,
+                        # радиусы, --focus-ring, --motion-* и --transition-*, safe-area, 44px),
                         # global.css (типографика, фон, :focus-visible, prefers-reduced-motion),
-                        # components.css (компоненты, все экраны, keyframes enter-up/details-reveal/
-                        # loading-shimmer/toast-in/button-spin, reduced-motion; .chapter-view__text —
-                        # pre-wrap, без обрезки; .edit-preview__fragment-text и .drafts__full-text —
-                        # прокрутка без обрезки)
-    styles/tokens.test.ts # контракт токенов: light/dark, контраст WCAG, safe-area, 44px,
-                        # prefers-reduced-motion, эффекты и CSS-классы
+                        # components.css (компоненты, шторки/меню/шапка, все экраны,
+                        # keyframes enter-up/details-reveal/loading-shimmer/toast-in/
+                        # button-spin/sheet-in/backdrop-in/drawer-in/pageTurn*/
+                        # bookRise/wavePulse, reduced-motion; .chapter-view__text — pre-wrap
+                        # без обрезки; .edit-preview__fragment-text и .drafts__full-text —
+                        # прокрутка без обрезки; [hidden]-панели вкладок)
+    styles/tokens.test.ts # контракт токенов: обе палитры data-lamp, контраст WCAG,
+                        # safe-area, 44px, prefers-reduced-motion, каскад/классы
     lib/books-cache.ts  # активная книга в ["books"] после activate на экранах
                         # диктовки, правки и главы
+    lib/paragraphs.ts   # разбиение текста на абзацы по серверным правилам splitParagraphs
     lib/validation.ts   # названия книги и главы 1…200 символов, инструкция правки
                         # 1…2000 символов, русские тексты как у API
                         # (паритет — test/validation-text-parity.test.ts)
@@ -390,19 +546,26 @@ web/
     test/hygiene.ts      # обёртки таймеров/XHR/MediaRecorder, сброс QueryClient,
                          # фейковые часы до useRealTimers и провал на console.error
                          # (+ stderr и возврат оригинала) (T-018)
-    test/ui-gates.test.tsx    # семь экранов (включая «Черновики»), их it-тесты
-                              # состояний и initData не в DOM/консоли (T-018, 007)
+    test/ui-gates.test.tsx    # семь экранов/шторок («Глава», «Оглавление»,
+                              # «Черновики», «Просмотр черновика», «Диктовка»,
+                              # «Правка главы» с предпросмотром, «Экспорт»), их it-тесты
+                              # состояний и initData не в DOM/консоли (T-018, 009/T-017)
     test/hygiene.test.ts # проверка самой гигиены тестов (T-018)
+    test/session.ts      # общий ответ GET /api/session для фикстур экранов
+    test/drafts-fakes.ts, test/drafts-render.tsx # фейковый сервер черновиков и рендер экрана/шторки
     test/e2e-harness.tsx # in-process e2e: живой HTTP-сервер на pg-mem, loopback
                          # fetch с Origin, фейковые ASR/LLM/Telegram, запись и
                          # загрузчик, MemoryRouter на боевых маршрутах (T-020)
     test/e2e-helpers.ts  # шаги сценариев через настоящий API: книги, главы,
-                         # текст, правки, проверка 404 и текста главы (T-020)
+                         # текст, правки, проверка 404 и текста главы (T-020),
+                         # общие маркеры логов без рукописи/секретов
     test/e2e-main.test.tsx      # initData, книга/главы, диктовка, правка,
                                 # undo, экспорт Markdown/DOCX, пустая книга (T-020)
-    test/e2e-dictation.test.tsx # повтор ключа, pending после выбора главы (T-020)
-    test/e2e-edits.test.tsx     # голосовая и текстовая правка, stale, повтор,
-                                # «Отменить» и /undo (T-020)
+    test/e2e-dictation.test.tsx # повтор ключа, pending после выбора главы, поток
+                                # audio → draft → format → /drafts (009)
+    test/e2e-edits.test.tsx     # голосовая и текстовая правка, область абзаца
+                                # (400 invalid_paragraph/422 scope_violation), stale,
+                                # повтор, «Отменить» и /undo (T-020, 009)
     test/e2e-isolation.test.tsx # второй автор, поддельные id → «Не найдено.» (T-020)
     test/e2e-bot.test.tsx       # /start, голос бота — no-op, старый callback
                                 # не дублируют и не меняют данные TMA (T-020, 007)
@@ -410,9 +573,21 @@ web/
                                 # подтверждение raw/formatted, кэш (007/T-008)
     test/e2e-drafts-edge.test.tsx # удалённая цель → черновик, 409 chapter_busy,
                                 # повтор Idempotency-Key (007/T-008)
+    test/e2e-drafts-ui.test.tsx # поиск ?q=, название, выбор цели, варианты,
+                                # подтверждение и удаление в DraftSheet (009)
+    test/e2e-navigation.test.tsx # шапка, лампа evening/daylight, меню-переплёт,
+                                # счётчик черновиков, BackButton, редиректы (009)
+    test/e2e-toc.test.tsx      # «Оглавление»: создание/переименование/удаление
+                               # книги и глав, перемещение, активация (009)
     test/e2e-deletion.test.tsx # удаление книги/главы в TMA: подтверждение, 204,
                                # кэши, активные сущности, 404/503/сеть, черновики (008/T-011)
-    screens/DraftsScreen.test.tsx # «Черновики»: статусы, опрос, действия, 16 it
+    screens/DraftsScreen.test.tsx # «Черновики»: статусы, опрос, поиск, действия
+    screens/DraftSheet.test.tsx   # шторка черновика: название, цель, варианты, confirm, удаление
+    screens/TocScreen.test.tsx    # «Оглавление»: книги, главы, формы, удаление, редиректы
+    screens/EditSheet.test.tsx    # шторка правки: шаги, голос/текст, область абзаца, 409
+    screens/ChapterScreen.test.tsx, components/components.test.tsx,
+    components/BindingDrawer.test.tsx, TmaHeader.test.tsx, LampToggle.test.tsx,
+    components/AppLayout.test.tsx, theme/lamp.test.ts, theme/context.test.tsx
 ```
 
 Экраны и компоненты получают Telegram-данные только через `TelegramContext`,
@@ -425,25 +600,34 @@ web/
 а настоящий `vite build` со сканом бандла входит в `npm test`
 (`SOFIA_TEST_BUILD=1`); `npm run test:build` запускает только этот гейт.
 
-UI-гейты (T-018). `npm test` запускает проекты `node` и `web`; компонентные
-тесты покрывают семь экранов («Книги», «Главы», «Глава», «Диктовка»,
-«Черновики», «Правка» с предпросмотром, «Экспорт») и состояния
-loading/empty/error/pending с русскими текстами. `web/src/test/ui-gates.test.tsx`
-проверяет семь экранов, их компонентные тесты, названия `it` для состояний (тело
-теста с `expect`, без `it.skip`/`it.todo`/`describe.skip`) и то, что `initData`
-не попадает в DOM и консоль. Запрет `innerHTML`/`dangerouslySetInnerHTML`,
-Telegram SDK только в `web/src/telegram/` и единственный читатель
-`window.Telegram.WebApp` (`telegram/adapter.ts`) — один источник истины
-`test/web-build.test.ts`, без дубля в UI-гейте.
-Тема light/dark из `themeParams` (при отсутствии `colorScheme` — по яркости
-`bg_color`), safe-area, 44×44 px и mobile-first 320–430 px проверяются
-`telegram/context.test.tsx`, `telegram/adapter.test.ts` и
-`styles/tokens.test.ts`. Гигиена (`test/setup.ts`, `test/hygiene.ts`): после
-каждого теста снимаются таймеры (фейковые — до пользовательского
-`vi.useRealTimers()`), обрываются XHR, возвращаются подменённые
-`XMLHttpRequest`/`MediaRecorder`/`fetch`, очищаются `QueryClient`-кэши, а
-`console.error` — провал теста, дубль в `stderr` и возврат оригинала после
-файла; саму гигиену проверяет `test/hygiene.test.ts`.
+UI-гейты (T-018, 009/T-017). `npm test` запускает проекты `node` и `web`;
+компонентные тесты покрывают семь экранов/шторок («Глава», «Оглавление»,
+«Черновики», «Просмотр черновика», «Диктовка», «Правка главы» с
+предпросмотром, «Экспорт») и состояния loading/empty/error/pending с русскими
+текстами. `web/src/test/ui-gates.test.tsx` проверяет семь экранов/шторок, их
+компонентные тесты, названия `it` для состояний (тело теста с `expect`, без
+`it.skip`/`it.todo`/`describe.skip`) и то, что `initData` не попадает в DOM и
+консоль на маршрутах, при открытом меню-переплёте и в шторках. Запрет
+`innerHTML`/`dangerouslySetInnerHTML`, Telegram SDK только в
+`web/src/telegram/` и единственный читатель `window.Telegram.WebApp`
+(`telegram/adapter.ts`) — один источник истины `test/web-build.test.ts`, без
+дубля в UI-гейте.
+Режим лампы (`data-lamp`, `sessionStorage` `sofia.lamp.mode` с fallback в
+памяти, по умолчанию `evening`, независимость от Telegram `colorScheme`),
+safe-area, 44×44 px и mobile-first 320–430 px проверяются
+`web/src/theme/lamp.test.ts`, `web/src/theme/context.test.tsx`,
+`web/src/telegram/context.test.tsx`, `web/src/telegram/adapter.test.ts` и
+`web/src/styles/tokens.test.ts`: проверяются обе палитры Daylight/Evening Lamp,
+контраст WCAG, обязательные токены, живой селектор и каскад
+`bookRise`/`pageTurn*`, `prefers-reduced-motion` и фактические `data-lamp`/
+`meta[name="theme-color"]` после рендера провайдера; `test/hygiene.ts`
+сбрасывает `data-lamp`, `sessionStorage` и `theme-color`. Гигиена
+(`test/setup.ts`, `test/hygiene.ts`): после каждого теста снимаются таймеры
+(фейковые — до пользовательского `vi.useRealTimers()`), обрываются XHR,
+возвращаются подменённые `XMLHttpRequest`/`MediaRecorder`/`fetch`, очищаются
+`QueryClient`-кэши, а `console.error` — провал теста, дубль в `stderr` и
+возврат оригинала после файла; саму гигиену проверяет
+`test/hygiene.test.ts`.
 Сквозной e2e TMA (T-020). `web/src/test/e2e-*.test.tsx` запускают настоящий
 HTTP API (`startAppServer`) на `pg-mem`, боевые сервисы и миграции, а экраны —
 `web/src/routes.tsx` в `MemoryRouter` (диктовка и правка получают те же
@@ -464,16 +648,31 @@ LLM, Telegram и таймеры фейковые; фикстура закрыв�
 health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чекбоксы
 пилота, DOCX в LibreOffice Writer), контракт T-009 спеки 007 (новые маршруты
 `/api/dictation/texts*`, экран `/drafts`, статусы, ADR-029/ADR-057, отсутствие
-обещаний обработки голосовых ботом) и контракт T-012 спеки 008:
+обещаний обработки голосовых ботом), контракт T-012 спеки 008:
 `DELETE /api/books/:bookId` и `DELETE /api/chapters/:chapterId`, удаление в TMA
 с инлайн-подтверждением, `PLAN_EDIT_SYSTEM_PROMPT`/`parseModelEditPlan` и
 правило обёртки/`type`, обновлённый визуальный стиль и
-`prefers-reduced-motion`, ADR-059/ADR-067 и ссылки в `MEMORY.md`, неизменность
-ручного чек-листа владельца и отсутствие секретов; новых переменных окружения
-нет; `test/web-build.test.ts` — секреты, SDK и `initData` в исходниках и в
-сборке (`npm test` собирает `vite build`).
+`prefers-reduced-motion`, ADR-059/ADR-067 и ссылки в `MEMORY.md`, а также
+контракт T-018 спеки 009: маршруты `/`, `/toc`, `/dictation`, `/drafts`,
+`/export`, шторки и редиректы; `PATCH /api/books/:bookId`; `PATCH
+/api/dictation/texts/:textId` и `GET /api/dictation/texts?q=…` с `title` и
+миграцией `006_dictation_texts_title.sql`; область правки абзаца
+(`paragraphIndex`/`X-Edit-Paragraph-Index`, `400 invalid_paragraph`, `422
+scope_violation`); режим лампы (`Daylight`/`Evening Lamp`, `evening`,
+`data-lamp`, `sessionStorage`, fallback в памяти, `prefers-reduced-motion`) и
+поток «Диктовка → Черновики»; новые ADR-082…ADR-084 и ссылки индекса памяти;
+неизменность ручного чек-листа владельца и отсутствие секретов/рукописей;
+новых переменных окружения нет; `test/web-build.test.ts` — секреты, SDK и
+`initData` в исходниках и в сборке (`npm test` собирает `vite build`).
 
-Экран «Книги» (T-007) берёт `ApiClient` из `ApiClientProvider`, поэтому
+### Исторические описания экранов (спеки 003/007/008)
+
+Текст ниже сохранён как описание экранов на момент спек 003/007/008 и не
+описывает текущее поведение: актуальные маршруты, шторки и поток «Диктовка →
+Черновики» заданы правилом «Структура TMA и поток „Диктовка → Черновики“
+(спека 009)» выше и в `README.md`.
+
+Экран «Книги» (T-007, спека 003 — историческое описание) берёт `ApiClient` из `ApiClientProvider`, поэтому
 компонентные тесты и будущая оболочка подменяют клиент целиком: `fetchImpl`
 фейковый, сеть не используется. `<App telegram client>` без `initData`
 показывает «Откройте из бота» и не делает запросов к данным; `401` с сервера
@@ -486,7 +685,7 @@ health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чек�
 состояние, длинный список, ошибки сети/API с повтором, 401 и отсутствие
 `initData`), без сети и токенов.
 
-Экран «Главы» (T-008, `web/src/screens/ChaptersScreen.tsx`) читает
+Экран «Главы» (T-008, спека 003 — историческое описание, `web/src/screens/ChaptersScreen.tsx`) читает
 `GET /api/books/:bookId/chapters` по `bookId` из маршрута и показывает название
 книги, главы в порядке `position` с объёмом в словах, итог по книге и активную
 главу (`activeChapterId` книги из `book_settings`, выделена бейджем). Создание
@@ -510,7 +709,7 @@ health-only, TTL/лимиты, `no-store`/SPA-fallback, troubleshooting, чек�
 «выше»/«ниже» с непрерывным порядком, выбор, пустая книга, «книга не выбрана»,
 чужой id, ошибки сети/API с повтором и 401 — без сети и токенов.
 
-Экран «Глава» (T-009, `web/src/screens/ChapterScreen.tsx`) читает
+Экран «Глава» (T-009, спека 003 — историческое описание; текущий экран — по правилу «Структура TMA» выше, `web/src/screens/ChapterScreen.tsx`) читает
 `GET /api/chapters/:chapterId` по `chapterId` из маршрута через
 `ChaptersApi.text` (`api/chapters.ts`, тип `ChapterTextResponse` из
 `@contracts`) и показывает в шапке «Глава» и название книги, в теле — название
@@ -538,7 +737,7 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 ссылкой и back-кнопкой (управляемый адаптер `fakeTelegramWithBack` из
 `test/fakes.ts`) — без сети и токенов.
 
-Экран «Диктовка» (T-014, спека 007 T-005, `web/src/screens/DictationScreen.tsx`)
+Экран «Диктовка» (T-014, спека 007 T-005 — историческое описание, `web/src/screens/DictationScreen.tsx`)
 открывается по `/chapters/:chapterId/dictate` и после чтения главы
 (`GET /api/chapters/:id`) делает её активной через
 `POST /api/chapters/:chapterId/activate`; если книга главы не активна, сначала
@@ -562,13 +761,12 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 не подтверждёнными текстами. Текстовая вкладка (`POST /api/dictation/text`) и
 `pending_dictations` (`GET /api/dictation/pending`, `pending/apply` один раз)
 сохраняют прежнее поведение. Недоступные `MediaRecorder` и микрофон
-объясняются по-русски без ссылки на бота и без запроса `GET /api/session`;
-ссылка «Черновики» ведёт на `/drafts`. Проверки —
+объясняются по-русски без ссылки на бота; ссылка «Черновики» ведёт на `/drafts`. Проверки —
 `web/src/screens/DictationScreen.test.tsx`, `DictationScreen.text.test.tsx`,
 `web/src/media/recorder.test.ts`, `web/src/test/e2e-drafts.test.tsx` и
 `e2e-drafts-edge.test.tsx`; CSS — `styles/components.css`.
 
-Экран «Черновики» (спека 007 T-006, `web/src/screens/DraftsScreen.tsx`)
+Экран «Черновики» (спека 007 T-006 — историческое описание, `web/src/screens/DraftsScreen.tsx`)
 открывается по `/drafts`, читает `GET /api/dictation/texts` через
 `web/src/api/dictation-texts.ts` и показывает единый список не подтверждённых
 текстов и черновиков владельца: подписи статусов/этапов («Не подтверждено»,
@@ -588,7 +786,7 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 `web/src/test/ui-gates.test.tsx` (семь экранов), `web/src/routes.test.tsx`,
 `web/src/styles/tokens.test.ts` и e2e `e2e-drafts*`.
 
-Экран «Правка главы» (T-015, `web/src/screens/EditScreen.tsx`) открывается по
+Экран «Правка главы» (T-015, спека 003 — историческое описание, `web/src/screens/EditScreen.tsx`) открывается по
 `/chapters/:chapterId/edit` и после чтения главы делает её активной: сначала
 `POST /api/books/:bookId/activate`, если книга не активна, затем
 `POST /api/chapters/:chapterId/activate` — план правки строится для активной
@@ -611,7 +809,7 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 фейковом сервере правок (`test/edit-fakes.ts`), запись — `FakeMediaRecorder` из
 `test/dictation-fakes.ts`.
 
-Экран «Предпросмотр правки» (T-015, `web/src/screens/EditPreviewScreen.tsx`)
+Экран «Предпросмотр правки» (T-015, спека 003 — историческое описание, `web/src/screens/EditPreviewScreen.tsx`)
 открывается по `/edits/:editId` и восстанавливает предпросмотр из
 `GET /api/edits/:editId`: `summary`, название главы и затронутый фрагмент
 «до/после». Сервер пересчитывает фрагмент по сохранённому плану (ADR-023),
@@ -632,7 +830,7 @@ Telegram BackButton используют один `backTo` в `Header`, поэт
 фрагмент, «Применить» с обновлением главы, «Отменить» без изменения текста,
 stale, повторное решение, отказ с ошибкой и чужой id; сеть не используется.
 
-Экран «Экспорт» (T-016, `web/src/screens/ExportScreen.tsx`) открывается по
+Экран «Экспорт» (T-016, спека 003 — историческое описание, `web/src/screens/ExportScreen.tsx`) открывается по
 `/export` и собирает файл через `POST /api/export`, не скачивая его: сервер
 отправляет Markdown/DOCX в личный чат автора (ADR-025), а TMA получает квитанцию
 `{ kind: "sent", filename, format }` и показывает «Файл отправлен в чат бота» с
@@ -1207,6 +1405,12 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   `specs/008-ui-fixes-and-polish/plan.md` — промпт/обёртка плана правки,
   удаление книг/глав и визуальное направление (§7), гейты; `spec.md` — сценарии
   спеки 008. Решения — ADR-059…ADR-067; индекс — `memory/MEMORY.md`.
+  `specs/009-tma-prototype-redesign/plan.md` — визуальная система «Yasnaya
+  Polyana & Lamp», режим лампы, компоненты, маршруты и шторки, название/поиск
+  черновиков, переименование книги и область правки абзаца; `spec.md` —
+  FR-1…FR-5. Решения — ADR-069…ADR-084; `README.md` и `test/docs.test.ts`
+  описывают и проверяют новую структуру, режим лампы, маршруты `PATCH`,
+  поле `title`/миграцию `006` и область правки абзаца.
 - `.env.example` содержит все переменные, которые читает `src/config.ts`, с
   пустыми значениями; полноту шаблона проверяет ровно один тест —
   `test/config.test.ts`, а `test/docs.test.ts` проверяет, что каждая переменная
@@ -1260,8 +1464,9 @@ npm run latency        # p50/p95 по dictation_runs или --fixture <json>, ц
   пустой `initData` даёт тот же экран до первого запроса, а `401` не повторяется;
   экраны берут клиент из `ApiClientProvider`, поэтому компонентные тесты
   подменяют `fetchImpl` и не выходят в сеть;
-  `api/upload.ts` — XHR с прогрессом и `abort`. Неизвестный маршрут ведёт на
-  `/books`, невалидный или отсутствующий id — на родительский экран. В
+  `api/upload.ts` — XHR с прогрессом и `abort`, область абзаца — заголовком
+  `X-Edit-Paragraph-Index`. Неизвестный маршрут ведёт на `/toc`, невалидный или
+  отсутствующий id — на родительский экран или `/`. В
   клиентский бандл не попадают `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
   `GROQ_API_KEY`, `OPENCODE_GO_API_KEY`, `OPENCODE_GO_SESSION`, `DATABASE_URL`
   и значения `initData` — это проверяет
