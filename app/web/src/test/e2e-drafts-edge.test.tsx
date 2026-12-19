@@ -100,16 +100,20 @@ describe("e2e TMA: черновики — удалённая глава, busy и
     ).toBeInTheDocument();
     const preview = await screen.findByText(TARGET_RAW);
     const card = preview.closest("article") as HTMLElement;
-    expect(within(card).getAllByText("Черновик").length).toBeGreaterThanOrEqual(
-      1,
-    );
+    expect(within(card).getByText("Цель не выбрана")).toBeInTheDocument();
 
-    // Подтверждение без явной главы: целевая глава исчезла → черновик,
-    // выбранная глава не меняется.
+    // Шторка «Просмотр черновика»: подтверждение без явной главы при
+    // удалённой цели превращает запись в черновик, выбранная глава не меняется.
+    await user.click(within(card).getByRole("button", { name: "Открыть" }));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Просмотр черновика",
+    });
     await user.click(
-      within(card).getByRole("button", { name: "Записать в главу" }),
+      within(sheet).getByRole("button", { name: "Записать в главу" }),
     );
-    expect(await screen.findByText(DRAFT_SAVED_MESSAGE)).toBeInTheDocument();
+    expect(
+      await within(sheet).findByText(DRAFT_SAVED_MESSAGE),
+    ).toBeInTheDocument();
     const draft = await dictationTextDetail(f.aliceClient, uploaded.text.id);
     expect(draft.text.state).toBe("draft");
     expect(draft.text.rawText).toBe(TARGET_RAW);
@@ -117,19 +121,16 @@ describe("e2e TMA: черновики — удалённая глава, busy и
       (await chapterText(f.aliceClient, chosenChapterId)).chapter.text,
     ).toBe("");
 
-    // Выбор другой книги и главы в пикере: черновик пишется в выбранную цель.
-    const draftCard = (
-      await screen.findByText(TARGET_RAW)
-    ).closest("article") as HTMLElement;
-    await user.click(within(draftCard).getByText("Выбрать другую главу"));
-    const bookSelect = await screen.findByLabelText("Книга");
+    // Выбор другой книги и главы в шторке: черновик пишется в выбранную цель.
+    const bookSelect = await within(sheet).findByLabelText("Книга");
     await user.selectOptions(bookSelect, chosenBook.id);
-    const chapterSelect = await screen.findByLabelText("Глава");
+    const chapterSelect = await within(sheet).findByLabelText("Глава");
     await user.selectOptions(chapterSelect, chosenChapterId);
     await user.click(
-      within(draftCard).getByRole("button", { name: "Записать в главу" }),
+      within(sheet).getByRole("button", { name: "Записать в главу" }),
     );
     await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText(TARGET_RAW)).toBeNull();
     });
     expect(

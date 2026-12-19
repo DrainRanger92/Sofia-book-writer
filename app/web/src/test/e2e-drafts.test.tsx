@@ -281,12 +281,19 @@ describe("e2e TMA: черновики голосовой диктовки", () =
       within(formattedCard).getByText("Готово: выберите вариант"),
     ).toBeInTheDocument();
     await user.click(
-      within(formattedCard).getByRole("radio", { name: "Отформатированный" }),
+      within(formattedCard).getByRole("button", { name: "Открыть" }),
+    );
+    const sheet = await screen.findByRole("dialog", {
+      name: "Просмотр черновика",
+    });
+    await user.click(
+      within(sheet).getByRole("tab", { name: "Отформатированный" }),
     );
     await user.click(
-      within(formattedCard).getByRole("button", { name: "Записать в главу" }),
+      within(sheet).getByRole("button", { name: "Записать в главу" }),
     );
     await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText(FORMATTED_RAW)).toBeNull();
     });
 
@@ -339,7 +346,7 @@ describe("e2e TMA: черновики голосовой диктовки", () =
     const rawPreview = await screen.findByText(RAW_ONLY);
     const rawCard = rawPreview.closest("article") as HTMLElement;
     await user.click(
-      within(rawCard).getByRole("button", { name: "Записать в главу" }),
+      within(rawCard).getByRole("button", { name: "Записать" }),
     );
     await waitFor(() => {
       expect(screen.queryByText(RAW_ONLY)).toBeNull();

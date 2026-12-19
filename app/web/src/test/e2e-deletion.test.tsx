@@ -714,17 +714,24 @@ describe("e2e TMA: удаление главы", () => {
     ).toBeInTheDocument();
     const preview = await screen.findByText(VOICE_RAW);
     const card = preview.closest("article") as HTMLElement;
-    expect(within(card).getAllByText("Черновик").length).toBeGreaterThanOrEqual(1);
-    await user.click(within(card).getByText("Выбрать другую главу"));
-    await user.selectOptions(await screen.findByLabelText("Книга"), bookId);
+    expect(within(card).getByText("Цель не выбрана")).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Открыть" }));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Просмотр черновика",
+    });
     await user.selectOptions(
-      await screen.findByLabelText("Глава"),
+      await within(sheet).findByLabelText("Книга"),
+      bookId,
+    );
+    await user.selectOptions(
+      await within(sheet).findByLabelText("Глава"),
       remainingChapterId,
     );
     await user.click(
-      within(card).getByRole("button", { name: "Записать в главу" }),
+      within(sheet).getByRole("button", { name: "Записать в главу" }),
     );
     await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.queryByText(VOICE_RAW)).toBeNull();
     });
     expect(await screen.findByText("Черновиков пока нет")).toBeInTheDocument();

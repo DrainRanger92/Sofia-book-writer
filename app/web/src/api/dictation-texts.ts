@@ -1,16 +1,18 @@
 /**
  * API не подтверждённых текстов и черновиков TMA (specs/007-dictation-drafts/
- * plan.md §6.2, §7.3, 007/T-006).
+ * plan.md §6.2, §7.3, 007/T-006; specs/009-tma-prototype-redesign/plan.md §7.4,
+ * 009/T-013).
  *
- * Тонкая обёртка над общим `ApiClient`: пути и обязательный `Idempotency-Key`
- * мутирующих действий (`format`, `draft`, `confirm`) живут здесь, а экран
- * «Черновики» не собирает URL и заголовки вручную. `DELETE` идемпотентен на
- * сервере и ключа не требует. Типы запросов и ответов берутся из общих
- * контрактов (`import type`, без серверного кода и дублирования полей).
+ * Тонкая обёртка над общим `ApiClient`: пути, query поиска и обязательный
+ * `Idempotency-Key` мутирующих POST (`format`, `draft`, `confirm`) живут здесь,
+ * а экраны не собирают URL и заголовки вручную. `PATCH` переименования и
+ * `DELETE` идемпотентны по смыслу и ключа не требуют. Типы запросов и ответов
+ * берутся из общих контрактов (`import type`, без серверного кода и
+ * дублирования полей): `title: string | null` в списке и деталях.
  *
- * Ключи кэша TanStack Query тоже объявлены рядом с API: список и детали одной
- * записи обновляются точечно, поэтому действие с одним элементом не задевает
- * остальные.
+ * Ключи кэша TanStack Query: у списка с поиском ключ `["dictation-texts", q]`,
+ * а инвалидация и обновление всех вариантов идут по префиксу
+ * `["dictation-texts"]`, общему с меню-переплётом.
  */
 import type {
   DictationTextConfirmRequest,
@@ -19,6 +21,7 @@ import type {
   DictationTextDraftResponse,
   DictationTextFormatResponse,
   DictationTextsListResponse,
+  DictationTextTitleRequest,
 } from "@contracts";
 import {
   IDEMPOTENCY_HEADER,
@@ -33,19 +36,44 @@ import {
   dictationTextsPath,
 } from "./dictation";
 
-/** Ключ списка активных текстов и черновиков владельца. */
+/**
+ * Префикс всех кэшей списков черновиков: `["dictation-texts"]`. По нему идут
+ * инвалидация и обновление списков с любым поисковым запросом, а также общий
+ * с меню-переплётом кэш счётчика.
+ */
 export const dictationTextsQueryKey = ["dictation-texts"] as const;
+
+/** Ключ списка для конкретного поискового запроса: `["dictation-texts", q]`. */
+export const dictationTextsListQueryKey = (q: string) =>
+  ["dictation-texts", q] as const;
 
 /** Ключ деталей одного текста: раскрытие полного текста без обрезки. */
 export const dictationTextQueryKey = (textId: string) =>
   ["dictation-text", textId] as const;
 
+export interface DictationTextsListOptions extends RequestOptions {
+  /** Поисковый запрос `q`; пустой/отсутствующий возвращает весь список. */
+  q?: string | undefined;
+}
+
 export interface DictationTextsApi {
-  /** `GET /api/dictation/texts`: активные записи владельца, новые первыми. */
-  list(options?: RequestOptions): Promise<DictationTextsListResponse>;
+  /**
+   * `GET /api/dictation/texts[?q=…]`: активные записи владельца, новые первыми.
+   * Непустой `q` кодируется в query и ищется на сервере.
+   */
+  list(options?: DictationTextsListOptions): Promise<DictationTextsListResponse>;
   /** `GET /api/dictation/texts/:textId`: полный текст, статус и цель записи. */
   detail(
     textId: string,
+    options?: RequestOptions,
+  ): Promise<DictationTextDetailResponse>;
+  /**
+   * `PATCH /api/dictation/texts/:textId`: `{ title }`; `null` и пустая строка
+   * очищают название. Маршрут идемпотентен и не требует `Idempotency-Key`.
+   */
+  rename(
+    textId: string,
+    title: string | null,
     options?: RequestOptions,
   ): Promise<DictationTextDetailResponse>;
   /**
@@ -77,17 +105,33 @@ export interface DictationTextsApi {
   remove(textId: string, options?: RequestOptions): Promise<void>;
 }
 
+function listPath(q: string | undefined): string {
+  const base = dictationTextsPath();
+  if (q === undefined || q === "") {
+    return base;
+  }
+  return `${base}?q=${encodeURIComponent(q)}`;
+}
+
 export function createDictationTextsApi(
   client: ApiClient,
 ): DictationTextsApi {
   return {
-    list: (options = {}) =>
-      client.get<DictationTextsListResponse>(dictationTextsPath(), options),
+    list: ({ q, ...options } = {}) =>
+      client.get<DictationTextsListResponse>(listPath(q), options),
     detail: (textId, options = {}) =>
       client.get<DictationTextDetailResponse>(
         dictationTextDetailPath(textId),
         options,
       ),
+    rename: (textId, title, options = {}) => {
+      const body: DictationTextTitleRequest = { title };
+      return client.patch<DictationTextDetailResponse>(
+        dictationTextDetailPath(textId),
+        body,
+        options,
+      );
+    },
     format: (textId, idempotencyKey, options = {}) =>
       client.post<DictationTextFormatResponse>(
         dictationTextFormatPath(textId),

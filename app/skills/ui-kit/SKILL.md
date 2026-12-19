@@ -203,6 +203,10 @@ T-010 (`S`) 2,83M лежит между `M` T-007 (2,33M) и `M` T-004 (3,24M). 
   `../api`/`../lib/validation`; T-011 009 (шторка «Правка главы») поймал это
   только на полном `npm test` после 69% dev, вынос логики в `ChapterScreen`
   стоил +5,54M и дал экран 1 564 строки (факты `150`, `152`, ADR-075).
+  **T-013 009 повторил ошибку** (критерий сам назвал `components/DraftSheet.tsx`):
+  полный `npm test` на 83% dev красный, перенос шторки 1 078 строк в
+  `screens/DraftSheet.tsx` стоил 3,46M / 8 шагов (факт `158`, ADR-077, скил
+  `presentational-boundary`); полный `npm test` — после каркаса, не на 80% dev.
   Оболочка шторки — в `components/` (props + `children`, фокус-ловушка с
   `closest("[hidden]")`), контейнер/шаги/API — в `screens/`.
 - Включать глобальный запрос (`GET /api/session`) в `AppLayout` без общей

@@ -133,8 +133,12 @@ const SCREENS: readonly ScreenGate[] = [
     name: "Черновики",
     components: [
       { module: "screens/DraftsScreen.tsx", component: "DraftsScreen" },
+      { module: "screens/DraftSheet.tsx", component: "DraftSheet" },
     ],
-    tests: ["screens/DraftsScreen.test.tsx"],
+    tests: [
+      "screens/DraftsScreen.test.tsx",
+      "screens/DraftSheet.test.tsx",
+    ],
     states: [
       "Загрузка черновиков",
       "список и статусы",
@@ -145,6 +149,15 @@ const SCREENS: readonly ScreenGate[] = [
       "ошибка сети показывает русский текст и повтор",
       "опрос",
       "оформляет карточки черновиков",
+      "серверный поиск",
+      "Ничего не найдено",
+      "ошибка поиска",
+      "переименовывает",
+      "400",
+      "404",
+      "draft_saved",
+      "удаляет с инлайн-подтверждением",
+      "счётчик в меню",
     ],
   },
 ];
