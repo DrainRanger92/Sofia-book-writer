@@ -20,7 +20,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BooksResponse, ChapterStructure } from "@contracts";
 import { DOCX_MIME_TYPE } from "../../../src/adapters/export/docx.js";
 import { MARKDOWN_MIME_TYPE } from "../../../src/adapters/export/markdown.js";
@@ -51,10 +51,32 @@ const TEXT_FORMATTED = "Вторая часть рукописи.";
 const EDITED_PARAGRAPH = "Короткий второй абзац.";
 const EDIT_SUMMARY = "Сокращает второй абзац.";
 const EDIT_INSTRUCTION = "Сократи второй абзац";
+/** Та же дата, что у сервера экспорта в e2e-harness: имя файла детерминировано. */
+const EXPORTED_AT = new Date("2026-02-14T23:30:00.000Z");
 /** Telegram id подделанной подписи: сервер не должен создать такого автора. */
 const FORGED_TELEGRAM_ID = 919_999;
 
 const fixture = useTmaFixture();
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/**
+ * Подменяет только `new Date()` без аргументов (часы предпросмотра TMA),
+ * оставляя `Date.now()` настоящим: подпись `initData` проверяется по реальному
+ * времени сервера, а имя файла в квитанции — по фиксированной дате harness.
+ */
+function stubPreviewDate(date: Date): void {
+  const RealDate = globalThis.Date;
+  const ProxyDate = new Proxy(RealDate, {
+    construct(target, args, newTarget) {
+      const nextArgs = args.length === 0 ? [date.getTime()] : args;
+      return Reflect.construct(target, nextArgs, newTarget);
+    },
+  });
+  vi.stubGlobal("Date", ProxyDate);
+}
 
 function requireFixture(): TmaE2EFixture {
   return fixture();
@@ -304,6 +326,8 @@ describe("e2e TMA: основной путь автора через шесть 
     ).toBeInTheDocument();
 
     // --- Экран «Экспорт»: Markdown отправлен в чат бота, TMA показывает успех.
+    // Дата предпросмотра совпадает с фиксированной датой сервера в harness.
+    stubPreviewDate(EXPORTED_AT);
     await user.click(screen.getByRole("link", { name: "Экспорт" }));
     expect(
       await screen.findByRole("heading", { level: 1, name: "Экспорт" }),
@@ -311,33 +335,52 @@ describe("e2e TMA: основной путь автора через шесть 
     // Ссылка из главы открывает экспорт с предвыбором книги и главы.
     expect(await screen.findByRole("radio", { name: "Глава" })).toBeChecked();
     expect((screen.getByLabelText("Книга") as HTMLSelectElement).value).not.toBe("");
+    const previewName = (): string =>
+      document.querySelector(".export__preview-name")?.textContent ?? "";
+    const receiptName = (): string =>
+      document.querySelector(".export__result-file")?.textContent ?? "";
     // Экспортируем всю книгу: оба файла — в чат автора.
     await user.click(screen.getByRole("radio", { name: "Вся книга" }));
     await user.click(await screen.findByRole("radio", { name: "Markdown" }));
+    // Предпросмотр — серверное имя: слаг, дата UTC и расширение.
+    const markdownPreview = previewName();
+    expect(markdownPreview).toMatch(
+      /^Будет отправлен: roman-o-sofii-\d{4}-\d{2}-\d{2}\.md$/u,
+    );
+    const markdownFilename = markdownPreview.replace("Будет отправлен: ", "");
     await user.click(screen.getByRole("button", { name: "Отправить файл в чат" }));
     expect(await screen.findByText("Файл отправлен в чат бота")).toBeInTheDocument();
-    expect(document.querySelector(".export__result-file")?.textContent).toMatch(/\.md$/u);
+    // Квитанция совпадает с предпросмотром и с именем файла в чате.
+    const markdownReceipt = receiptName();
+    expect(markdownReceipt).toBe(markdownFilename);
+    expect(markdownReceipt).toMatch(/^roman-o-sofii-\d{4}-\d{2}-\d{2}\.md$/u);
 
     expect(f.messaging.documents).toHaveLength(1);
     const markdown = f.messaging.documents[0];
     expect(markdown?.chatId).toBe(ALICE_TELEGRAM_ID);
     expect(markdown?.document.mimeType).toBe(MARKDOWN_MIME_TYPE);
-    expect(markdown?.document.filename.endsWith(".md")).toBe(true);
+    expect(markdown?.document.filename).toBe(markdownReceipt);
     expect(new TextDecoder().decode(markdown?.document.data)).toBe(
       `# ${BOOK_TITLE}\n\n## Начало\n\n${fullText}\n\n## Середина\n\n## Финал\n`,
     );
 
-    // DOCX — второй файл в тот же чат.
+    // DOCX — второй файл в тот же чат, тоже сверяется с предпросмотром.
     await user.click(screen.getByRole("radio", { name: "DOCX" }));
+    const docxPreview = previewName();
+    expect(docxPreview).toMatch(
+      /^Будет отправлен: roman-o-sofii-\d{4}-\d{2}-\d{2}\.docx$/u,
+    );
+    const docxFilename = docxPreview.replace("Будет отправлен: ", "");
     await user.click(screen.getByRole("button", { name: "Отправить файл в чат" }));
     await waitFor(() => {
       expect(f.messaging.documents).toHaveLength(2);
+      expect(receiptName()).toBe(docxFilename);
     });
-    expect(document.querySelector(".export__result-file")?.textContent).toMatch(/\.docx$/u);
+    expect(receiptName()).toMatch(/^roman-o-sofii-\d{4}-\d{2}-\d{2}\.docx$/u);
     const docx = f.messaging.documents[1];
     expect(docx?.chatId).toBe(ALICE_TELEGRAM_ID);
     expect(docx?.document.mimeType).toBe(DOCX_MIME_TYPE);
-    expect(docx?.document.filename.endsWith(".docx")).toBe(true);
+    expect(docx?.document.filename).toBe(receiptName());
     expect(docx?.document.data.byteLength).toBeGreaterThan(0);
 
     // Пустая книга: файл не создаётся, TMA показывает сообщение.

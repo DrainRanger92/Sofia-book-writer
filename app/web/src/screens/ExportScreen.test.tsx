@@ -20,7 +20,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BooksResponse,
   ChapterStructure,
@@ -34,6 +34,7 @@ import {
   INIT_DATA_HEADER,
 } from "../api/client";
 import { EXPORT_PATH } from "../api/export";
+import { exportFileName as serverExportFileName } from "../../../src/adapters/export/common.js";
 import {
   apiError,
   deferred,
@@ -53,6 +54,31 @@ const FIRST_CHAPTER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const SECOND_CHAPTER_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const OTHER_CHAPTER_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
 const FOREIGN_BOOK_ID = "99999999-9999-4999-8999-999999999999";
+
+/** Фиксированная дата UTC: имя в предпросмотре и квитанции детерминированно. */
+const FIXED_NOW = new Date("2026-02-14T23:30:00.000Z");
+const FIXED_DATE = "2026-02-14";
+const FORMAT_EXTENSION = { markdown: "md", docx: "docx" } as const;
+
+/** Серверное имя файла для той же цели, формата и даты UTC, что у экрана. */
+function serverFileName(
+  title: string,
+  scope: "book" | "chapter",
+  format: keyof typeof FORMAT_EXTENSION,
+): string {
+  return serverExportFileName(title, FIXED_NOW, scope, FORMAT_EXTENSION[format]);
+}
+
+beforeEach(() => {
+  // Подменяем только Date: таймеры Testing Library и React Query остаются
+  // настоящими, а оба имени считаются на одну и ту же дату UTC.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(FIXED_NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 /** Ключ идемпотентности — UUID v4, как его проверяет сервер. */
 const UUID_PATTERN =
@@ -222,7 +248,7 @@ class FakeExportServer {
       }
       return {
         kind: "sent",
-        filename: `${book.title}.${extension}`,
+        filename: serverExportFileName(book.title, new Date(), "book", extension),
         format: request.format,
       };
     }
@@ -232,7 +258,12 @@ class FakeExportServer {
       if (chapter) {
         return {
           kind: "sent",
-          filename: `${chapter.title}.${extension}`,
+          filename: serverExportFileName(
+            chapter.title,
+            new Date(),
+            "chapter",
+            extension,
+          ),
           format: request.format,
         };
       }
@@ -453,7 +484,7 @@ describe("экран «Экспорт»: выбор книги и главы", (
     expect(markdown).toBeChecked();
     expect(markdown.closest("label")).toHaveClass("export__option--active");
     expect(scopeBook.closest("label")).toHaveClass("export__option--active");
-    expect(screen.getByText("Будет отправлен: Повесть.md")).toHaveClass(
+    expect(screen.getByText("Будет отправлен: povest-2026-02-14.md")).toHaveClass(
       "export__preview-name",
     );
 
@@ -461,21 +492,105 @@ describe("экран «Экспорт»: выбор книги и главы", (
     expect(scopeChapter).toBeChecked();
     expect(scopeChapter.closest("label")).toHaveClass("export__option--active");
     expect(scopeBook.closest("label")).not.toHaveClass("export__option--active");
-    expect(screen.getByText("Будет отправлен: Начало.md")).toBeInTheDocument();
+    expect(screen.getByText("Будет отправлен: nachalo-2026-02-14.md")).toBeInTheDocument();
 
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Глава" }),
       SECOND_CHAPTER_ID,
     );
-    expect(screen.getByText("Будет отправлен: Поединок.md")).toBeInTheDocument();
+    expect(screen.getByText("Будет отправлен: poedinok-2026-02-14.md")).toBeInTheDocument();
 
     await user.click(docx);
     expect(docx).toBeChecked();
     expect(docx.closest("label")).toHaveClass("export__option--active");
     expect(markdown.closest("label")).not.toHaveClass("export__option--active");
     expect(
-      screen.getByText("Будет отправлен: Поединок.docx"),
+      screen.getByText("Будет отправлен: poedinok-2026-02-14.docx"),
     ).toBeInTheDocument();
+  });
+
+  it("паритет имени в предпросмотре и квитанции: транслит, дата UTC и фолбэки", async () => {
+    const user = userEvent.setup();
+    const server = new FakeExportServer({
+      books: [
+        testBook(ACTIVE_BOOK_ID, "Моя книга: черновик", true),
+        testBook(OTHER_BOOK_ID, "   "),
+      ],
+      activeBookId: ACTIVE_BOOK_ID,
+      chapters: {
+        [ACTIVE_BOOK_ID]: [
+          testChapter(FIRST_CHAPTER_ID, "Глава 1. Начало", 0, 10),
+          testChapter(SECOND_CHAPTER_ID, "   ", 1, 5),
+        ],
+        [OTHER_BOOK_ID]: [testChapter(OTHER_CHAPTER_ID, "", 0, 5)],
+      },
+    });
+    const previewName = (): string =>
+      document.querySelector(".export__preview-name")?.textContent ?? "";
+    const receiptName = (): string =>
+      document.querySelector(".export__result-file")?.textContent ?? "";
+
+    renderExport(server);
+    await waitForBook(ACTIVE_BOOK_ID);
+    await screen.findByText("Глав: 2 · Всего: 15 слов");
+    await user.click(screen.getByRole("radio", { name: "Markdown" }));
+
+    // Кириллица транслитерируется, дата и расширение — как у сервера.
+    const bookName = serverFileName("Моя книга: черновик", "book", "markdown");
+    expect(bookName).toBe("moya-kniga-chernovik-2026-02-14.md");
+    expect(previewName()).toBe(`Будет отправлен: ${bookName}`);
+    await user.click(
+      screen.getByRole("button", { name: "Отправить файл в чат" }),
+    );
+    expect(
+      await screen.findByText("Файл отправлен в чат бота"),
+    ).toBeInTheDocument();
+    expect(receiptName()).toBe(bookName);
+    expect(previewName()).toBe(`Будет отправлен: ${receiptName()}`);
+    expect(server.sentFiles).toEqual([bookName]);
+
+    // Пробельное название главы даёт серверный фолбэк chapter и новый формат.
+    await user.click(screen.getByRole("radio", { name: "Глава" }));
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Глава" }),
+      SECOND_CHAPTER_ID,
+    );
+    await user.click(screen.getByRole("radio", { name: "DOCX" }));
+    const chapterName = serverFileName("   ", "chapter", "docx");
+    expect(chapterName).toBe(`chapter-${FIXED_DATE}.docx`);
+    expect(previewName()).toBe(`Будет отправлен: ${chapterName}`);
+    await user.click(
+      screen.getByRole("button", { name: "Отправить файл в чат" }),
+    );
+    await screen.findByText("Файл отправлен в чат бота");
+    expect(receiptName()).toBe(chapterName);
+    expect(previewName()).toBe(`Будет отправлен: ${receiptName()}`);
+    expect(server.sentFiles).toEqual([bookName, chapterName]);
+
+    // Пустое название книги даёт фолбэк book; пустое название главы — chapter.
+    await user.selectOptions(screen.getByLabelText("Книга"), OTHER_BOOK_ID);
+    expect(
+      await screen.findByText("Глав: 1 · Всего: 5 слов"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Markdown" }));
+    const fallbackBookName = serverFileName("   ", "book", "markdown");
+    expect(fallbackBookName).toBe(`book-${FIXED_DATE}.md`);
+    expect(previewName()).toBe(`Будет отправлен: ${fallbackBookName}`);
+    await user.click(
+      screen.getByRole("button", { name: "Отправить файл в чат" }),
+    );
+    await screen.findByText("Файл отправлен в чат бота");
+    expect(receiptName()).toBe(fallbackBookName);
+    expect(previewName()).toBe(`Будет отправлен: ${receiptName()}`);
+    expect(server.sentFiles).toEqual([bookName, chapterName, fallbackBookName]);
+
+    await user.click(screen.getByRole("radio", { name: "Глава" }));
+    const fallbackChapterName = serverFileName("", "chapter", "markdown");
+    expect(fallbackChapterName).toBe(`chapter-${FIXED_DATE}.md`);
+    expect(previewName()).toBe(`Будет отправлен: ${fallbackChapterName}`);
+    await user.click(screen.getByRole("radio", { name: "DOCX" }));
+    const fallbackChapterDocx = serverFileName("", "chapter", "docx");
+    expect(previewName()).toBe(`Будет отправлен: ${fallbackChapterDocx}`);
   });
 
   it("выбор другой книги загружает её главы и не меняет активную книгу", async () => {
@@ -533,7 +648,7 @@ describe("экран «Экспорт»: выбор книги и главы", (
     expect(
       await screen.findByText("Файл отправлен в чат бота"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Пролог.md")).toBeInTheDocument();
+    expect(screen.getByText("prolog-2026-02-14.md")).toBeInTheDocument();
     expect(server.exportBodies).toEqual([
       { scope: "chapter", targetId: OTHER_CHAPTER_ID, format: "markdown" },
     ]);
@@ -601,7 +716,7 @@ describe("экран «Экспорт»: выбор книги и главы", (
     );
 
     expect(await screen.findByText("Файл отправлен в чат бота")).toBeInTheDocument();
-    expect(screen.getByText("Роман.docx")).toBeInTheDocument();
+    expect(screen.getByText("roman-2026-02-14.docx")).toBeInTheDocument();
     // Экспорт не активировал книгу и не изменил серверное состояние.
     expect(server.snapshot()).toEqual(before);
     expect(server.calls.some((call) => /activate/u.test(call.url))).toBe(false);
@@ -623,7 +738,7 @@ describe("экран «Экспорт»: отправка файла", () => {
     expect(
       await screen.findByText("Файл отправлен в чат бота"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Повесть.md")).toBeInTheDocument();
+    expect(screen.getByText("povest-2026-02-14.md")).toBeInTheDocument();
     expect(screen.queryByText("Экспортировать нечего")).toBeNull();
 
     expect(server.exportBodies).toEqual([
@@ -637,7 +752,7 @@ describe("экран «Экспорт»: отправка файла", () => {
       server.exportKeys[0],
     );
     expect(exportCall?.headers.get(INIT_DATA_HEADER)).toBe(TEST_INIT_DATA);
-    expect(server.sentFiles).toEqual(["Повесть.md"]);
+    expect(server.sentFiles).toEqual(["povest-2026-02-14.md"]);
     // Экран ничего не меняет: никаких активаций, переименований и правок.
     expect(
       server.calls.every(
@@ -667,11 +782,11 @@ describe("экран «Экспорт»: отправка файла", () => {
     expect(
       await screen.findByText("Файл отправлен в чат бота"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Поединок.docx")).toBeInTheDocument();
+    expect(screen.getByText("poedinok-2026-02-14.docx")).toBeInTheDocument();
     expect(server.exportBodies).toEqual([
       { scope: "chapter", targetId: SECOND_CHAPTER_ID, format: "docx" },
     ]);
-    expect(server.sentFiles).toEqual(["Поединок.docx"]);
+    expect(server.sentFiles).toEqual(["poedinok-2026-02-14.docx"]);
   });
 
   it("блокирует кнопку на время запроса, повтор не отправляет второй файл", async () => {
@@ -703,7 +818,7 @@ describe("экран «Экспорт»: отправка файла", () => {
     expect(
       await screen.findByText("Файл отправлен в чат бота"),
     ).toBeInTheDocument();
-    expect(server.sentFiles).toEqual(["Повесть.md"]);
+    expect(server.sentFiles).toEqual(["povest-2026-02-14.md"]);
 
     // Повторное нажатие после успеха идёт с тем же ключом: сервер возвращает
     // сохранённый ответ, второй файл в чат не уходит.
@@ -712,7 +827,7 @@ describe("экран «Экспорт»: отправка файла", () => {
       expect(server.exportBodies).toHaveLength(2);
     });
     expect(server.exportKeys[1]).toBe(server.exportKeys[0]);
-    expect(server.sentFiles).toEqual(["Повесть.md"]);
+    expect(server.sentFiles).toEqual(["povest-2026-02-14.md"]);
   });
 
   it("пустая книга: понятное сообщение без файла", async () => {
@@ -857,11 +972,11 @@ describe("экран «Экспорт»: отправка файла", () => {
     expect(
       await screen.findByText("Файл отправлен в чат бота"),
     ).toBeInTheDocument();
-    expect(screen.getByText("Поединок.docx")).toBeInTheDocument();
+    expect(screen.getByText("poedinok-2026-02-14.docx")).toBeInTheDocument();
     // Повтор идёт с тем же ключом, поэтому второй файл не отправляется.
     expect(server.exportKeys).toHaveLength(2);
     expect(server.exportKeys[1]).toBe(server.exportKeys[0]);
-    expect(server.sentFiles).toEqual(["Поединок.docx"]);
+    expect(server.sentFiles).toEqual(["poedinok-2026-02-14.docx"]);
   });
 
   it("исчезнувшая цель даёт «Не найдено.» без повтора и не сбрасывает выбор", async () => {
@@ -948,7 +1063,7 @@ describe("экран «Экспорт»: вёрстка формы и квита
     expect(screen.getByText("Файл отправлен в чат бота")).toHaveClass(
       "export__result-title",
     );
-    expect(screen.getByText("Повесть.md")).toHaveClass("export__result-file");
+    expect(screen.getByText("povest-2026-02-14.md")).toHaveClass("export__result-file");
   });
 });
 

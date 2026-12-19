@@ -155,6 +155,7 @@ const SCREENS: readonly ScreenGate[] = [
       "оформляет форму экспорта",
       "активные сегменты",
       "предпросмотр «Будет отправлен: …»",
+      "паритет имени в предпросмотре и квитанции",
       "Markdown",
       "DOCX",
       "Telegram BackButton",
@@ -269,6 +270,19 @@ describe("семь экранов и шторок: компонентные те
       // Интерфейс и названия сценариев — на русском, а не английские заглушки.
       expect(titles.join("\n"), screen.name).toMatch(/[А-Яа-яЁё]{4,}/u);
     }
+  });
+
+  it("«Экспорт» считает имя файла общим правилом и сверяет предпросмотр с квитанцией", () => {
+    const screenSource = readSource("screens/ExportScreen.tsx");
+    expect(screenSource).toMatch(/from "\.\.\/lib\/export-filename"/u);
+    expect(screenSource).toMatch(/\bexportFileName\s*\(/u);
+    expect(screenSource).not.toMatch(
+      /\$\{previewTargetTitle\}\.\$\{FORMAT_EXTENSION/u,
+    );
+    const testSource = readSource("screens/ExportScreen.test.tsx");
+    expect(testSource).toContain("serverExportFileName");
+    expect(testSource).toContain(".export__preview-name");
+    expect(testSource).toContain(".export__result-file");
   });
 
   it("названные it не пустые и не пропущены: в теле есть expect", () => {

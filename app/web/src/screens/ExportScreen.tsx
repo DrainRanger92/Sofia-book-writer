@@ -16,10 +16,11 @@
  *
  * Область («вся книга»/«глава») и формат — карточки-сегменты с явным активным
  * состоянием; под ними показывается предпросмотр имени файла «Будет отправлен:
- * …» (имя книги или главы и расширение выбранного формата), пока формат не
- * выбран — только название цели. Оформление — в терминах токенов дизайн-системы
- * (шрифты `--font-display`/`--font-body`, зоны ≥44 px, 320–430 px без
- * горизонтальной прокрутки), каркас — `AppLayout` и `Header` с возвратом.
+ * …» по тому же правилу, что у сервера (`<слаг>-<дата UTC>.<расширение>`), а
+ * пока формат не выбран — только название цели. Оформление — в терминах
+ * токенов дизайн-системы (шрифты `--font-display`/`--font-body`, зоны ≥44 px,
+ * 320–430 px без горизонтальной прокрутки), каркас — `AppLayout` и `Header` с
+ * возвратом.
  *
  * Экспорт ничего не меняет: экран не вызывает `activate`, не пишет структуру в
  * кэш и не трогает текст главы. Формат выбирается явно (по умолчанию не
@@ -57,6 +58,10 @@ import {
   Toast,
 } from "../components";
 import { describeError, isNotFound } from "../lib/errors";
+import {
+  exportFileName,
+  type ExportFileExtension,
+} from "../lib/export-filename";
 import { isUuid, newIdempotencyKey } from "../lib/uuid";
 import { wordsLabel } from "../lib/words";
 import { PATHS } from "../paths";
@@ -76,7 +81,7 @@ const SENT_MESSAGE = "Файл отправлен в чат бота";
 const PREVIEW_LABEL = "Предпросмотр файла";
 
 /** Расширение файла в предпросмотре имени: совпадает с рендерерами сервера. */
-const FORMAT_EXTENSION: Readonly<Record<ExportFormat, string>> = {
+const FORMAT_EXTENSION: Readonly<Record<ExportFormat, ExportFileExtension>> = {
   markdown: "md",
   docx: "docx",
 };
@@ -227,7 +232,12 @@ function ExportForm({ preselect }: ExportFormProps): ReactNode {
       : (selectedChapter?.title ?? null);
   const previewFileName =
     previewTargetTitle !== null && format !== null
-      ? `${previewTargetTitle}.${FORMAT_EXTENSION[format]}`
+      ? exportFileName(
+          previewTargetTitle,
+          new Date(),
+          scope === "book" ? "book" : "chapter",
+          FORMAT_EXTENSION[format],
+        )
       : null;
   const previewText =
     previewFileName !== null
