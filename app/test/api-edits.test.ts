@@ -24,6 +24,10 @@ import {
   EDIT_SCOPE_VIOLATION_MESSAGE,
   editPreviewResponseSchema,
 } from "../src/api/contracts.js";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../src/adapters/llm-prompts.js";
 import { PlanningError, TranscriptionError } from "../src/domain/errors.js";
 import { splitParagraphs } from "../src/domain/edit-plan.js";
 import type { Author, Chapter, EditOperation, EditPlan } from "../src/domain/types.js";
@@ -38,7 +42,11 @@ import {
   type FakeLlm,
 } from "./helpers/dictation.js";
 import { createTestEditService } from "./helpers/edits.js";
-import { TEST_PUBLIC_URL, buildSignedInitData } from "./helpers/init-data.js";
+import {
+  TEST_BOT_TOKEN,
+  TEST_PUBLIC_URL,
+  buildSignedInitData,
+} from "./helpers/init-data.js";
 import {
   startTestServer,
   testConfig,
@@ -771,6 +779,18 @@ describe("HTTP API предпросмотра правки (T-011)", () => {
     expect(dump).not.toContain(CHAPTER_TEXT);
     expect(dump).not.toContain(initDataFor(ALICE));
     expect(dump).not.toContain(key);
+    expect(dump).not.toContain(TEST_BOT_TOKEN);
+    for (const promptMarker of [
+      PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      "Команда автора:",
+      "Ограничение области правки",
+      "Ниже расшифровка диктовки",
+    ]) {
+      if (promptMarker !== "") {
+        expect(dump).not.toContain(promptMarker);
+      }
+    }
     // Диагностика осталась: статус, число операций и объёмы.
     expect(dump).toContain('"status":"proposed"');
     expect(dump).toContain('"operations":1');

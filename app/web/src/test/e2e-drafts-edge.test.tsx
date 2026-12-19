@@ -20,13 +20,16 @@ import {
   createBookViaApi,
   createChapterViaApi,
   dictationTextDetail,
+  expectCleanLogs,
   listDictationTexts,
   occurrences,
   seedBookWithChapter,
   uploadAudioViaApi,
 } from "./e2e-helpers";
 import {
+  ALICE_FIRST_NAME,
   ALICE_TELEGRAM_ID,
+  ALICE_USERNAME,
   openTma,
   useTmaFixture,
 } from "./e2e-harness";
@@ -147,6 +150,20 @@ describe("e2e TMA: черновики — удалённая глава, busy и
         TARGET_RAW,
       ),
     ).toBe(1);
+    expectCleanLogs(
+      f,
+      [
+        "Книга выбора",
+        "Книга с удаляемой главой",
+        TARGET_TITLE,
+        CHOSEN_TITLE,
+        TARGET_RAW,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("голос без активной главы сохраняется с пустой целью и подтверждается черновиком, не меняя главы", async () => {
@@ -192,6 +209,20 @@ describe("e2e TMA: черновики — удалённая глава, busy и
     const list = await listDictationTexts(f.aliceClient);
     expect(list.items.map((item) => item.id)).toEqual([uploaded.text.id]);
     expect(list.items[0]?.state).toBe("draft");
+    expectCleanLogs(
+      f,
+      [
+        "Книга с главой",
+        "Книга без глав",
+        "Глава с текстом",
+        "Текст главы.",
+        MISSING_RAW,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("409 chapter_busy сохраняет текст без дубля при повторе; повтор подтверждения и Idempotency-Key не добавляют текст второй раз", async () => {
@@ -300,5 +331,18 @@ describe("e2e TMA: черновики — удалённая глава, busy и
     expect(finalText).toBe(afterFirst);
     expect(occurrences(finalText, REPEAT_RAW)).toBe(1);
     expect(occurrences(finalText, BUSY_RAW)).toBe(1);
+    expectCleanLogs(
+      f,
+      [
+        "Книга занятости",
+        BUSY_TITLE,
+        BUSY_RAW,
+        REPEAT_RAW,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 });

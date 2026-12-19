@@ -26,6 +26,7 @@ import {
   createBookViaApi,
   dictateTextViaApi,
   expectApiFailure,
+  expectCleanLogs,
   idempotencyHeaders,
   listDictationTexts,
   proposeEditViaApi,
@@ -206,6 +207,27 @@ describe("e2e TMA: второй автор", () => {
       404,
       "not_found",
     );
+    // Новые маршруты: переименование книги и текста, поиск по чужим данным.
+    await expectApiFailure(
+      bobClient.patch(`/api/books/${bookId}`, { title: "Чужая книга" }),
+      404,
+      "not_found",
+    );
+    await expectApiFailure(
+      bobClient.patch(`/api/dictation/texts/${aliceVoice.text.id}`, {
+        title: "Чужое название черновика",
+      }),
+      404,
+      "not_found",
+    );
+    const bobSearch = await bobClient.get<{ items: unknown[] }>(
+      `/api/dictation/texts?q=${encodeURIComponent(ALICE_VOICE_RAW)}`,
+    );
+    expect(bobSearch.items).toEqual([]);
+    const bobSearchByName = await bobClient.get<{ items: unknown[] }>(
+      `/api/dictation/texts?q=${encodeURIComponent("Книга Анны")}`,
+    );
+    expect(bobSearchByName.items).toEqual([]);
     await expectApiFailure(
       bobClient.post(`/api/chapters/${chapterId}/activate`),
       404,
@@ -417,5 +439,28 @@ describe("e2e TMA: второй автор", () => {
     ]) {
       expect(logText, marker).not.toContain(marker);
     }
+    expectCleanLogs(
+      f,
+      [
+        "Книга Анны",
+        "Глава Анны",
+        "Книга без глав",
+        "Книга Бориса",
+        "Глава Бориса",
+        ALICE_TEXT,
+        ALICE_VOICE_RAW,
+        PENDING_TEXT,
+        "Чужая глава",
+        "Чужая книга",
+        "Чужое название черновика",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+        BOB_FIRST_NAME,
+        BOB_USERNAME,
+        String(BOB_TELEGRAM_ID),
+      ],
+      [f.aliceInitData, bobInitData],
+    );
   });
 });

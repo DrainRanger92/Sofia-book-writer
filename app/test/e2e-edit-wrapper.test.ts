@@ -12,11 +12,17 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
   EDIT_SCOPE_VIOLATION_MESSAGE,
   chapterTextResponseSchema,
   editApplyResponseSchema,
   editPreviewResponseSchema,
 } from "../src/api/contracts.js";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../src/adapters/llm-prompts.js";
+import { EDIT_STALE_MESSAGE } from "../src/http/api/errors.js";
 import type { FetchLike } from "../src/adapters/http.js";
 import {
   OPENCODE_GO_DEFAULT_MODEL,
@@ -61,6 +67,7 @@ interface Harness {
   app: TestApp;
   logs: CapturingLogger;
   requests: RecordedRequest[];
+  authorId: string;
   chapterId: string;
   server: TestServer;
 }
@@ -162,6 +169,7 @@ describe("e2e правки с opencode-адаптером: обёртка пла
       app,
       logs,
       requests,
+      authorId: author.id,
       chapterId: added.chapter.id,
       server: started,
     };
@@ -224,6 +232,10 @@ describe("e2e правки с opencode-адаптером: обёртка пла
       String(ALICE),
       initDataFor(),
       API_KEY,
+      PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      "Команда автора:",
+      "Ограничение области правки",
       "ownerId",
       "initData",
       "telegram_id",
@@ -411,5 +423,104 @@ describe("e2e правки с opencode-адаптером: обёртка пла
     expect(await chapterTextOf(chapterId)).toBe(CHAPTER_TEXT);
     expect(harness.requests).toHaveLength(1);
     expectLogsClean(harness, [INVALID_SUMMARY_MARKER]);
+  });
+
+  it("несуществующий абзац: 400 invalid_paragraph без вызова модели, правки и утечек в логи", async () => {
+    const harness = await startHarness(
+      planContent({
+        summary: SUMMARY,
+        operations: [
+          { shorten_paragraph: { paragraphIndex: 1, text: "Второй коротко." } },
+        ],
+      }),
+    );
+    const response = await postInstruction(harness, INSTRUCTION, {
+      paragraphIndex: 99,
+    });
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: {
+        code: "invalid_paragraph",
+        message: EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+      },
+    });
+    expect(EDIT_PARAGRAPH_NOT_FOUND_MESSAGE).toBe(
+      "Такого абзаца в главе нет. Обновите главу и выберите абзац заново.",
+    );
+    expect(harness.requests).toHaveLength(0);
+    expect(await editRows()).toEqual([]);
+    expect(await chapterTextOf(harness.chapterId)).toBe(CHAPTER_TEXT);
+    expectLogsClean(harness);
+  });
+
+  it("устаревший план: 409 edit_stale сохраняет главу, новая инструкция и повтор применяют правку", async () => {
+    const harness = await startHarness(
+      planContent({
+        summary: SUMMARY,
+        operations: [
+          { shorten_paragraph: { paragraphIndex: 1, text: "Второй коротко." } },
+        ],
+      }),
+    );
+    const proposed = await postInstruction(harness, INSTRUCTION, {
+      paragraphIndex: 1,
+    });
+    expect(proposed.status).toBe(201);
+    const preview = editPreviewResponseSchema.parse(await proposed.json());
+
+    // Глава изменилась после предпросмотра: план устарел.
+    const addition = "Новый абзац после предпросмотра.";
+    await harness.app.chapters.appendToChapter(
+      harness.authorId,
+      harness.chapterId,
+      addition,
+    );
+    const changedText = `${CHAPTER_TEXT}\n\n${addition}`;
+    expect(await chapterTextOf(harness.chapterId)).toBe(changedText);
+
+    const stale = await fetch(
+      `${harness.server.baseUrl}/api/edits/${preview.editId}/apply`,
+      {
+        method: "POST",
+        headers: {
+          "x-telegram-init-data": initDataFor(),
+          origin: TEST_PUBLIC_URL,
+        },
+      },
+    );
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toEqual({
+      error: { code: "edit_stale", message: EDIT_STALE_MESSAGE },
+    });
+    expect(await chapterTextOf(harness.chapterId)).toBe(changedText);
+    expect(await editRows()).toEqual([
+      { status: "proposed", before_text: CHAPTER_TEXT, after_text: null },
+    ]);
+
+    // Повтор: новая инструкция строит план по актуальной главе и применяется.
+    const reproposed = await postInstruction(harness, INSTRUCTION, {
+      paragraphIndex: 1,
+    });
+    expect(reproposed.status).toBe(201);
+    const newPreview = editPreviewResponseSchema.parse(await reproposed.json());
+    expect(newPreview.editId).not.toBe(preview.editId);
+    const applied = await fetch(
+      `${harness.server.baseUrl}/api/edits/${newPreview.editId}/apply`,
+      {
+        method: "POST",
+        headers: {
+          "x-telegram-init-data": initDataFor(),
+          origin: TEST_PUBLIC_URL,
+        },
+      },
+    );
+    expect(applied.status).toBe(200);
+    const expected = `Первый абзац.\n\nВторой коротко.\n\nТретий абзац.\n\n${addition}`;
+    expect(editApplyResponseSchema.parse(await applied.json()).chapter.text).toBe(
+      expected,
+    );
+    expect(await chapterTextOf(harness.chapterId)).toBe(expected);
+    expect(harness.requests).toHaveLength(2);
+    expectLogsClean(harness, [addition, expected]);
   });
 });

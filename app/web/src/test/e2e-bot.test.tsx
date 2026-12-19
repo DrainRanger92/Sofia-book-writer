@@ -26,6 +26,7 @@ import {
   chapterText,
   createBookViaApi,
   dictateTextViaApi,
+  expectCleanLogs,
   occurrences,
   seedBookWithChapter,
 } from "./e2e-helpers";
@@ -287,6 +288,19 @@ describe("e2e TMA: бот и мини-приложение", () => {
     ]) {
       expect(logText).not.toContain(marker);
     }
+    expectCleanLogs(
+      f,
+      [
+        TMA_TEXT,
+        VOICE_RAW,
+        BOOK_TITLE,
+        CHAPTER_TITLE,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("текст TMA после команд бота даёт прежние результаты: глава, pending с TTL и квота LLM", async () => {
@@ -415,5 +429,20 @@ describe("e2e TMA: бот и мини-приложение", () => {
     ]) {
       expect(logText).not.toContain(marker);
     }
+    expectCleanLogs(
+      f,
+      [
+        rawOk,
+        formattedOk,
+        rawPending,
+        "Книга текста",
+        "Глава текста",
+        "Книга без глав",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 });

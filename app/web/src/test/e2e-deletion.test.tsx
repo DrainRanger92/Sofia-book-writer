@@ -19,7 +19,10 @@ import type {
   BooksResponse,
   ChapterStructure,
 } from "@contracts";
-import { TEST_PUBLIC_URL } from "../../../test/helpers/init-data.js";
+import {
+  TEST_BOT_TOKEN,
+  TEST_PUBLIC_URL,
+} from "../../../test/helpers/init-data.js";
 import { ApiClient } from "../api/client";
 import { dictationTextsQueryKey } from "../api/dictation-texts";
 import { queryKeys } from "../api/query";
@@ -30,6 +33,7 @@ import {
   createChapterViaApi,
   listDictationTexts,
   seedBookWithChapter,
+  PROMPT_LOG_MARKERS,
   uploadAudioViaApi,
 } from "./e2e-helpers";
 import {
@@ -149,6 +153,8 @@ function expectCleanLogs(
   const logText = JSON.stringify([...f.logs.entries, ...f.server.logs]);
   for (const marker of [
     ...markers,
+    ...PROMPT_LOG_MARKERS,
+    TEST_BOT_TOKEN,
     "ownerId",
     "initData",
     "telegram_id",

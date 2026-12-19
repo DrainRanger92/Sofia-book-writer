@@ -20,6 +20,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createFileAudioStorage } from "../src/adapters/audio/store.js";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../src/adapters/llm-prompts.js";
 import { DOCX_MIME_TYPE } from "../src/adapters/export/docx.js";
 import { MARKDOWN_MIME_TYPE } from "../src/adapters/export/markdown.js";
 import { createFileExportStorage } from "../src/adapters/export/store.js";
@@ -58,7 +62,11 @@ import {
 import { createAuthor, createTestApp, type TestApp } from "./helpers/services.js";
 import { docxParagraphs, readZipText } from "./helpers/zip.js";
 import { startTestServer, testConfig } from "./helpers/http.js";
-import { TEST_PUBLIC_URL, buildSignedInitData } from "./helpers/init-data.js";
+import {
+  TEST_BOT_TOKEN,
+  TEST_PUBLIC_URL,
+  buildSignedInitData,
+} from "./helpers/init-data.js";
 
 const FIXED_NOW = new Date("2026-12-12T10:00:00.000Z");
 const CHAT_FIRST = 981_001;
@@ -1114,4 +1122,130 @@ describe("e2e на моках: путь автора и изоляция пос�
       expect(logText).not.toContain(marker);
     }
   });
+
+  it("новые возможности 009: переименование книги, название и поиск черновика, правка абзаца и чистые логи", async () => {
+    if (fixture === undefined) {
+      throw new Error("фикстура не создана");
+    }
+    const { app, dictation, dictationTexts, llm, logger, editor } = fixture;
+    const author = await createAuthor(app, 981_211, "author_new_009");
+    const other = await createAuthor(app, 981_212, "author_other_009");
+    const bookTitle = "КНИГА-ДО-ПЕРЕИМЕНОВАНИЯ-СЕКРЕТ";
+    const renamedTitle = "КНИГА-ПОСЛЕ-ПЕРЕИМЕНОВАНИЯ-СЕКРЕТ";
+    const chapterTitle = "ГЛАВА-ДЛЯ-ПРАВКИ-СЕКРЕТ";
+    const chapterText = "Первый абзац главы секрет.\n\nВторой абзац главы секрет.";
+    const draftTitle = "НАЗВАНИЕ-ЧЕРНОВИКА-СЕКРЕТ";
+    const instruction = "СЕКРЕТНАЯ-ИНСТРУКЦИЯ-ПРАВКИ";
+    const summary = "СЕКРЕТНАЯ-СВОДКА-ПРАВКИ";
+
+    const book = await app.books.createBook(author.id, bookTitle);
+    const renamed = await app.books.renameBook(author.id, book.id, `  ${renamedTitle}  `);
+    expect(renamed.title).toBe(renamedTitle);
+    expect((await app.books.renameBook(author.id, book.id, renamedTitle)).title).toBe(
+      renamedTitle,
+    );
+    await expect(
+      app.books.renameBook(other.id, book.id, "ЧУЖОЕ-ПЕРЕИМЕНОВАНИЕ"),
+    ).rejects.toBeInstanceOf(NotFoundError);
+
+    const added = await app.chapters.addChapter(author.id, {
+      title: chapterTitle,
+      bookId: book.id,
+    });
+    if (added.kind !== "created") {
+      throw new Error("глава не создана");
+    }
+    await app.chapters.appendToChapter(author.id, added.chapter.id, chapterText);
+
+    // Голос сохраняется не подтверждённым текстом: название и поиск на сервере.
+    const recognized = await dictation.handleAudio(author, {
+      data: new TextEncoder().encode("OggS e2e 009 title"),
+      mimeType: "audio/ogg",
+      durationSec: 8,
+      uploadMs: UPLOAD_MS,
+    });
+    if (recognized.kind !== "recognized") {
+      throw new Error(`ожидался recognized: ${recognized.kind}`);
+    }
+    const renamedText = await dictationTexts.rename(
+      author.id,
+      recognized.text.id,
+      `  ${draftTitle}  `,
+    );
+    expect(renamedText?.title).toBe(draftTitle);
+    await dictationTexts.saveDraft(author.id, recognized.text.id);
+    expect(
+      (await dictationTexts.searchActive(author.id, "название-черновика")).map(
+        (text) => [text.id, text.title, text.state],
+      ),
+    ).toEqual([[recognized.text.id, draftTitle, "draft"]]);
+    expect(
+      (await dictationTexts.searchActive(author.id, "сырая расшифровка")).map(
+        (text) => text.id,
+      ),
+    ).toEqual([recognized.text.id]);
+    expect(await dictationTexts.searchActive(other.id, draftTitle)).toEqual([]);
+    expect(await dictationTexts.searchActive(other.id, RAW_FIRST)).toEqual([]);
+    expect(await dictationTexts.rename(other.id, recognized.text.id, "Взлом")).toBeNull();
+
+    // Правка выбранного абзаца: план и применение меняют только его.
+    llm.planEdit = async (input) =>
+      buildEditPlan({
+        summary,
+        operations: [
+          { type: "shorten_paragraph", paragraphIndex: 1, text: "Второй абзац." },
+        ],
+        chapterText: input.chapterText,
+        ...(input.paragraphIndex === undefined
+          ? {}
+          : { paragraphIndex: input.paragraphIndex }),
+      });
+    const proposed = await editor.handleTextInstruction(author, instruction, 1);
+    if (proposed.kind !== "proposed") {
+      throw new Error(`правка не предложена: ${proposed.kind}`);
+    }
+    expect(proposed.fragment.paragraphIndex).toBe(1);
+    expect(proposed.fragment.after).toBe("Второй абзац.");
+    expect(await activeChapterText(app, author.id)).toBe(chapterText);
+    const invalid = await editor.handleTextInstruction(author, instruction, 99);
+    expect(invalid).toEqual({ kind: "scope-invalid" });
+    const applied = await editor.confirm(author.id, proposed.editId);
+    expect(applied.kind).toBe("applied");
+    expect(await activeChapterText(app, author.id)).toBe(
+      "Первый абзац главы секрет.\n\nВторой абзац.",
+    );
+
+    // Логи сервисов: без текстов, названий, инструкций, промптов и секретов.
+    const logText = JSON.stringify(logger.entries);
+    for (const marker of [
+      bookTitle,
+      renamedTitle,
+      chapterTitle,
+      chapterText,
+      draftTitle,
+      instruction,
+      summary,
+      RAW_FIRST,
+      FORMATTED_FIRST,
+      "author_new_009",
+      "author_other_009",
+      "Имя",
+      String(981_211),
+      String(981_212),
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
+      TEST_BOT_TOKEN,
+      PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      "Команда автора:",
+    ]) {
+      if (marker !== "") {
+        expect(logText, marker).not.toContain(marker);
+      }
+    }
+    expect(logger.entries.length).toBeGreaterThan(0);
+  });
+
 });

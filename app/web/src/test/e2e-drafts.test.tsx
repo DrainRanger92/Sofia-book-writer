@@ -21,6 +21,7 @@ import {
   chapterTextBlock,
   confirmDictationTextViaApi,
   dictationTextDetail,
+  expectCleanLogs,
   formatDictationTextViaApi,
   listDictationTexts,
   occurrences,
@@ -229,6 +230,21 @@ describe("e2e TMA: черновики голосовой диктовки", () =
       ]) {
         expect(logText).not.toContain(marker);
       }
+      expectCleanLogs(
+        f,
+        [
+          VOICE_RAW,
+          VOICE_RAW_SECOND,
+          FORMATTED_ONE,
+          INITIAL_TEXT,
+          CHAPTER_TITLE,
+          "Книга голоса",
+          ALICE_FIRST_NAME,
+          ALICE_USERNAME,
+          String(ALICE_TELEGRAM_ID),
+        ],
+        [f.aliceInitData],
+      );
     } finally {
       // Ошибка до конца сценария не должна оставлять воркер навсегда на
       // управляемой задержке: иначе закрытие фикстуры зависнет.
@@ -406,6 +422,21 @@ describe("e2e TMA: черновики голосовой диктовки", () =
     ]) {
       expect(logText).not.toContain(marker);
     }
+    expectCleanLogs(
+      f,
+      [
+        INITIAL_TEXT,
+        FORMATTED_RAW,
+        FORMATTED_TEXT,
+        RAW_ONLY,
+        CHAPTER_TITLE,
+        "Книга черновиков",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
     expect(f.messaging.documents).toHaveLength(0);
   });
 });

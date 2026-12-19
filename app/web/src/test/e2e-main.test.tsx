@@ -38,7 +38,7 @@ import {
   useTmaFixture,
   type TmaE2EFixture,
 } from "./e2e-harness";
-import { chapterText, chapterTextBlock } from "./e2e-helpers";
+import { chapterText, chapterTextBlock, expectCleanLogs } from "./e2e-helpers";
 import { fakeTelegram } from "./fakes";
 
 const BOOK_TITLE = "Роман о Софии";
@@ -407,5 +407,25 @@ describe("e2e TMA: основной путь автора через шесть 
     ]) {
       expect(logText).not.toContain(marker);
     }
+    expectCleanLogs(
+      f,
+      [
+        BOOK_TITLE,
+        EMPTY_BOOK_TITLE,
+        CHAPTER_TITLES[0],
+        CHAPTER_TITLES[1],
+        CHAPTER_TITLES[2],
+        TEXT_FORMATTED,
+        EDITED_PARAGRAPH,
+        VOICE_RAW,
+        TEXT_RAW,
+        EDIT_INSTRUCTION,
+        EDIT_SUMMARY,
+        ALICE_USERNAME,
+        ALICE_FIRST_NAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 });

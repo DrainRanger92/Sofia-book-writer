@@ -23,8 +23,14 @@ import type {
   EditApplyResponse,
   EditPreviewResponse,
 } from "@contracts";
-import { ApiError, type ApiClient } from "../api/client";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../../../src/adapters/llm-prompts.js";
+import { TEST_BOT_TOKEN, TEST_PUBLIC_URL } from "../../../test/helpers/init-data.js";
+import { ApiClient, ApiError } from "../api/client";
 import type { AudioUploader } from "../api/upload";
+import { createLoopbackFetch } from "./e2e-harness";
 
 export function idempotencyHeaders(): Record<string, string> {
   return { "Idempotency-Key": randomUUID() };
@@ -107,6 +113,18 @@ export async function formatDictationTextViaApi(
     `/api/dictation/texts/${textId}/format`,
     {},
     { headers: { "Idempotency-Key": key } },
+  );
+}
+
+/** `PATCH /api/dictation/texts/:textId`: переименование без Idempotency-Key. */
+export async function renameDictationTextViaApi(
+  client: ApiClient,
+  textId: string,
+  title: string | null,
+): Promise<DictationTextDetailResponse> {
+  return client.patch<DictationTextDetailResponse>(
+    `/api/dictation/texts/${textId}`,
+    { title },
   );
 }
 
@@ -228,4 +246,89 @@ export function chapterTextBlock(): HTMLElement {
 /** Сколько раз подстрока встретилась в тексте: проверка «не задвоилось». */
 export function occurrences(text: string, needle: string): number {
   return text.split(needle).length - 1;
+}
+
+export interface ObservedRequest {
+  readonly method: string;
+  readonly path: string;
+  status: number;
+}
+
+/**
+ * Клиент TMA с записью каждого запроса: e2e проверяет, что переключение лампы
+ * не ходит на сервер, переименование идёт `PATCH`, а поиск — с `?q=`.
+ */
+export function createObservedClient(
+  server: { readonly baseUrl: string },
+  initData: string,
+): { client: ApiClient; requests: ObservedRequest[] } {
+  const loopback = createLoopbackFetch(TEST_PUBLIC_URL);
+  const requests: ObservedRequest[] = [];
+  const fetchImpl = (async (
+    input: RequestInfo | URL,
+    init: RequestInit = {},
+  ): Promise<Response> => {
+    if (typeof input !== "string" && !(input instanceof URL)) {
+      throw new Error("e2e: ожидается строковый URL запроса");
+    }
+    const url = new URL(String(input));
+    const method = (init.method ?? "GET").toUpperCase();
+    const outboundPath = `${url.pathname}${url.search}`;
+    const entry: ObservedRequest = { method, path: outboundPath, status: 0 };
+    requests.push(entry);
+    const response = await loopback(`${server.baseUrl}${outboundPath}`, init);
+    entry.status = response.status;
+    return response;
+  }) as typeof fetch;
+  return {
+    client: new ApiClient({
+      baseUrl: server.baseUrl,
+      getInitData: () => initData,
+      fetchImpl,
+    }),
+    requests,
+  };
+}
+
+/**
+ * Фразы промптов, которых не должно быть в логах: берутся из самих констант
+ * приложения, чтобы проверка не разошлась с текстом промпта.
+ */
+export const PROMPT_LOG_MARKERS: readonly string[] = [
+  PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+  "Команда автора:",
+  "Ниже расшифровка диктовки",
+].filter((value) => value !== "");
+
+/**
+ * Общая проверка гигиены логов e2e: текст рукописи/черновика, расшифровки,
+ * названия, инструкции, `username`, `telegram_id`, `initData`, `ownerId`,
+ * промпты и тестовый токен не попадают ни в логи сервера, ни в логи сервисов.
+ */
+export function expectCleanLogs(
+  source: {
+    readonly logs: { readonly entries: readonly unknown[] };
+    readonly server: { readonly logs: readonly unknown[] };
+  },
+  markers: readonly string[],
+  initDataValues: readonly string[] = [],
+): void {
+  const logText = JSON.stringify([...source.logs.entries, ...source.server.logs]);
+  const forbidden = [
+    ...markers,
+    ...PROMPT_LOG_MARKERS,
+    TEST_BOT_TOKEN,
+    "ownerId",
+    "initData",
+    "telegram_id",
+    "telegramId",
+    ...initDataValues,
+  ];
+  for (const marker of new Set(forbidden)) {
+    if (marker === "") {
+      continue;
+    }
+    expect(logText, marker).not.toContain(marker);
+  }
 }

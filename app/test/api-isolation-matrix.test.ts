@@ -40,6 +40,11 @@ import {
   type IsolationHarness,
   type SeededAuthor,
 } from "./helpers/api-isolation.js";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../src/adapters/llm-prompts.js";
+import { TEST_BOT_TOKEN } from "./helpers/init-data.js";
 import { createTestApp, type TestApp } from "./helpers/services.js";
 import type { TestServer } from "./helpers/http.js";
 
@@ -307,6 +312,34 @@ describe("HTTP API: матрица изоляции по владельцу (T-0
     expect(current.messaging.documents).toHaveLength(documentsBefore);
     expect(await readdir(dirs.exportDir)).toEqual([]);
     expect(await snapshot(app)).toEqual(initial);
+
+    // Логи сервера и сервисов не раскрывают данные обоих авторов, инструкции,
+    // промпты и тестовый токен.
+    const logText = JSON.stringify([
+      ...current.logs.entries,
+      ...current.server.logs,
+    ]);
+    const forbiddenLog = new Set([
+      // Свой pendingId актора — диагностика его собственной записи; критерий
+      // запрещает в логах данные владельца, тексты, названия и промпты.
+      ...markersOf(actor).filter((marker) => marker !== actor.pendingId),
+      ...markersOf(foreign),
+      "замени слово",
+      "ownerId",
+      "initData",
+      "telegram_id",
+      "telegramId",
+      TEST_BOT_TOKEN,
+      PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      "Команда автора:",
+      "Ниже расшифровка диктовки",
+    ]);
+    for (const marker of forbiddenLog) {
+      if (marker !== "") {
+        expect(logText, marker).not.toContain(marker);
+      }
+    }
   }
 
   it("матрица: все чужие и несуществующие объекты дают одинаковый 404 без данных (первый автор)", async () => {

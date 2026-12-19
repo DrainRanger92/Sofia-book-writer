@@ -21,6 +21,10 @@ import {
   dictationTextDetailResponseSchema,
   dictationTextsListResponseSchema,
 } from "../src/api/contracts.js";
+import {
+  FORMAT_TRANSCRIPT_SYSTEM_PROMPT,
+  PLAN_EDIT_SYSTEM_PROMPT,
+} from "../src/adapters/llm-prompts.js";
 import { DRAFT_SAVED_MESSAGE } from "../src/domain/dictation-texts.js";
 import { ChapterBusyError } from "../src/domain/errors.js";
 import type { ChapterService } from "../src/services/chapters.js";
@@ -31,7 +35,11 @@ import {
 import type { FormattingQueue } from "../src/services/formatting-queue.js";
 import { NOT_FOUND_MESSAGE } from "../src/http/api/errors.js";
 import type { Logger } from "../src/logging.js";
-import { TEST_PUBLIC_URL, buildSignedInitData } from "./helpers/init-data.js";
+import {
+  TEST_BOT_TOKEN,
+  TEST_PUBLIC_URL,
+  buildSignedInitData,
+} from "./helpers/init-data.js";
 import {
   createCapturingLogger,
   type CapturingLogger,
@@ -1418,6 +1426,17 @@ describe("HTTP API не подтверждённых текстов и черн�
     expect(dump).not.toContain(key);
     expect(dump).not.toContain("ownerId");
     expect(dump).not.toContain(alice.authorId);
+    expect(dump).not.toContain(TEST_BOT_TOKEN);
+    for (const promptMarker of [
+      PLAN_EDIT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      FORMAT_TRANSCRIPT_SYSTEM_PROMPT.split("\n")[0] ?? "",
+      "Команда автора:",
+      "Ниже расшифровка диктовки",
+    ]) {
+      if (promptMarker !== "") {
+        expect(dump).not.toContain(promptMarker);
+      }
+    }
     // Access-лог пишет шаблон маршрута, а не id записи и не query.
     const routes = started.logs
       .filter((entry) => entry.message === "http-запрос")

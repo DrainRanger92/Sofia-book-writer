@@ -10,6 +10,10 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import {
+  EDIT_PARAGRAPH_NOT_FOUND_MESSAGE,
+  EDIT_SCOPE_VIOLATION_MESSAGE,
+} from "../../../src/api/contracts.js";
 import { buildEditPlan } from "../../../src/domain/edit-plan.js";
 import { PATHS } from "../paths";
 import {
@@ -18,11 +22,15 @@ import {
   chapterTextBlock,
   dictateTextViaApi,
   expectApiFailure,
+  expectCleanLogs,
   occurrences,
   proposeEditViaApi,
   seedBookWithChapter,
 } from "./e2e-helpers";
 import {
+  ALICE_FIRST_NAME,
+  ALICE_TELEGRAM_ID,
+  ALICE_USERNAME,
   openTma,
   useTmaFixture,
   type TmaE2EFixture,
@@ -34,6 +42,9 @@ const EDITED_PARAGRAPH = "Второй абзац короткий.";
 const EDIT_SUMMARY = "Сокращает второй абзац.";
 const EDIT_INSTRUCTION = "Сократи второй абзац";
 const ADDITION = "Дописано после правки.";
+const INVALID_PARAGRAPH_INSTRUCTION = "Сократи несуществующий абзац";
+const SCOPE_INSTRUCTION = "Сократи только второй абзац";
+const STALE_INSTRUCTION = "Сократи второй абзац после дополнения";
 
 const fixture = useTmaFixture();
 
@@ -110,6 +121,22 @@ describe("e2e TMA: правка главы", () => {
     );
     expect(f.uploader.requests).toHaveLength(1);
     expect(f.asr.calls).toHaveLength(1);
+    expectCleanLogs(
+      f,
+      [
+        CHAPTER_TEXT,
+        SECOND_PARAGRAPH,
+        EDITED_PARAGRAPH,
+        EDIT_SUMMARY,
+        EDIT_INSTRUCTION,
+        "Повесть",
+        "Глава первая",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("«Отменить» не меняет текст, устаревший план и повторное решение обрабатываются", async () => {
@@ -185,5 +212,315 @@ describe("e2e TMA: правка главы", () => {
 
     // «Применить» меняет текст ровно один раз: без задвоения абзаца.
     expect(occurrences(afterDecision, EDITED_PARAGRAPH)).toBe(1);
+    expectCleanLogs(
+      f,
+      [
+        CHAPTER_TEXT,
+        SECOND_PARAGRAPH,
+        EDITED_PARAGRAPH,
+        EDIT_SUMMARY,
+        EDIT_INSTRUCTION,
+        ADDITION,
+        "Повесть",
+        "Глава первая",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
+  });
+
+  it("тап по абзацу открывает шторку с областью, перезагрузка /edits/:id сохраняет предпросмотр, «Назад» возвращает к инструкции с областью", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const chapterId = await seedChapter(f);
+    shortenPlan(f);
+
+    const view = openTma({
+      fixture: f,
+      initialEntries: [PATHS.home],
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Глава" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Глава первая" }),
+    ).toBeInTheDocument();
+    expect(chapterTextBlock().textContent).toBe(CHAPTER_TEXT);
+
+    // Абзацы основного экрана «Глава» доступны как кнопки; тап по второму
+    // открывает шторку правки с областью `?paragraph=1`.
+    const paragraphs = Array.from(
+      document.querySelectorAll<HTMLElement>(".chapter-view__paragraph"),
+    );
+    expect(paragraphs).toHaveLength(3);
+    await user.click(paragraphs[1]!);
+    await waitFor(() => {
+      expect(view.router.state.location.pathname).toBe(
+        `/chapters/${chapterId}/edit`,
+      );
+      expect(view.router.state.location.search).toBe("?paragraph=1");
+    });
+    const sheet = await screen.findByRole("dialog", { name: "Правка главы" });
+    expect(
+      await within(sheet).findByText("Правка абзаца 2"),
+    ).toBeInTheDocument();
+
+    await user.click(within(sheet).getByRole("tab", { name: "Текстом" }));
+    await user.type(
+      within(sheet).getByRole("textbox", { name: "Что изменить в главе" }),
+      SCOPE_INSTRUCTION,
+    );
+    await user.click(
+      within(sheet).getByRole("button", { name: "Составить план" }),
+    );
+
+    const preview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    expect(await within(preview).findByText(EDIT_SUMMARY)).toBeInTheDocument();
+    expect(
+      within(preview).getByText("Абзац 2 · глава «Глава первая»"),
+    ).toBeInTheDocument();
+    expect(within(preview).getByText(SECOND_PARAGRAPH)).toBeInTheDocument();
+    expect(within(preview).getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
+    const editId = view.router.state.location.pathname.split("/").pop() ?? "";
+    expect(editId).not.toBe("");
+    // До решения текст главы не изменился.
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      CHAPTER_TEXT,
+    );
+
+    // «Перезагрузка» /edits/:id: новый экран восстанавливает предпросмотр из API.
+    view.unmount();
+    const reloaded = openTma({
+      fixture: f,
+      initialEntries: [PATHS.editPreview(editId)],
+    });
+    const restored = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    expect(await within(restored).findByText(EDIT_SUMMARY)).toBeInTheDocument();
+    expect(
+      within(restored).getByText("Абзац 2 · глава «Глава первая»"),
+    ).toBeInTheDocument();
+    expect(within(restored).getByText(EDITED_PARAGRAPH)).toBeInTheDocument();
+
+    // «Назад» — отказ без изменения текста; возврат к шагу инструкции с
+    // сохранённой областью из подсказки сессии.
+    await user.click(
+      within(restored).getByRole("button", { name: "Назад" }),
+    );
+    await waitFor(() => {
+      expect(reloaded.router.state.location.pathname).toBe(
+        `/chapters/${chapterId}/edit`,
+      );
+      expect(reloaded.router.state.location.search).toBe("?paragraph=1");
+    });
+    const instructionSheet = await screen.findByRole("dialog", {
+      name: "Правка главы",
+    });
+    expect(
+      await within(instructionSheet).findByText("Правка абзаца 2"),
+    ).toBeInTheDocument();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      CHAPTER_TEXT,
+    );
+
+    expectCleanLogs(
+      f,
+      [
+        CHAPTER_TEXT,
+        SECOND_PARAGRAPH,
+        EDITED_PARAGRAPH,
+        EDIT_SUMMARY,
+        SCOPE_INSTRUCTION,
+        "Глава первая",
+        "Повесть",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
+  });
+
+  it("400 invalid_paragraph и 422 scope_violation показываются в шторке, сохраняют инструкцию и не меняют главу", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const chapterId = await seedChapter(f);
+    const view = openTma({
+      fixture: f,
+      initialEntries: [PATHS.editParagraph(chapterId, 99)],
+    });
+    const invalidSheet = await screen.findByRole("dialog", {
+      name: "Правка главы",
+    });
+    expect(
+      await within(invalidSheet).findByText("Правка абзаца 100"),
+    ).toBeInTheDocument();
+
+    await user.click(within(invalidSheet).getByRole("tab", { name: "Текстом" }));
+    const invalidInput = within(invalidSheet).getByRole("textbox", {
+      name: "Что изменить в главе",
+    });
+    await user.type(invalidInput, INVALID_PARAGRAPH_INSTRUCTION);
+    await user.click(
+      within(invalidSheet).getByRole("button", { name: "Составить план" }),
+    );
+    expect(
+      await within(invalidSheet).findByText(EDIT_PARAGRAPH_NOT_FOUND_MESSAGE),
+    ).toBeInTheDocument();
+    expect(invalidInput).toHaveValue(INVALID_PARAGRAPH_INSTRUCTION);
+    expect(f.llm.plans).toHaveLength(0);
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      CHAPTER_TEXT,
+    );
+
+    // Валидный номер абзаца, но план пытается изменить другой абзац: 422.
+    f.script.plan = async (input) =>
+      buildEditPlan({
+        summary: EDIT_SUMMARY,
+        operations: [
+          { type: "shorten_paragraph", paragraphIndex: 0, text: "Первый абзац." },
+        ],
+        chapterText: input.chapterText,
+      });
+    await view.router.navigate(PATHS.editParagraph(chapterId, 1));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("dialog", { name: "Правка главы" }),
+      ).toHaveTextContent("Правка абзаца 2");
+    });
+    const scopeSheet = screen.getByRole("dialog", { name: "Правка главы" });
+    await user.click(within(scopeSheet).getByRole("tab", { name: "Текстом" }));
+    const scopeInput = within(scopeSheet).getByRole("textbox", {
+      name: "Что изменить в главе",
+    });
+    await user.type(scopeInput, SCOPE_INSTRUCTION);
+    await user.click(
+      within(scopeSheet).getByRole("button", { name: "Составить план" }),
+    );
+    expect(
+      await within(scopeSheet).findByText(EDIT_SCOPE_VIOLATION_MESSAGE),
+    ).toBeInTheDocument();
+    expect(scopeInput).toHaveValue(SCOPE_INSTRUCTION);
+    expect(
+      screen.queryByRole("dialog", { name: "Предпросмотр правки" }),
+    ).toBeNull();
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      CHAPTER_TEXT,
+    );
+
+    expectCleanLogs(
+      f,
+      [
+        CHAPTER_TEXT,
+        SECOND_PARAGRAPH,
+        EDIT_SUMMARY,
+        INVALID_PARAGRAPH_INSTRUCTION,
+        SCOPE_INSTRUCTION,
+        "Глава первая",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
+  });
+
+  it("409 edit_stale сохраняет предпросмотр и позволяет построить правку заново с областью, затем применить", async () => {
+    const f = fixture();
+    const user = userEvent.setup();
+    const chapterId = await seedChapter(f);
+    openTma({
+      fixture: f,
+      initialEntries: [PATHS.editParagraph(chapterId, 1)],
+    });
+    const sheet = await screen.findByRole("dialog", { name: "Правка главы" });
+    await within(sheet).findByText("Правка абзаца 2");
+    await user.click(within(sheet).getByRole("tab", { name: "Текстом" }));
+    await user.type(
+      within(sheet).getByRole("textbox", { name: "Что изменить в главе" }),
+      EDIT_INSTRUCTION,
+    );
+    shortenPlan(f);
+    await user.click(
+      within(sheet).getByRole("button", { name: "Составить план" }),
+    );
+    const preview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    await within(preview).findByText(EDIT_SUMMARY);
+    // Глава меняется после предпросмотра: применение даёт 409 edit_stale.
+    await dictateTextViaApi(f.aliceClient, ADDITION);
+    const staleText = (await chapterText(f.aliceClient, chapterId)).chapter.text;
+    await user.click(within(preview).getByRole("button", { name: "Применить" }));
+    expect(
+      await within(preview).findByText(
+        "Глава изменилась после предпросмотра. Постройте правку заново.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(preview).getByText(EDIT_SUMMARY)).toBeInTheDocument();
+    expect(
+      within(preview).getByRole("link", { name: "Построить правку заново" }),
+    ).toHaveAttribute(
+      "href",
+      `/chapters/${chapterId}/edit?paragraph=1`,
+    );
+    expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
+      staleText,
+    );
+
+    // Повтор: новая правка после изменения главы с той же областью абзаца.
+    await user.click(
+      within(preview).getByRole("link", { name: "Построить правку заново" }),
+    );
+    const rebuild = await screen.findByRole("dialog", { name: "Правка главы" });
+    await within(rebuild).findByText("Правка абзаца 2");
+    await user.click(within(rebuild).getByRole("tab", { name: "Текстом" }));
+    await user.type(
+      within(rebuild).getByRole("textbox", { name: "Что изменить в главе" }),
+      STALE_INSTRUCTION,
+    );
+    shortenPlan(f);
+    await user.click(
+      within(rebuild).getByRole("button", { name: "Составить план" }),
+    );
+    const retriedPreview = await screen.findByRole("dialog", {
+      name: "Предпросмотр правки",
+    });
+    await within(retriedPreview).findByText(EDIT_SUMMARY);
+    await user.click(
+      within(retriedPreview).getByRole("button", { name: "Применить" }),
+    );
+    const expected = `Первый абзац.\n\n${EDITED_PARAGRAPH}\n\nТретий абзац.\n\n${ADDITION}`;
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(chapterTextBlock().textContent).toBe(expected);
+    });
+    const finalText = (await chapterText(f.aliceClient, chapterId)).chapter.text;
+    expect(finalText).toBe(expected);
+    expect(occurrences(finalText, EDITED_PARAGRAPH)).toBe(1);
+    expect(occurrences(finalText, ADDITION)).toBe(1);
+
+    expectCleanLogs(
+      f,
+      [
+        CHAPTER_TEXT,
+        SECOND_PARAGRAPH,
+        EDITED_PARAGRAPH,
+        EDIT_SUMMARY,
+        EDIT_INSTRUCTION,
+        STALE_INSTRUCTION,
+        ADDITION,
+        "Глава первая",
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 });

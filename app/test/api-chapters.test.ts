@@ -23,7 +23,9 @@ import {
   type ChapterStructure,
 } from "../src/api/contracts.js";
 import type { Author, Chapter } from "../src/domain/types.js";
+import type { ChapterService } from "../src/services/chapters.js";
 import {
+  TEST_BOT_TOKEN,
   TEST_PUBLIC_URL,
   buildSignedInitData,
 } from "./helpers/init-data.js";
@@ -415,6 +417,78 @@ describe("TMA: API глав", () => {
       expect(await jsonOf(second)).toEqual(await jsonOf(first));
       expect(await countRows(app, "chapters")).toBe(1);
       expect(await countRows(app, "api_requests")).toBe(1);
+    });
+
+    it("параллельный дубль с тем же Idempotency-Key получает 409 busy и не создаёт вторую главу", async () => {
+      const book = await app.books.createBook(alice.id, "Книга");
+      const original = app.chapters;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      let held = false;
+      const gated: ChapterService = {
+        ...original,
+        async addChapter(ownerId, input) {
+          if (!held) {
+            held = true;
+            signalStarted();
+            await gate;
+          }
+          return original.addChapter(ownerId, input);
+        },
+      };
+      const gatedServer = await startTestServer({
+        app,
+        chapters: gated,
+        now: () => NOW_MS,
+      });
+      try {
+        const key = randomUUID();
+        const firstPromise = postChapter(
+          gatedServer,
+          book.id,
+          { title: "Глава" },
+          { key },
+        );
+        await started;
+        const duplicate = await postChapter(
+          gatedServer,
+          book.id,
+          { title: "Глава" },
+          { key },
+        );
+        expect(duplicate.status).toBe(409);
+        const duplicateBody = await jsonOf(duplicate);
+        expect(errorOf(duplicateBody)["code"]).toBe("busy");
+        expect(String(errorOf(duplicateBody)["message"])).toMatch(CYRILLIC);
+
+        release();
+        const first = await firstPromise;
+        expect(first.status).toBe(201);
+        const firstRaw = await first.json();
+        const firstBody = chapterCreatedResponseSchema.parse(firstRaw);
+        expect(await countRows(app, "chapters")).toBe(1);
+
+        // Ключ сохранён: повтор возвращает тот же ответ, новой главы нет.
+        const replay = await postChapter(
+          gatedServer,
+          book.id,
+          { title: "Глава" },
+          { key },
+        );
+        expect(replay.status).toBe(201);
+        expect(await jsonOf(replay)).toEqual(firstRaw);
+        expect(await countRows(app, "chapters")).toBe(1);
+        expect(firstBody.chapter.title).toBe("Глава");
+      } finally {
+        release();
+        await gatedServer.close();
+      }
     });
 
     it("разные ключи создают разные главы, ключ другого автора не мешает", async () => {
@@ -1210,6 +1284,7 @@ describe("TMA: API глав", () => {
       alice.id,
       created.chapter.id,
       "ownerId",
+      TEST_BOT_TOKEN,
       authHeaders()["x-telegram-init-data"] ?? "",
     ]) {
       expect(logs, forbidden).not.toContain(forbidden);

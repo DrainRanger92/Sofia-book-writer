@@ -214,7 +214,7 @@ describe("аудит изоляции данных по владельцу (T-01
         [authorId],
       ),
       dictationTexts: await rows(
-        `select id, state, format_status, raw_text, formatted_text,
+        `select id, title, state, format_status, raw_text, formatted_text,
                 target_book_id, target_chapter_id, confirmed_at,
                 confirmed_variant, confirmed_added_words, deleted_at
            from dictation_texts where owner_id = $1 order by id`,
@@ -756,6 +756,9 @@ describe("аудит изоляции данных по владельцу (T-01
       const strangerId = stranger.author.id;
 
       expect(await books.findById(strangerId, owner.bookId)).toBeNull();
+      expect(
+        await books.updateTitle(strangerId, owner.bookId, "Взлом книги"),
+      ).toBeNull();
       expect(await books.delete(strangerId, owner.bookId)).toBe(false);
       expect(await books.setActiveBookId(strangerId, owner.bookId)).toBe(false);
       expect(await books.getActiveBookId(strangerId)).toBe(stranger.bookId);
@@ -895,6 +898,10 @@ describe("аудит изоляции данных по владельцу (T-01
       expect(
         (await texts.listActive(strangerId)).map((text) => text.id),
       ).toEqual([stranger.dictationTextId]);
+      expect(
+        await texts.renameTitle(strangerId, ownerTextId, "Взлом", NOW),
+      ).toBeNull();
+      expect(await texts.searchActive(strangerId, OWNER_LABEL)).toEqual([]);
       expect(await texts.markDraft(strangerId, ownerTextId, NOW)).toBeNull();
       expect(await texts.requestFormat(strangerId, ownerTextId, NOW)).toBeNull();
       expect(
@@ -949,9 +956,12 @@ describe("аудит изоляции данных по владельцу (T-01
       const bookId = owner.bookId;
       const chapterId = owner.chapterIds[1];
 
-      // Книги: переключение и удаление чужой книги.
+      // Книги: переключение, переименование и удаление чужой книги.
       await expect(
         app.books.switchActiveBook(strangerId, bookId),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      await expect(
+        app.books.renameBook(strangerId, bookId, "Взлом книги"),
       ).rejects.toBeInstanceOf(NotFoundError);
       await expect(app.books.deleteBook(strangerId, bookId)).rejects.toBeInstanceOf(
         NotFoundError,
@@ -986,6 +996,12 @@ describe("аудит изоляции данных по владельцу (T-01
       // владельца не меняются; своя запись подтверждается только владельцем.
       expect(await dictationTexts.get(strangerId, owner.dictationTextId)).toBeNull();
       expect(
+        await dictationTexts.rename(strangerId, owner.dictationTextId, "Взлом"),
+      ).toBeNull();
+      expect(await dictationTexts.searchActive(strangerId, OWNER_LABEL)).toEqual(
+        [],
+      );
+      expect(
         await dictationTexts.saveDraft(strangerId, owner.dictationTextId),
       ).toBeNull();
       expect(
@@ -1008,6 +1024,37 @@ describe("аудит изоляции данных по владельцу (T-01
 
       expect(await snapshotOf(owner.author.id)).toEqual(before);
       expect(await snapshotOf(stranger.author.id)).toEqual(strangerBefore);
+    });
+
+    it("правка выбранного абзаца изолирована: активная глава и абзац берутся только у автора", async () => {
+      const ownerBefore = await snapshotOf(owner.author.id);
+      const logCursor = logger.entries.length;
+      const proposed = await editor.handleTextInstruction(
+        stranger.author,
+        "Сократи второй абзац",
+        1,
+      );
+      expect(proposed.kind).toBe("proposed");
+      if (proposed.kind !== "proposed") {
+        throw new Error(`ожидался proposed: ${proposed.kind}`);
+      }
+      expect(proposed.fragment.paragraphIndex).toBe(1);
+      expect(proposed.fragment.before).toContain(STRANGER_LABEL);
+      expect(proposed.fragment.before).not.toContain(OWNER_LABEL);
+      expect(JSON.stringify(proposed)).not.toContain(owner.bookId);
+      expect(await snapshotOf(owner.author.id)).toEqual(ownerBefore);
+      const logged = JSON.stringify(logger.entries.slice(logCursor));
+      for (const marker of [...ownerMarkers(), "Сократи второй абзац"]) {
+        expect(logged, marker).not.toContain(marker);
+      }
+
+      const invalid = await editor.handleTextInstruction(
+        stranger.author,
+        "Сократи несуществующий абзац",
+        99,
+      );
+      expect(invalid.kind).toBe("scope-invalid");
+      expect(await snapshotOf(owner.author.id)).toEqual(ownerBefore);
     });
 
     it("удаление книги и главы: чужой и несуществующий id не меняют данные, владелец удаляет своё", async () => {

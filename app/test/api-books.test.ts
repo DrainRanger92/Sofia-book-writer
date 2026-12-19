@@ -24,6 +24,7 @@ import type { BookService } from "../src/services/books.js";
 import { createRouter } from "../src/services/router.js";
 import { createTestDictation, createFakeAsr, createFakeLlm } from "./helpers/dictation.js";
 import {
+  TEST_BOT_TOKEN,
   TEST_PUBLIC_URL,
   buildSignedInitData,
 } from "./helpers/init-data.js";
@@ -1208,6 +1209,7 @@ describe("TMA: API книг", () => {
       alice.id,
       body.book.id,
       "ownerId",
+      TEST_BOT_TOKEN,
     ]) {
       expect(logs, forbidden).not.toContain(forbidden);
     }

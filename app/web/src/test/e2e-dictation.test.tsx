@@ -21,11 +21,18 @@ import {
   createBookViaApi,
   dictateTextViaApi,
   dictationTextDetail,
+  expectCleanLogs,
   listDictationTexts,
   occurrences,
   seedBookWithChapter,
 } from "./e2e-helpers";
-import { ALICE_TELEGRAM_ID, openTma, useTmaFixture } from "./e2e-harness";
+import {
+  ALICE_FIRST_NAME,
+  ALICE_TELEGRAM_ID,
+  ALICE_USERNAME,
+  openTma,
+  useTmaFixture,
+} from "./e2e-harness";
 
 const PENDING_RAW = "сырой отложенный текст";
 const PENDING_TEXT = "Отложенный текст из TMA.";
@@ -120,6 +127,20 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     // Голос в этом сценарии не отправлялся: ASR и загрузок нет.
     expect(f.asr.calls).toHaveLength(0);
     expect(f.uploader.requests).toHaveLength(0);
+    expectCleanLogs(
+      f,
+      [
+        "Книга первая",
+        "Глава первая",
+        "Книга без глав",
+        PENDING_RAW,
+        PENDING_TEXT,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("текст из TMA и повтор с тем же Idempotency-Key не дублируют текст и прогоны", async () => {
@@ -180,6 +201,20 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     expect(
       await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
     ).toBeNull();
+    expectCleanLogs(
+      f,
+      [
+        "Книга вторая",
+        "Глава вторая",
+        uiRaw,
+        uiText,
+        repeated,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("голос TMA сохраняет черновик и не пишет в главу до подтверждения; текст при квоте не дублируется", async () => {
@@ -285,6 +320,19 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
       .text;
     expect(finalText).toBe(`${rawVoice}\n\n${rawText}`);
     expect(occurrences(finalText, rawText)).toBe(1);
+    expectCleanLogs(
+      f,
+      [
+        "Книга квоты",
+        "Глава квоты",
+        rawVoice,
+        rawText,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
+    );
   });
 
   it("квота LLM без активной главы: pending с TTL и предупреждением применяется в TMA", async () => {
@@ -330,6 +378,19 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     ).toBeInTheDocument();
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
       rawText,
+    );
+    expectCleanLogs(
+      f,
+      [
+        "Книга ожидания",
+        "Глава ожидания",
+        "Книга без глав",
+        rawText,
+        ALICE_FIRST_NAME,
+        ALICE_USERNAME,
+        String(ALICE_TELEGRAM_ID),
+      ],
+      [f.aliceInitData],
     );
   });
 });

@@ -1,31 +1,33 @@
 /**
- * UI-гейты мини-приложения (T-018).
+ * UI-гейты мини-приложения (T-018, 009/T-017).
  *
- * - шесть пользовательских экранов (у T-015 два маршрута — «Правка» и
- *   «Предпросмотр правки»; «Книги» и «Главы» объединены в «Оглавление»)
- *   объявлены и покрыты компонентными тестами;
+ * - семь пользовательских экранов и шторок («Глава», «Оглавление»,
+ *   «Черновики», «Просмотр черновика», «Диктовка», «Правка главы» с
+ *   предпросмотром, «Экспорт») объявлены и покрыты компонентными тестами;
  * - названия `it` в тестах экранов закрепляют состояния loading/empty/error/
  *   pending и русские тексты: поведение проверяется в самих компонентных
  *   тестах, а гейт не даёт потерять сценарий при переписывании файла и не
  *   принимает пустое `it("…", () => {})` или пропущенный `it.skip` за проверку;
- * - `initData` не попадает в DOM и консоль ни на одном маршруте.
+ * - `initData` не попадает в DOM и консоль ни на одном маршруте, а также при
+ *   открытом меню-переплёте и открытых шторках («Новая книга», «Просмотр
+ *   черновика», «Правка главы», «Предпросмотр правки»).
  *
  * Запрет `innerHTML`/Telegram SDK, границы адаптера и сканирование сборки —
  * один источник истины `test/web-build.test.ts` (проект `node`). Тема,
  * safe-area, 44×44 px и mobile-first — `telegram/context.test.tsx` и
  * `styles/tokens.test.ts`, чтобы CSS-токены не дублировались в двух гейтах.
  *
- * Тесты не ходят в сеть: `fetch` подменён ответом `404`, сеть и Telegram не
- * используются.
+ * Тесты не ходят в сеть: `fetch` подменён ответами фейкового API, сеть и
+ * Telegram не используются.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ApiClient } from "../api/client";
 import { PATHS } from "../paths";
-import { apiError, fakeTelegram } from "./fakes";
+import { apiError, jsonResponse, fakeTelegram } from "./fakes";
 import { withTestSession } from "./session";
 
 // `import.meta.dirname` не зависит от cwd и обёртки CI (в отличие от
@@ -42,19 +44,35 @@ interface ScreenComponent {
 
 interface ScreenGate {
   readonly name: string;
-  /** У T-015 два модуля-маршрута, у остальных экранов — один. */
+  /** Модули экрана/шторки, которые проверяет гейт. */
   readonly components: readonly ScreenComponent[];
   readonly tests: readonly string[];
   /**
    * Подстроки названий `it`, которые обязаны быть в тестах экрана: загрузка,
-   * пустое состояние, ошибка или pending. Так гейт привязан к проверяемому
-   * поведению, а не к регэкспам по исходнику теста.
+   * пустое состояние, ошибка или pending и русские тексты. Так гейт привязан к
+   * проверяемому поведению, а не к регэкспам по исходнику теста.
    */
   readonly states: readonly string[];
 }
 
-/** Шесть экранов мини-приложения и их компонентные тесты. */
+/** Семь экранов и шторок мини-приложения и их компонентные тесты. */
 const SCREENS: readonly ScreenGate[] = [
+  {
+    name: "Глава",
+    components: [{ module: "screens/ChapterScreen.tsx", component: "ChapterScreen" }],
+    tests: ["screens/ChapterScreen.test.tsx"],
+    states: [
+      "загружает главу",
+      "пустой текст",
+      "ошибка сети показывает русский текст",
+      "оформляет главу: заголовок",
+      "нет активной главы",
+      "абзацы",
+      "отменяет последнюю правку",
+      "Не найдено.",
+      "кнопка в заголовке и back-кнопка Telegram",
+    ],
+  },
   {
     name: "Оглавление",
     components: [{ module: "screens/TocScreen.tsx", component: "TocScreen" }],
@@ -70,20 +88,14 @@ const SCREENS: readonly ScreenGate[] = [
       "пустая книга",
       "блокирует кнопки",
       "ошибка загрузки глав",
-    ],
-  },
-  {
-    name: "Глава",
-    components: [{ module: "screens/ChapterScreen.tsx", component: "ChapterScreen" }],
-    tests: ["screens/ChapterScreen.test.tsx"],
-    states: [
-      "загружает главу",
-      "пустой текст",
-      "ошибка сети показывает русский текст",
-      "оформляет главу: заголовок",
-      "нет активной главы",
-      "абзацы",
-      "отменяет последнюю правку",
+      "создаёт книгу",
+      "переименовывает книгу",
+      "удаляет книгу",
+      "добавляет главу",
+      "переименовывает главу",
+      "«выше»/«ниже»",
+      "выбор активной главы",
+      "открытие главы",
     ],
   },
   {
@@ -99,16 +111,18 @@ const SCREENS: readonly ScreenGate[] = [
       "Загрузка главы",
       "ответ pending",
       "ошибка ASR",
+      "ошибка сети",
       "оформляет вкладки и панели диктовки",
       "audio → draft → format",
       "переходит на /drafts",
       "без активной главы",
       "не показывает промежуточную расшифровку",
       "повтор с тем же Idempotency-Key",
+      "запрещённый микрофон",
     ],
   },
   {
-    name: "Правка (с предпросмотром)",
+    name: "Правка главы (с предпросмотром)",
     components: [
       { module: "components/EditSheet.tsx", component: "EditSheet" },
     ],
@@ -120,6 +134,13 @@ const SCREENS: readonly ScreenGate[] = [
       "Загружаю предпросмотр",
       "оформляет вкладки правки",
       "оформляет блоки «до/после»",
+      "правка абзаца",
+      "400 invalid_paragraph",
+      "409 edit_stale",
+      "409 edit_already_decided",
+      "«Применить» вызывает apply",
+      "«Назад» вызывает reject",
+      "восстанавливает предпросмотр после перезагрузки",
     ],
   },
   {
@@ -134,24 +155,18 @@ const SCREENS: readonly ScreenGate[] = [
       "оформляет форму экспорта",
       "активные сегменты",
       "предпросмотр «Будет отправлен: …»",
+      "Markdown",
+      "DOCX",
+      "Telegram BackButton",
     ],
   },
   {
     name: "Черновики",
-    components: [
-      { module: "screens/DraftsScreen.tsx", component: "DraftsScreen" },
-      { module: "screens/DraftSheet.tsx", component: "DraftSheet" },
-    ],
-    tests: [
-      "screens/DraftsScreen.test.tsx",
-      "screens/DraftSheet.test.tsx",
-    ],
+    components: [{ module: "screens/DraftsScreen.tsx", component: "DraftsScreen" }],
+    tests: ["screens/DraftsScreen.test.tsx"],
     states: [
       "Загрузка черновиков",
       "список и статусы",
-      "раскрывает полный длинный текст",
-      "выбирает книгу и главу",
-      "блокирует кнопки элемента",
       "пустое состояние",
       "ошибка сети показывает русский текст и повтор",
       "опрос",
@@ -159,12 +174,36 @@ const SCREENS: readonly ScreenGate[] = [
       "серверный поиск",
       "Ничего не найдено",
       "ошибка поиска",
-      "переименовывает",
-      "400",
-      "404",
+      "«Записать» пишет в целевую главу",
+      "удалённой целью",
       "draft_saved",
-      "удаляет с инлайн-подтверждением",
+      "блокирует кнопки элемента",
+      "404 списка",
       "счётчик в меню",
+      "ключ списка",
+    ],
+  },
+  {
+    name: "Просмотр черновика",
+    components: [{ module: "screens/DraftSheet.tsx", component: "DraftSheet" }],
+    tests: ["screens/DraftSheet.test.tsx"],
+    states: [
+      "открывается с бейджами",
+      "раскрывает полный длинный текст",
+      "переименовывает черновик",
+      "400 при длинном названии",
+      "404 переименования",
+      "503 и сеть при переименовании",
+      "переключает «Исходный»/«Отформатированный»",
+      "недоступный «Отформатированный»",
+      "передаёт вариант formatted",
+      "выбирает книгу и главу",
+      "удалённой/отсутствующей цели",
+      "draft_saved",
+      "409 format_not_ready",
+      "удаляет с инлайн-подтверждением",
+      "ошибки удаления 503 и сеть",
+      "404 удаления",
     ],
   },
 ];
@@ -194,9 +233,18 @@ function testTitles(path: string): string[] {
   return testCases(readSource(path)).map((test) => test.title);
 }
 
-describe("шесть экранов: компонентные тесты и состояния", () => {
+describe("семь экранов и шторок: компонентные тесты и состояния", () => {
   it("каждый экран объявлен и покрыт компонентным тестом", () => {
-    expect(SCREENS).toHaveLength(6);
+    expect(SCREENS).toHaveLength(7);
+    expect(SCREENS.map((screen) => screen.name)).toEqual([
+      "Глава",
+      "Оглавление",
+      "Диктовка",
+      "Правка главы (с предпросмотром)",
+      "Экспорт",
+      "Черновики",
+      "Просмотр черновика",
+    ]);
 
     for (const screen of SCREENS) {
       for (const component of screen.components) {
@@ -248,36 +296,156 @@ describe("initData не утекает в DOM и консоль", () => {
   const BOOK_ID = "11111111-1111-4111-8111-111111111111";
   const CHAPTER_ID = "22222222-2222-4222-8222-222222222222";
   const EDIT_ID = "33333333-3333-4333-8333-333333333333";
+  const DRAFT_ID = "44444444-4444-4444-8444-444444444444";
 
-  const ROUTES: ReadonlyArray<{ name: string; path: string }> = [
-    { name: "Глава (основной экран)", path: PATHS.home },
-    { name: "Оглавление", path: PATHS.toc },
-    { name: "Старые книги (редирект)", path: "/books" },
-    { name: "Старые главы (редирект)", path: `/books/${BOOK_ID}/chapters` },
-    { name: "Глава", path: PATHS.chapter(CHAPTER_ID) },
-    { name: "Диктовка", path: PATHS.dictation },
-    { name: "Старый путь диктовки (редирект)", path: PATHS.dictate(CHAPTER_ID) },
-    { name: "Правка", path: PATHS.edit(CHAPTER_ID) },
-    { name: "Предпросмотр", path: PATHS.editPreview(EDIT_ID) },
-    { name: "Экспорт", path: PATHS.export },
-    { name: "Черновики", path: PATHS.drafts },
+  const DRAFT_ITEM = {
+    id: DRAFT_ID,
+    title: null,
+    state: "draft",
+    formatStatus: "idle",
+    preview: "Превью черновика",
+    hasFormatted: false,
+    target: null,
+    createdAt: "2026-02-14T10:00:00.000Z",
+    updatedAt: "2026-02-14T10:00:00.000Z",
+  } as const;
+
+  const DRAFT_DETAIL = {
+    id: DRAFT_ID,
+    title: null,
+    state: "draft",
+    formatStatus: "idle",
+    rawText: "Полный текст черновика",
+    formattedText: null,
+    target: null,
+    createdAt: "2026-02-14T10:00:00.000Z",
+    updatedAt: "2026-02-14T10:00:00.000Z",
+  } as const;
+
+  /** Фейковый API: пустые книги и один черновик для открытия шторки. */
+  function gateFetch(): typeof fetch {
+    const impl = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const raw =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      const path = (raw.split("?")[0] ?? raw).replace(/^https?:\/\/[^/]+/u, "");
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && path === "/api/books") {
+        return jsonResponse({ books: [], activeBookId: null });
+      }
+      if (method === "GET" && path === "/api/dictation/texts") {
+        return jsonResponse({ items: [DRAFT_ITEM] });
+      }
+      if (method === "GET" && path === `/api/dictation/texts/${DRAFT_ID}`) {
+        return jsonResponse({ text: DRAFT_DETAIL });
+      }
+      return apiError(404, "not_found", "Не найдено.");
+    }) as typeof fetch;
+    return withTestSession(impl);
+  }
+
+  interface GateRoute {
+    readonly name: string;
+    readonly path: string;
+    /** Что открыть после меню: шторка или существующая шторка маршрута. */
+    readonly openSheet: (route: GateRoute) => Promise<void>;
+  }
+
+  const ROUTES: readonly GateRoute[] = [
+    {
+      name: "Глава (основной экран)",
+      path: PATHS.home,
+      openSheet: async () => undefined,
+    },
+    {
+      name: "Оглавление",
+      path: PATHS.toc,
+      openSheet: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Новая книга" }));
+        await screen.findByRole("dialog", { name: "Новая книга" });
+      },
+    },
+    {
+      name: "Старые книги (редирект)",
+      path: "/books",
+      openSheet: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Новая книга" }));
+        await screen.findByRole("dialog", { name: "Новая книга" });
+      },
+    },
+    {
+      name: "Старые главы (редирект)",
+      path: `/books/${BOOK_ID}/chapters`,
+      openSheet: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Новая книга" }));
+        await screen.findByRole("dialog", { name: "Новая книга" });
+      },
+    },
+    { name: "Глава", path: PATHS.chapter(CHAPTER_ID), openSheet: async () => undefined },
+    { name: "Диктовка", path: PATHS.dictation, openSheet: async () => undefined },
+    {
+      name: "Старый путь диктовки (редирект)",
+      path: PATHS.dictate(CHAPTER_ID),
+      openSheet: async () => undefined,
+    },
+    {
+      name: "Правка",
+      path: PATHS.edit(CHAPTER_ID),
+      openSheet: async () => {
+        await screen.findByRole("dialog", { name: "Правка главы" });
+      },
+    },
+    {
+      name: "Правка абзаца",
+      path: PATHS.editParagraph(CHAPTER_ID, 0),
+      openSheet: async () => {
+        await screen.findByRole("dialog", { name: "Правка главы" });
+      },
+    },
+    {
+      name: "Предпросмотр",
+      path: PATHS.editPreview(EDIT_ID),
+      openSheet: async () => {
+        await screen.findByRole("dialog", { name: "Предпросмотр правки" });
+      },
+    },
+    { name: "Экспорт", path: PATHS.export, openSheet: async () => undefined },
+    {
+      name: "Черновики",
+      path: PATHS.drafts,
+      openSheet: async () => {
+        fireEvent.click(await screen.findByRole("button", { name: "Открыть" }));
+        await screen.findByRole("dialog", { name: "Просмотр черновика" });
+      },
+    },
   ];
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("ни один экран не выводит initData в разметку, атрибуты и консоль", async () => {
+  it("ни один экран, маршрут, открытое меню и шторка не выводят initData в разметку и консоль", async () => {
     const consoleSpies = (["log", "info", "warn", "debug"] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => undefined),
     );
+
+    const expectNoMarkerInDom = (label: string): void => {
+      const dom = document.documentElement.outerHTML;
+      expect(dom, label).not.toContain(INIT_DATA_MARKER);
+      expect(dom, label).not.toMatch(/query_id=|auth_date=|hash=[0-9a-f]/u);
+    };
 
     for (const route of ROUTES) {
       const telegram = fakeTelegram(INIT_DATA_MARKER);
       const client = new ApiClient({
         getInitData: () => INIT_DATA_MARKER,
-        fetchImpl: withTestSession((async () =>
-          apiError(404, "not_found", "Не найдено.")) as typeof fetch),
+        fetchImpl: gateFetch(),
       });
 
       window.history.pushState({}, "", route.path);
@@ -288,9 +456,24 @@ describe("initData не утекает в DOM и консоль", () => {
       await waitFor(() => {
         expect(document.querySelector("h1")).not.toBeNull();
       });
-      const dom = document.documentElement.outerHTML;
-      expect(dom, route.name).not.toContain(INIT_DATA_MARKER);
-      expect(dom, route.name).not.toMatch(/query_id=|auth_date=|hash=[0-9a-f]/u);
+      expectNoMarkerInDom(route.name);
+
+      // Меню-переплёт: открывается на каждом маршруте и тоже не раскрывает initData.
+      const menuButton = screen.getByRole("button", {
+        name: "Открыть меню блокнота",
+      });
+      fireEvent.click(menuButton);
+      await screen.findByRole("dialog", { name: "Навигация по блокноту" });
+      expectNoMarkerInDom(`${route.name}: меню`);
+      fireEvent.click(screen.getByRole("button", { name: "Закрыть меню" }));
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Навигация по блокноту" }),
+        ).toBeNull();
+      });
+
+      await route.openSheet(route);
+      expectNoMarkerInDom(`${route.name}: шторка`);
 
       view.unmount();
     }
