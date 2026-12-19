@@ -74,7 +74,7 @@ async function waitFormatReady(
 }
 
 describe("e2e TMA: черновики голосовой диктовки", () => {
-  it("голос TMA: ASR-текст на экране и в списке не меняет главу; форматирование с задержкой LLM не блокирует ответ и следующую диктовку", async () => {
+  it("голос TMA: стоп записи ведёт в черновики и не меняет главу; форматирование с задержкой LLM не блокирует ответ и следующую диктовку", async () => {
     const f = fixture();
     const user = userEvent.setup();
     const { bookId, chapterId } = await seedBookWithChapter(
@@ -103,7 +103,7 @@ describe("e2e TMA: черновики голосовой диктовки", () =
     f.script.formats.set(VOICE_RAW, FORMATTED_ONE);
 
     try {
-      openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+      const view = openTma({ fixture: f, initialEntries: [PATHS.dictation] });
       expect(
         await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
       ).toBeInTheDocument();
@@ -111,18 +111,22 @@ describe("e2e TMA: черновики голосовой диктовки", () =
         await screen.findByText(new RegExp(`Глава: ${CHAPTER_TITLE}`, "u")),
       ).toBeInTheDocument();
 
-      // Голосовая загрузка: только ASR-текст, глава и её объём не изменились.
+      // Стоп записи сразу сохраняет черновик и ставит форматирование: глава и
+      // её объём не меняются до явного подтверждения в «Черновиках».
       f.script.transcripts.push(VOICE_RAW);
       await user.click(
         await screen.findByRole("button", { name: "Начать запись" }),
       );
       await user.click(
-        await screen.findByRole("button", { name: "Остановить" }),
+        await screen.findByRole("button", { name: "Остановить и сохранить" }),
       );
       expect(
-        await screen.findByRole("heading", { name: "Распознанный текст" }),
+        await screen.findByRole("heading", { level: 1, name: "Черновики" }),
       ).toBeInTheDocument();
       expect(await screen.findByText(VOICE_RAW)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/В очереди на форматирование|Форматируется…/u),
+      ).toBeInTheDocument();
 
       const afterFirstVoice = await chapterText(f.aliceClient, chapterId);
       expect(afterFirstVoice.chapter.text).toBe(INITIAL_TEXT);
@@ -140,13 +144,12 @@ describe("e2e TMA: черновики голосовой диктовки", () =
         chapterBefore.chapter.wordCount,
       );
 
-      // Тот же ASR-текст виден в списке не подтверждённых текстов и в деталях.
+      // Тот же ASR-текст виден в списке черновиков и в деталях.
       const listAfterFirst = await listDictationTexts(f.aliceClient);
       expect(listAfterFirst.items).toHaveLength(1);
       const firstItem = listAfterFirst.items[0];
       expect(firstItem?.preview).toBe(VOICE_RAW);
-      expect(firstItem?.state).toBe("unconfirmed");
-      expect(firstItem?.formatStatus).toBe("idle");
+      expect(firstItem?.state).toBe("draft");
       expect(firstItem?.target?.chapterId).toBe(chapterId);
       const firstDetail = await dictationTextDetail(
         f.aliceClient,
@@ -155,23 +158,26 @@ describe("e2e TMA: черновики голосовой диктовки", () =
       expect(firstDetail.text.rawText).toBe(VOICE_RAW);
       expect(firstDetail.text.formattedText).toBeNull();
 
-      // «Отформатировать» отвечает сразу (202/queued), хотя LLM ещё не ответил.
-      await user.click(screen.getByRole("button", { name: "Отформатировать" }));
-      expect(
-        await screen.findByText(/В очереди на форматирование/u),
-      ).toBeInTheDocument();
+      // LLM ещё не ответил: фоновая очередь ждёт `formatGate`, а следующая
+      // диктовка уже доступна и не блокируется ожиданием.
       await formatStarted.promise;
       expect(firstDetail.text.id).toBeTruthy();
       expect(f.llm.formatted).not.toContain(VOICE_RAW);
 
-      // Новая диктовка не блокируется ожиданием LLM и не подтверждённым текстом.
+      await view.router.navigate(PATHS.dictation);
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
+      ).toBeInTheDocument();
       f.script.transcripts.push(VOICE_RAW_SECOND);
       await user.click(
         await screen.findByRole("button", { name: "Начать запись" }),
       );
       await user.click(
-        await screen.findByRole("button", { name: "Остановить" }),
+        await screen.findByRole("button", { name: "Остановить и сохранить" }),
       );
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Черновики" }),
+      ).toBeInTheDocument();
       expect(await screen.findByText(VOICE_RAW_SECOND)).toBeInTheDocument();
 
       const afterSecondVoice = await chapterText(f.aliceClient, chapterId);

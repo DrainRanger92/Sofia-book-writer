@@ -1513,6 +1513,29 @@ textarea.field__control {
   display: none;
 }
 
+.dictation__recorder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.dictation__waveform {
+  width: 100%;
+  justify-content: center;
+}
+
+.dictation__status {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
 .dictation__timer {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -1520,11 +1543,12 @@ textarea.field__control {
   border-radius: var(--radius);
   background: var(--surface-muted);
   color: var(--text);
+  font-family: var(--font-display);
   font-size: var(--font-size-xl);
   font-variant-numeric: tabular-nums;
   font-weight: var(--font-weight-bold);
   line-height: var(--line-height-tight);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--letter-spacing-label-md);
   text-align: center;
 }
 
@@ -1537,12 +1561,12 @@ textarea.field__control {
   overflow-wrap: anywhere;
 }
 
-.dictation__actions,
-.dictation__variants {
+.dictation__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+  width: 100%;
   margin: 0;
   padding: 0;
   border: 0;
@@ -1550,55 +1574,6 @@ textarea.field__control {
 
 .dictation__actions > .button {
   flex: 1 1 auto;
-}
-
-.dictation__actions > legend {
-  flex: 1 1 100%;
-  padding: 0;
-  margin-bottom: var(--space-1);
-}
-
-.dictation__variant {
-  display: inline-flex;
-  align-items: center;
-  flex: 1 1 auto;
-  gap: var(--space-2);
-  min-width: 0;
-  min-height: var(--tap-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--text);
-  font-size: var(--font-size-md);
-  line-height: var(--line-height);
-  overflow-wrap: anywhere;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.dictation__variant:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-muted);
-}
-
-.dictation__variant:focus-within {
-  outline: var(--focus-ring);
-  outline-offset: var(--focus-ring-offset);
-  box-shadow: var(--focus-ring-shadow);
-}
-
-.dictation__variant:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.dictation__variant input {
-  width: 20px;
-  height: 20px;
-  margin: 0;
-  flex-shrink: 0;
-  accent-color: var(--accent);
 }
 
 .dictation__form {

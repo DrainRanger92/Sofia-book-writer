@@ -2,15 +2,15 @@
  * Фейки экрана «Диктовка» (T-014, 007/T-005): фейковый сервер, `MediaRecorder`
  * и `AudioUploader`.
  *
- * Тесты экрана не ходят в сеть: `GET /api/chapters/:id`, `POST .../activate`,
- * `GET|POST /api/dictation/pending*`, `POST /api/dictation/text` и новые
- * маршруты не подтверждённых текстов (`GET /api/dictation/texts/:id`,
- * `POST .../format|draft|confirm`, `DELETE .../:id`) отвечает
- * `FakeDictationServer`. `GET /api/session` не запрашивается: ссылки на бота на
- * экране больше нет. Аудио уходит не в XHR, а в `FakeUploader`, поэтому
- * прогресс, успех, ошибка и `abort` управляются тестом. Запись строится на
- * фейковом `MediaRecorder`: проверяются MIME, битрейт, моно и освобождение
- * дорожек без микрофона и разрешений.
+ * Тесты экрана не ходят в сеть: `GET /api/session`, `GET /api/chapters/:id`,
+ * `GET /api/books/:id/chapters`, `GET|POST /api/dictation/pending*`,
+ * `POST /api/dictation/text` и маршруты не подтверждённых текстов
+ * (`GET /api/dictation/texts/:id`, `POST .../format|draft|confirm`,
+ * `DELETE .../:id`) отвечает `FakeDictationServer`; `GET /api/session` отдаёт
+ * активную книгу/главу из состояния сервера. Аудио уходит не в XHR, а в
+ * `FakeUploader`, поэтому прогресс, успех, ошибка и `abort` управляются тестом.
+ * Запись строится на фейковом `MediaRecorder`: проверяются MIME, битрейт, моно
+ * и освобождение дорожек без микрофона и разрешений.
  */
 import type {
   ChapterTextResponse,
@@ -26,6 +26,7 @@ import type {
 } from "@contracts";
 import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { ApiError } from "../api/client";
+import type { SessionInfo } from "../api/session";
 import type {
   AudioUploader,
   UploadHandle,
@@ -132,6 +133,8 @@ export interface RecordedCall {
 export interface FakeDictationServerOptions {
   book: TestBook;
   chapters: TestChapter[];
+  /** Активная глава книги для `GET /api/session` и текстовой диктовки. */
+  activeChapterId?: string | null;
   /** Отложенный текст на момент открытия экрана. */
   pending?: PendingDictationState;
 }
@@ -149,8 +152,18 @@ export class FakeDictationServer {
   readonly book: TestBook;
   readonly chapters: TestChapter[];
   pendingState: PendingDictationState;
-  activeChapterId: string | null = null;
+  activeChapterId: string | null;
   readonly calls: RecordedCall[] = [];
+  /** Подмена ответа `GET /api/session`: ошибка загрузки или 404. */
+  sessionResponse: Response | null = null;
+  /** Пока не разрешён, `GET /api/session` не отвечает (состояние загрузки). */
+  sessionGate: Deferred<void> | null = null;
+  /** Переопределение полей сессии поверх книги/глав фейкового сервера. */
+  sessionOverride: Partial<SessionInfo> | null = null;
+  /** Пока не разрешён, `POST .../draft` не отвечает. */
+  draftGate: Deferred<void> | null = null;
+  /** Пока не разрешён, `POST .../format` не отвечает. */
+  formatGate: Deferred<void> | null = null;
   /** Подмена ответа текстовой диктовки: `502`, `409 busy`, сеть и т. п. */
   textResponse: Response | null = null;
   /** Симуляция исчерпанной квоты LLM: текст сохраняется с `formatted: false`. */
@@ -179,6 +192,10 @@ export class FakeDictationServer {
     this.book = options.book;
     this.chapters = options.chapters;
     this.pendingState = options.pending ?? { kind: "none", expiresAt: null };
+    this.activeChapterId =
+      options.activeChapterId === undefined
+        ? (options.chapters[0]?.id ?? null)
+        : options.activeChapterId;
   }
 
   /** Запросы к указанному пути: удобно считать вызовы диктовки. */
@@ -200,6 +217,10 @@ export class FakeDictationServer {
     const headers = new Headers(init?.headers);
     const body = typeof init?.body === "string" ? init.body : null;
     this.calls.push({ method, url, headers, body, signal: init?.signal ?? null });
+
+    if (url === "/api/session" && method === "GET") {
+      return this.sessionInfo();
+    }
 
     if (url === "/api/dictation/pending" && method === "GET") {
       return jsonResponse(this.pendingState);
@@ -236,6 +257,14 @@ export class FakeDictationServer {
       if (method === "DELETE") {
         return this.deleteText(textId);
       }
+    }
+
+    const structureMatch = /^\/api\/books\/([^/]+)\/chapters$/u.exec(url);
+    if (structureMatch && method === "GET") {
+      if (structureMatch[1] !== this.book.id) {
+        return NOT_FOUND();
+      }
+      return jsonResponse(this.structure());
     }
 
     const activateBookMatch = /^\/api\/books\/([^/]+)\/activate$/u.exec(url);
@@ -284,6 +313,28 @@ export class FakeDictationServer {
     return this.chapters.find((chapter) => chapter.id === chapterId);
   }
 
+  /** `GET /api/session`: активная книга и глава, как их отдаёт сервер. */
+  private async sessionInfo(): Promise<Response> {
+    if (this.sessionGate) {
+      await this.sessionGate.promise;
+    }
+    if (this.sessionResponse) {
+      return this.sessionResponse;
+    }
+    const active =
+      this.activeChapterId === null
+        ? undefined
+        : this.findChapter(this.activeChapterId);
+    const base: SessionInfo = {
+      activeBook: { id: this.book.id, title: this.book.title },
+      activeChapter: active
+        ? { id: active.id, title: active.title, position: active.position }
+        : null,
+      botUsername: "sofia_test_bot",
+    };
+    return jsonResponse({ ...base, ...(this.sessionOverride ?? {}) });
+  }
+
   /** `GET /api/dictation/texts/:textId`: детали и переход формата при опросе. */
   private getText(textId: string): Response {
     const text = this.texts.get(textId);
@@ -308,7 +359,10 @@ export class FakeDictationServer {
     return jsonResponse(response);
   }
 
-  private formatText(textId: string): Response {
+  private async formatText(textId: string): Promise<Response> {
+    if (this.formatGate) {
+      await this.formatGate.promise;
+    }
     if (this.formatError) {
       return this.formatError;
     }
@@ -322,7 +376,10 @@ export class FakeDictationServer {
     return jsonResponse(response);
   }
 
-  private draftText(textId: string): Response {
+  private async draftText(textId: string): Promise<Response> {
+    if (this.draftGate) {
+      await this.draftGate.promise;
+    }
     if (this.draftError) {
       return this.draftError;
     }

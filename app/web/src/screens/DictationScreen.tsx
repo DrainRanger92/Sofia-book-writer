@@ -1,32 +1,34 @@
 /**
  * Экран «Диктовка» (specs/003-tma/plan.md §5.1, US-3, T-014;
- * specs/007-dictation-drafts/plan.md §7.2, 007/T-005).
+ * specs/007-dictation-drafts/plan.md §7.2, 007/T-005;
+ * specs/009-tma-prototype-redesign/plan.md §7.5, 009/T-014).
  *
- * Открывается по `/chapters/:chapterId/dictate` и сразу делает главу из URL
- * активной (`POST /api/chapters/:chapterId/activate`), чтобы целевая глава
- * диктовки была именно эта. Два способа: голос (`MediaRecorder` →
- * `AudioUploader` → `POST /api/dictation/audio` с прогрессом и `abort`) и
- * текст (`POST /api/dictation/text`).
+ * Открывается по `/dictation` и берёт активную главу и книгу из сессии
+ * (`GET /api/session`): название главы показывается в шапке экрана или
+ * «Глава не выбрана». Голос доступен и без активной главы — сервер сохраняет
+ * распознанный текст с целью `null`, а черновик можно подтвердить позже.
  *
- * Голос TMA выполняет только ASR: сервер сохраняет распознанный текст как
- * не подтверждённый и возвращает его; глава не меняется. Экран показывает
- * полный ASR-текст с прокруткой и действия «Записать в главу» (`variant: "raw"`
- * или выбранный после форматирования), «Отформатировать» (фоновая задача:
- * «В очереди на форматирование»/«Форматируется…», затем выбор варианта или
- * русское сообщение с повтором при ошибке), «Сохранить в черновик» и
- * «Удалить/отклонить». Запись выбранного варианта в главу обновляет кэш главы и
- * структуры из ответа; остальные действия главу не меняют. Новая диктовка не
- * блокируется ожиданием форматирования или не подтверждённым текстом.
+ * Две вкладки `SegmentedTabs` «Голос»/«Текст»; неактивная панель остаётся в
+ * DOM с `hidden` и скрывается правилом `.dictation__panel[hidden]`, поэтому
+ * введённый текст, запись и ошибки не теряются при переключении.
  *
- * Текстовая диктовка сохраняет прежний контракт: обновлённая глава с полным
- * текстом и объёмом либо отложенный текст, повтор с тем же `Idempotency-Key`,
- * `409 busy` — «Дождитесь окончания обработки», при квоте LLM `200` с
- * `formatted: false` и `notice`. Отложенный текст из `pending_dictations`
- * показывается с выбором главы и применяется один раз.
+ * Голос: «Начать запись» → таймер (`--font-display`, `tabular-nums`), волна
+ * `Waveform`, предупреждение за 30 секунд и автостоп на 10 минутах. По
+ * остановке («Остановить и сохранить») выполняются
+ * `POST /api/dictation/audio` (ASR, `Idempotency-Key`) →
+ * `POST /api/dictation/texts/:textId/draft` →
+ * `POST /api/dictation/texts/:textId/format` (ключи идемпотентности) и переход
+ * на `/drafts` с инвалидацией кэшей черновиков и сессии. Промежуточной
+ * расшифровки и четырёх действий на экране нет: в главу текст попадает только
+ * после явного подтверждения в «Черновиках». Сбой ASR/сети/загрузки сохраняет
+ * запись и даёт «Повторить» с тем же ключом без дубля; сбой перевода в
+ * черновик сохраняет распознанный текст; сбой постановки форматирования не
+ * теряет черновик — переход на `/drafts` всё равно происходит.
  *
- * Если запись недоступна (нет `MediaRecorder` или запрещён микрофон), экран
- * объясняет это по-русски и предлагает текстовую вкладку; ссылки на бота и
- * запроса `GET /api/session` нет.
+ * Текстовая вкладка сохраняет прежнее поведение: `POST /api/dictation/text` с
+ * `Idempotency-Key` в активную главу (или `pending` по правилам сервера),
+ * результат, отложенный текст и ошибки с повтором; черновик из текстовой
+ * вкладки не создаётся.
  *
  * Записанный Blob и загрузчик живут за портами: тест подменяет `VoiceRecorder`
  * и `AudioUploader` и не использует ни микрофон, ни сеть.
@@ -46,55 +48,60 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import type {
   ApiChapterText,
-  ChapterActivatedResponse,
   ChapterStructure,
   ChapterTextResponse,
   DictationAudioResponse,
   DictationResponse,
-  ApiDictationTextVariant,
-  DictationTextDetail,
 } from "@contracts";
 import { ApiError } from "../api/client";
-import { useBooksApi, useChaptersApi, useDictationApi } from "../api/context";
+import {
+  useChaptersApi,
+  useDictationApi,
+  useSessionApi,
+} from "../api/context";
+import { dictationTextsQueryKey } from "../api/dictation-texts";
+import { queryKeys } from "../api/query";
 import {
   audioUploader,
   type AudioUploader,
   type UploadRequestOptions,
 } from "../api/upload";
-import { queryKeys } from "../api/query";
 import {
   Button,
-  EmptyState,
   ErrorState,
   Field,
   Header,
   Loading,
   Screen,
+  SegmentedTabs,
+  TabsPanel,
   Toast,
+  Waveform,
 } from "../components";
-import { putActivatedBook } from "../lib/books-cache";
 import { describeError, isNotFound } from "../lib/errors";
 import { newIdempotencyKey } from "../lib/uuid";
 import { wordsLabel } from "../lib/words";
-import { PATHS } from "../paths";
 import {
   createVoiceRecorder,
   formatRecordingTime,
   MAX_RECORDING_SEC,
-  RecordingError,
   MICROPHONE_UNAVAILABLE_MESSAGE,
+  RecordingError,
   WARNING_RECORDING_SEC,
   type RecordedClip,
   type VoiceRecorder,
 } from "../media/recorder";
+import { PATHS } from "../paths";
 
 const LOAD_FAILED_MESSAGE = "Не удалось загрузить главу. Попробуйте ещё раз.";
-const ACTIVATE_FAILED_MESSAGE = "Не удалось выбрать главу. Попробуйте ещё раз.";
 const SEND_FAILED_MESSAGE = "Не удалось отправить диктовку. Попробуйте ещё раз.";
 const TEXT_FAILED_MESSAGE = "Не удалось отправить текст. Попробуйте ещё раз.";
+const DRAFT_FAILED_MESSAGE =
+  "Не удалось сохранить текст в черновик. Попробуйте ещё раз.";
+const RECORD_FAILED_MESSAGE = "Не удалось получить запись. Попробуйте ещё раз.";
 const APPLY_FAILED_MESSAGE = "Не удалось применить отложенный текст. Попробуйте ещё раз.";
 const BUSY_MESSAGE = "Дождитесь окончания обработки.";
 const TEXT_REQUIRED_MESSAGE = "Введите текст.";
@@ -111,43 +118,18 @@ const UNAVAILABLE_SUPPORT_MESSAGE =
   "Это приложение не умеет записывать голос. Текст можно отправить во вкладке «Текст».";
 const UNAVAILABLE_HINT =
   "Проверьте разрешение на микрофон или воспользуйтесь вкладкой «Текст».";
-const FORMAT_FAILED_MESSAGE =
-  "Не удалось отформатировать текст. Попробуйте ещё раз.";
-const FORMAT_NOT_READY_MESSAGE = "Отформатированный текст ещё не готов.";
-const FORMAT_REQUEST_FAILED_MESSAGE =
-  "Не удалось запустить форматирование. Попробуйте ещё раз.";
-const CONFIRM_FAILED_MESSAGE =
-  "Не удалось записать текст в главу. Попробуйте ещё раз.";
-const DRAFT_FAILED_MESSAGE =
-  "Не удалось сохранить текст в черновик. Попробуйте ещё раз.";
-const DELETE_FAILED_MESSAGE = "Не удалось удалить текст. Попробуйте ещё раз.";
-const DRAFT_SAVED_NOTICE = "Текст сохранён в черновик.";
-const TEXT_DELETED_NOTICE = "Текст удалён.";
-const DRAFT_LABEL = "Черновик";
-const UNCONFIRMED_LABEL = "Не подтверждено";
-const FORMAT_QUEUED_LABEL = "В очереди на форматирование";
-const FORMAT_RUNNING_LABEL = "Форматируется…";
-const FORMAT_READY_LABEL = "Готово: выберите вариант";
-const FORMAT_FAILED_LABEL = "Ошибка форматирования";
+const CHAPTER_NOT_SELECTED = "Глава не выбрана";
+const RECORD_HINT = "До 10 минут · сначала попадёт в черновик";
+const NOT_FOUND_MESSAGE = "Глава не найдена среди ваших глав.";
 
-/**
- * Интервал опроса статуса фонового форматирования. Первая проверка идёт сразу
- * после ответа `202`, следующая — через этот интервал, пока статус `queued`
- * или `running`; при `ready`/`failed` таймер снимается.
- */
-export const FORMAT_POLL_INTERVAL_MS = 1_000;
-
-/** Текст и действия экрана при недоступной записи. */
-interface UnavailableState {
-  message: string;
-}
-
-interface SendResult {
-  addedText: string;
-  addedWords: number;
-  wordCount: number;
-  chapterTitle: string;
-}
+const STATUS_IDLE = "Готово к записи";
+const STATUS_STARTING = "Запускаю запись…";
+const STATUS_RECORDING = "Идёт запись…";
+const STATUS_UPLOADING = "Отправляю запись…";
+const STATUS_DRAFTING = "Сохраняю черновик…";
+const STATUS_FORMATTING = "Готовлю форматирование…";
+const STATUS_AUDIO_ERROR = "Запись не отправлена";
+const STATUS_DRAFT_ERROR = "Черновик не сохранён";
 
 /** Записанный фрагмент вместе с измеренной длительностью для заголовка API. */
 interface PendingClip {
@@ -155,11 +137,22 @@ interface PendingClip {
   durationSec: number;
 }
 
-type SendingKind = "audio" | "text";
-
-type RecognizedAction = "confirm" | "format" | "draft" | "delete";
+interface SendResult {
+  addedText: string;
+  addedWords: number;
+  wordCount: number;
+  chapterTitle: string;
+  chapterId: string;
+}
 
 type DictationMode = "voice" | "text";
+type SendingKind = "audio" | "draft" | "format" | "text";
+type ErrorKind = "audio" | "draft" | "text";
+
+interface UnavailableState {
+  message: string;
+  retryable: boolean;
+}
 
 export interface DictationScreenProps {
   /** Порт записи; по умолчанию — настоящий `MediaRecorder`. */
@@ -169,118 +162,104 @@ export interface DictationScreenProps {
 }
 
 export function DictationScreen(props: DictationScreenProps = {}): ReactNode {
-  const { chapterId } = useParams<{ chapterId: string }>();
   const recorder = useMemo(
     () => props.recorder ?? createVoiceRecorder(),
     [props.recorder],
   );
   const uploader = props.uploader ?? audioUploader;
 
-  // Маршрут всегда содержит chapterId (`routes.tsx`), но экран объясняет, что
-  // делать без главы, вместо пустого экрана с запросом в никуда.
-  if (!chapterId) {
-    return (
-      <Screen labelledBy="dictation-title">
-        <Header
-          title="Диктовка"
-          titleId="dictation-title"
-          backTo={PATHS.books}
-          backLabel="Назад к книгам"
-          action={
-            <Link className="button button--secondary" to={PATHS.drafts}>
-              Черновики
-            </Link>
-          }
-        />
-        <EmptyState
-          title="Глава не выбрана"
-          description="Откройте главу из списка глав книги — диктовка добавит текст в неё."
-          action={
-            <Link className="button button--secondary" to={PATHS.books}>
-              Выбрать книгу
-            </Link>
-          }
-        />
-      </Screen>
-    );
-  }
-
-  return (
-    <DictationView
-      chapterId={chapterId}
-      recorder={recorder}
-      uploader={uploader}
-    />
-  );
+  return <DictationView recorder={recorder} uploader={uploader} />;
 }
 
 interface DictationViewProps {
-  chapterId: string;
   recorder: VoiceRecorder;
   uploader: AudioUploader;
 }
 
-/** Диктовка в конкретную главу: запросы, запись и обновление кэша. */
-function DictationView({
-  chapterId,
-  recorder,
-  uploader,
-}: DictationViewProps): ReactNode {
-  const booksApi = useBooksApi();
+/** Диктовка активной главы из сессии: запросы, запись и обновление кэша. */
+function DictationView({ recorder, uploader }: DictationViewProps): ReactNode {
   const chaptersApi = useChaptersApi();
   const dictationApi = useDictationApi();
+  const sessionApi = useSessionApi();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
 
   const [mode, setMode] = useState<DictationMode>("voice");
-  const [isRecording, setIsRecording] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [sending, setSending] = useState<SendingKind | null>(null);
+  const [sendingKind, setSendingKind] = useState<SendingKind | null>(null);
   const [progress, setProgress] = useState(0);
+  const [limitReached, setLimitReached] = useState(false);
   const [text, setText] = useState("");
   const [textError, setTextError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [retryKind, setRetryKind] = useState<SendingKind | null>(null);
+  const [errorKind, setErrorKind] = useState<ErrorKind | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [formattingNotice, setFormattingNotice] = useState<string | null>(null);
-  const [limitReached, setLimitReached] = useState(false);
+  const [result, setResult] = useState<SendResult | null>(null);
+  const [pendingTarget, setPendingTarget] = useState("");
+  const [pendingError, setPendingError] = useState<string | null>(null);
   // Недоступную запись объясняем сразу, не дожидаясь нажатия: кнопка, которая
   // гарантированно не сработает, — худший вариант для автора.
   const [unavailable, setUnavailable] = useState<UnavailableState | null>(() =>
-    recorder.supported ? null : { message: UNAVAILABLE_SUPPORT_MESSAGE },
+    recorder.supported
+      ? null
+      : { message: UNAVAILABLE_SUPPORT_MESSAGE, retryable: false },
   );
-  const [result, setResult] = useState<SendResult | null>(null);
-  // Распознанный голос TMA: не подтверждённый текст из `dictation_texts`.
-  const [recognized, setRecognized] = useState<DictationTextDetail | null>(null);
-  const [variant, setVariant] = useState<ApiDictationTextVariant>("raw");
-  const [recognizedError, setRecognizedError] = useState<string | null>(null);
-  const [recognizedAction, setRecognizedAction] = useState<RecognizedAction | null>(
-    null,
-  );
-  const [pendingTarget, setPendingTarget] = useState(chapterId);
-  const [pendingError, setPendingError] = useState<string | null>(null);
-  const [activation, setActivation] = useState<ChapterActivatedResponse | null>(
-    null,
-  );
-  const [activationError, setActivationError] = useState<unknown>(null);
-  const [activationLoading, setActivationLoading] = useState(false);
 
   const startedAtRef = useRef(0);
   const startingRef = useRef(false);
   const stoppingRef = useRef(false);
   const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const clipRef = useRef<PendingClip | null>(null);
   const audioKeyRef = useRef<string | null>(null);
+  const recognizedIdRef = useRef<string | null>(null);
+  const draftKeyRef = useRef<string | null>(null);
+  const formatKeyRef = useRef<string | null>(null);
   const textKeyRef = useRef<string | null>(null);
-  const actionKeyRef = useRef<{ action: string; key: string } | null>(null);
   const beforeTextRef = useRef("");
   const uploadHandleRef = useRef<{ abort(): void } | null>(null);
-  const activationRequestedRef = useRef(false);
-  const activationLoadingRef = useRef(false);
 
+  const sessionQuery = useQuery({
+    queryKey: queryKeys.session,
+    queryFn: ({ signal }) => sessionApi.info({ signal }),
+  });
+  const activeBook = sessionQuery.data?.activeBook ?? null;
+  const activeChapter = sessionQuery.data?.activeChapter ?? null;
+  const activeChapterId = activeChapter?.id ?? null;
+
+  // Текст активной главы нужен, чтобы показать добавленный фрагмент и объём
+  // после текстовой диктовки; название главы при этом берётся из сессии.
   const chapterQuery = useQuery({
-    queryKey: queryKeys.chapter(chapterId),
-    queryFn: ({ signal }) => chaptersApi.text(chapterId, { signal }),
+    queryKey:
+      activeChapterId === null
+        ? (["chapter", "none"] as const)
+        : queryKeys.chapter(activeChapterId),
+    queryFn: ({ signal }) => {
+      if (activeChapterId === null) {
+        throw new Error("Нет активной главы");
+      }
+      return chaptersApi.text(activeChapterId, { signal });
+    },
+    enabled: activeChapterId !== null,
+  });
+
+  // Главы активной книги для выбора цели отложенного текста. Ошибка структуры
+  // не блокирует диктовку: остаётся активная глава из сессии или подсказка.
+  const structureQuery = useQuery({
+    queryKey:
+      activeBook === null
+        ? (["structure", "none"] as const)
+        : queryKeys.structure(activeBook.id),
+    queryFn: ({ signal }) => {
+      if (activeBook === null) {
+        throw new Error("Нет активной книги");
+      }
+      return chaptersApi.structure(activeBook.id, { signal });
+    },
+    enabled: activeBook !== null,
   });
 
   // Отложенный текст из `pending_dictations` — независимые данные: сбой
@@ -288,73 +267,22 @@ function DictationView({
   const pendingQuery = useQuery({
     queryKey: queryKeys.pending,
     queryFn: ({ signal }) => dictationApi.pending({ signal }),
-    // Чужой или несуществующий id не должен тянуть лишние запросы: экран уже
-    // показывает «Не найдено.».
-    enabled: chapterQuery.isSuccess,
+    enabled: sessionQuery.isSuccess,
   });
 
-  /**
-   * Активирует главу из URL: сначала книгу главы, если она не активна, затем
-   * саму главу. Без первого шага диктовка ушла бы в главу активной книги, а не
-   * в ту, что открыта: `DictationService` пишет в активную главу активной
-   * книги. Оба запроса идут после успешного `GET`, поэтому чужой id не
-   * активируется. Структура из ответа сразу в кэш — экран «Главы» не делает
-   * второй запрос.
-   */
-  const runActivation = useCallback(async (): Promise<void> => {
-    const data = chapterQuery.data;
-    if (!data || activationLoadingRef.current) {
-      return;
-    }
-    activationLoadingRef.current = true;
-    setActivationLoading(true);
-    setActivationError(null);
-    try {
-      if (!data.book.isActive) {
-        const activatedBook = await booksApi.activate(data.book.id);
-        putActivatedBook(queryClient, activatedBook);
-      }
-      const response = await chaptersApi.activate(chapterId);
-      queryClient.setQueryData(
-        queryKeys.structure(response.structure.book.id),
-        response.structure,
-      );
-      setActivation(response);
-    } catch (failure) {
-      setActivationError(failure);
-    } finally {
-      activationLoadingRef.current = false;
-      setActivationLoading(false);
-    }
-  }, [chapterQuery.data, booksApi, chaptersApi, chapterId, queryClient]);
-
-  // Главу из URL делаем активной один раз после чтения.
-  useEffect(() => {
-    if (!chapterQuery.isSuccess || activationRequestedRef.current) {
-      return;
-    }
-    activationRequestedRef.current = true;
-    void runActivation();
-  }, [chapterQuery.isSuccess, runActivation]);
-
-  const bookId = activation?.structure.book.id ?? chapterQuery.data?.book.id;
-
-  // Актуальный «до» — текст главы перед отправкой: по нему считается
-  // добавленный фрагмент, а не весь текст главы целиком.
-  useEffect(() => {
-    beforeTextRef.current = chapterQuery.data?.chapter.text ?? "";
-  }, [chapterQuery.data]);
+  const bookId = activeBook?.id;
 
   // Уход с экрана не оставляет запись и загрузку: дорожки микрофона
   // освобождаются, а XHR обрывается (сервер не создаёт `audio_files`).
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       recorder.cancel();
       uploadHandleRef.current?.abort();
       uploadHandleRef.current = null;
-    },
-    [recorder],
-  );
+    };
+  }, [recorder]);
 
   // Таймер записи: `мм:сс` по фактическому времени, а не по числу тиков.
   useEffect(() => {
@@ -370,72 +298,80 @@ function DictationView({
     };
   }, [isRecording]);
 
-  const applyDictationResponse = useCallback(
-    (response: DictationResponse, kind: SendingKind): void => {
-      if (response.status === "pending") {
-        queryClient.setQueryData(queryKeys.pending, {
-          kind: "active",
-          expiresAt: response.pending?.expiresAt ?? null,
-        });
-        setNotice(PENDING_SAVED_MESSAGE);
-        setFormattingNotice(response.notice);
-        setResult(null);
-        clipRef.current = null;
-        audioKeyRef.current = null;
-        textKeyRef.current = null;
+  const goToDrafts = useCallback((): void => {
+    void queryClient.invalidateQueries({ queryKey: dictationTextsQueryKey });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.session });
+    navigate(PATHS.drafts);
+  }, [queryClient, navigate]);
+
+  /**
+   * Постановка фонового форматирования. Ошибка не отменяет переход: черновик
+   * уже сохранён, а «Отформатировать»/«Повторить форматирование» доступны в
+   * шторке черновика.
+   */
+  const runFormat = useCallback(
+    async (textId: string): Promise<void> => {
+      if (!mountedRef.current) {
+        busyRef.current = false;
         return;
       }
-
-      const chapter = response.chapter;
-      if (!chapter) {
+      setSendingKind("format");
+      const key = formatKeyRef.current ?? newIdempotencyKey();
+      formatKeyRef.current = key;
+      try {
+        await dictationApi.formatText(textId, key);
+      } catch {
+        // Черновик сохранён; форматирование можно повторить в «Черновиках».
+      }
+      recognizedIdRef.current = null;
+      draftKeyRef.current = null;
+      formatKeyRef.current = null;
+      busyRef.current = false;
+      if (!mountedRef.current) {
         return;
       }
-      updateChapterCache(queryClient, chapterId, bookId, chapter, response.addedWords);
-
-      const before = beforeTextRef.current;
-      const added =
-        before !== "" && chapter.text.startsWith(before)
-          ? chapter.text.slice(before.length)
-          : chapter.text;
-      setResult({
-        addedText: added.trim(),
-        addedWords: response.addedWords,
-        wordCount: chapter.wordCount,
-        chapterTitle: chapter.title,
-      });
-      setError(null);
-      setRetryKind(null);
-      setNotice(null);
-      setFormattingNotice(response.notice);
-      clipRef.current = null;
-      audioKeyRef.current = null;
-      textKeyRef.current = null;
-      if (kind === "text") {
-        setText("");
-      }
+      setSendingKind(null);
+      goToDrafts();
     },
-    [queryClient, chapterId, bookId],
+    [dictationApi, goToDrafts],
+  );
+
+  /** Перевод распознанного текста в черновик с ключом на попытку. */
+  const runDraft = useCallback(
+    async (textId: string): Promise<void> => {
+      if (!mountedRef.current) {
+        busyRef.current = false;
+        return;
+      }
+      setSendingKind("draft");
+      setError(null);
+      setErrorKind(null);
+      const key = draftKeyRef.current ?? newIdempotencyKey();
+      draftKeyRef.current = key;
+      try {
+        await dictationApi.saveDraft(textId, key);
+      } catch (failure) {
+        busyRef.current = false;
+        if (!mountedRef.current) {
+          return;
+        }
+        setSendingKind(null);
+        setError(describeDictationError(failure, DRAFT_FAILED_MESSAGE));
+        setErrorKind("draft");
+        return;
+      }
+      draftKeyRef.current = null;
+      await runFormat(textId);
+    },
+    [dictationApi, runFormat],
   );
 
   /**
-   * Ответ голоса TMA — только ASR-текст: глава не меняется, экран показывает
-   * полный распознанный текст и действия автора.
+   * Загрузка записи (`POST /api/dictation/audio`) → черновик → форматирование.
+   * Ключ загрузки и сам Blob сохраняются при сбое: повтор идёт с тем же
+   * ключом и не создаёт второй распознанный текст.
    */
-  const applyAudioResponse = useCallback((response: DictationAudioResponse): void => {
-    actionKeyRef.current = null;
-    setRecognized(response.text);
-    setVariant("raw");
-    setRecognizedError(null);
-    setError(null);
-    setRetryKind(null);
-    setNotice(null);
-    setFormattingNotice(null);
-    setResult(null);
-    clipRef.current = null;
-    audioKeyRef.current = null;
-  }, []);
-
-  const sendClip = useCallback(
+  const uploadAndSave = useCallback(
     (pending: PendingClip): void => {
       if (busyRef.current) {
         return;
@@ -443,10 +379,10 @@ function DictationView({
       busyRef.current = true;
       const key = audioKeyRef.current ?? newIdempotencyKey();
       audioKeyRef.current = key;
-      setSending("audio");
+      setSendingKind("audio");
       setProgress(0);
       setError(null);
-      setRetryKind(null);
+      setErrorKind(null);
       setResult(null);
       setNotice(null);
       setFormattingNotice(null);
@@ -457,7 +393,9 @@ function DictationView({
         durationSec: pending.durationSec,
         idempotencyKey: key,
         onProgress: (next) => {
-          setProgress(next.percent);
+          if (mountedRef.current) {
+            setProgress(next.percent);
+          }
         },
       };
       const handle = uploader.upload<DictationAudioResponse>(request);
@@ -466,230 +404,48 @@ function DictationView({
       handle.promise.then(
         (response) => {
           uploadHandleRef.current = null;
-          busyRef.current = false;
-          setSending(null);
+          if (!mountedRef.current) {
+            busyRef.current = false;
+            return;
+          }
           setProgress(0);
-          applyAudioResponse(response);
+          clipRef.current = null;
+          audioKeyRef.current = null;
+          recognizedIdRef.current = response.text.id;
+          draftKeyRef.current = null;
+          formatKeyRef.current = null;
+          void runDraft(response.text.id);
         },
         (failure: unknown) => {
           uploadHandleRef.current = null;
           busyRef.current = false;
-          setSending(null);
+          if (!mountedRef.current) {
+            return;
+          }
           setProgress(0);
           if (isAborted(failure)) {
             // «Отменить» во время загрузки: Blob и ключ больше не нужны.
             clipRef.current = null;
             audioKeyRef.current = null;
+            setSendingKind(null);
             setError(null);
-            setRetryKind(null);
+            setErrorKind(null);
             setNotice(CANCELLED_MESSAGE);
             return;
           }
           // Blob и ключ остаются: повтор отправит тот же фрагмент и не создаст
           // второй записи текста.
+          setSendingKind(null);
           setError(describeDictationError(failure, SEND_FAILED_MESSAGE));
-          setRetryKind("audio");
+          setErrorKind("audio");
         },
       );
     },
-    [uploader, applyAudioResponse],
+    [uploader, runDraft],
   );
 
-  /** Ключ идемпотентности действия: один на попытку, новый после успеха. */
-  const actionKeyFor = useCallback((action: string): string => {
-    if (actionKeyRef.current?.action === action) {
-      return actionKeyRef.current.key;
-    }
-    const key = newIdempotencyKey();
-    actionKeyRef.current = { action, key };
-    return key;
-  }, []);
-
-  const confirmRecognized = useCallback(async (): Promise<void> => {
-    if (recognized === null || recognizedAction !== null) {
-      return;
-    }
-    const action = `confirm:${recognized.id}:${variant}`;
-    const key = actionKeyFor(action);
-    setRecognizedAction("confirm");
-    setRecognizedError(null);
-    setNotice(null);
-    try {
-      const response = await dictationApi.confirmText(
-        recognized.id,
-        { variant },
-        key,
-      );
-      if (response.kind === "appended") {
-        actionKeyRef.current = null;
-        const before = beforeTextRef.current;
-        const chapter = response.chapter;
-        updateChapterCache(
-          queryClient,
-          chapter.id,
-          bookId,
-          chapter,
-          response.addedWords,
-        );
-        const chosen =
-          variant === "formatted"
-            ? (recognized.formattedText ?? "")
-            : recognized.rawText;
-        const added =
-          before !== "" && chapter.text.startsWith(before)
-            ? chapter.text.slice(before.length)
-            : chosen;
-        setResult({
-          addedText: added.trim(),
-          addedWords: response.addedWords,
-          wordCount: chapter.wordCount,
-          chapterTitle: chapter.title,
-        });
-        setRecognized(null);
-        setVariant("raw");
-        setRecognizedError(null);
-        return;
-      }
-      actionKeyRef.current = null;
-      setRecognized(response.text);
-      setVariant("raw");
-      setNotice(response.message);
-    } catch (failure) {
-      setRecognizedError(describeRecognizedError(failure, CONFIRM_FAILED_MESSAGE));
-    } finally {
-      setRecognizedAction(null);
-    }
-  }, [
-    recognized,
-    recognizedAction,
-    variant,
-    actionKeyFor,
-    dictationApi,
-    queryClient,
-    bookId,
-  ]);
-
-  const formatRecognized = useCallback(async (): Promise<void> => {
-    if (recognized === null || recognizedAction !== null) {
-      return;
-    }
-    const action = `format:${recognized.id}:${recognized.formatStatus}`;
-    const key = actionKeyFor(action);
-    setRecognizedAction("format");
-    setRecognizedError(null);
-    setNotice(null);
-    try {
-      const response = await dictationApi.formatText(recognized.id, key);
-      actionKeyRef.current = null;
-      setRecognized(response.text);
-      setVariant("raw");
-    } catch (failure) {
-      setRecognizedError(
-        describeRecognizedError(failure, FORMAT_REQUEST_FAILED_MESSAGE),
-      );
-    } finally {
-      setRecognizedAction(null);
-    }
-  }, [recognized, recognizedAction, actionKeyFor, dictationApi]);
-
-  const draftRecognized = useCallback(async (): Promise<void> => {
-    if (recognized === null || recognizedAction !== null) {
-      return;
-    }
-    const key = actionKeyFor(`draft:${recognized.id}`);
-    setRecognizedAction("draft");
-    setRecognizedError(null);
-    setNotice(null);
-    try {
-      const response = await dictationApi.saveDraft(recognized.id, key);
-      actionKeyRef.current = null;
-      setRecognized(response.text);
-      setNotice(DRAFT_SAVED_NOTICE);
-    } catch (failure) {
-      setRecognizedError(describeRecognizedError(failure, DRAFT_FAILED_MESSAGE));
-    } finally {
-      setRecognizedAction(null);
-    }
-  }, [recognized, recognizedAction, actionKeyFor, dictationApi]);
-
-  const deleteRecognized = useCallback(async (): Promise<void> => {
-    if (recognized === null || recognizedAction !== null) {
-      return;
-    }
-    // `DELETE` идемпотентен сам по себе и не принимает `Idempotency-Key`.
-    setRecognizedAction("delete");
-    setRecognizedError(null);
-    setNotice(null);
-    try {
-      await dictationApi.deleteText(recognized.id);
-      actionKeyRef.current = null;
-      setRecognized(null);
-      setVariant("raw");
-      setRecognizedError(null);
-      setNotice(TEXT_DELETED_NOTICE);
-    } catch (failure) {
-      setRecognizedError(describeRecognizedError(failure, DELETE_FAILED_MESSAGE));
-    } finally {
-      setRecognizedAction(null);
-    }
-  }, [recognized, recognizedAction, dictationApi]);
-
-  // Фоновое форматирование не блокирует экран: статус проверяется сразу после
-  // постановки и далее раз в интервал, пока задача `queued`/`running`; при
-  // `ready`/`failed` или уходе с экрана таймер снимается.
-  const recognizedId = recognized?.id;
-  const recognizedFormatStatus = recognized?.formatStatus;
-  useEffect(() => {
-    if (recognizedId === undefined) {
-      return;
-    }
-    if (
-      recognizedFormatStatus !== "queued" &&
-      recognizedFormatStatus !== "running"
-    ) {
-      return;
-    }
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const check = async (): Promise<void> => {
-      try {
-        const response = await dictationApi.textDetail(recognizedId);
-        if (cancelled) {
-          return;
-        }
-        setRecognized((previous) =>
-          previous !== null && previous.id === response.text.id
-            ? response.text
-            : previous,
-        );
-        if (
-          response.text.formatStatus === "queued" ||
-          response.text.formatStatus === "running"
-        ) {
-          timer = setTimeout(() => {
-            void check();
-          }, FORMAT_POLL_INTERVAL_MS);
-        }
-      } catch {
-        if (cancelled) {
-          return;
-        }
-        timer = setTimeout(() => {
-          void check();
-        }, FORMAT_POLL_INTERVAL_MS);
-      }
-    };
-    void check();
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    };
-  }, [recognizedId, recognizedFormatStatus, dictationApi]);
-
   const stopRecording = useCallback(async (): Promise<void> => {
-    if (stoppingRef.current) {
+    if (stoppingRef.current || busyRef.current) {
       return;
     }
     stoppingRef.current = true;
@@ -697,49 +453,56 @@ function DictationView({
     // Сервер принимает 1…600 с: короткое нажатие не должно давать 400.
     const durationSec = Math.min(MAX_RECORDING_SEC, Math.max(1, measured));
     setIsRecording(false);
-    setElapsedSec(0);
+    setElapsedSec(durationSec);
 
     let clip: RecordedClip;
     try {
       clip = await recorder.stop();
     } catch (failure) {
+      stoppingRef.current = false;
+      if (!mountedRef.current) {
+        return;
+      }
       setError(
         failure instanceof RecordingError
           ? failure.message
-          : "Не удалось получить запись. Попробуйте ещё раз.",
+          : RECORD_FAILED_MESSAGE,
       );
-      setRetryKind(null);
+      setErrorKind(null);
       return;
     }
-    if (busyRef.current) {
+    stoppingRef.current = false;
+    if (!mountedRef.current) {
       return;
     }
-    beforeTextRef.current = chapterQuery.data?.chapter.text ?? "";
     const pending: PendingClip = { clip, durationSec };
     clipRef.current = pending;
-    sendClip(pending);
-  }, [recorder, sendClip, chapterQuery.data]);
+    uploadAndSave(pending);
+  }, [recorder, uploadAndSave]);
 
   const startRecording = useCallback(async (): Promise<void> => {
     // Синхронный guard: второй клик до перерисовки не должен просить микрофон.
-    if (busyRef.current || startingRef.current) {
+    if (busyRef.current || startingRef.current || stoppingRef.current) {
       return;
     }
     startingRef.current = true;
-    stoppingRef.current = false;
     setError(null);
-    setRetryKind(null);
+    setErrorKind(null);
     setNotice(null);
     setFormattingNotice(null);
     setLimitReached(false);
     setResult(null);
+    setProgress(0);
+    setElapsedSec(0);
     clipRef.current = null;
     audioKeyRef.current = null;
-    setProgress(0);
+    recognizedIdRef.current = null;
+    draftKeyRef.current = null;
+    formatKeyRef.current = null;
 
     if (!recorder.supported) {
       startingRef.current = false;
-      setUnavailable({ message: UNAVAILABLE_SUPPORT_MESSAGE });
+      setUnavailable({ message: UNAVAILABLE_SUPPORT_MESSAGE, retryable: false });
       return;
     }
 
@@ -747,17 +510,25 @@ function DictationView({
     try {
       await recorder.start();
     } catch (failure) {
+      startingRef.current = false;
+      if (!mountedRef.current) {
+        return;
+      }
       setUnavailable({
         message:
           failure instanceof RecordingError
             ? failure.message
             : MICROPHONE_UNAVAILABLE_MESSAGE,
+        retryable: true,
       });
-      startingRef.current = false;
       setStarting(false);
       return;
     }
     startingRef.current = false;
+    if (!mountedRef.current) {
+      recorder.cancel();
+      return;
+    }
     setStarting(false);
     setUnavailable(null);
     startedAtRef.current = Date.now();
@@ -781,12 +552,18 @@ function DictationView({
 
   const cancelRecording = useCallback((): void => {
     recorder.cancel();
+    startingRef.current = false;
+    stoppingRef.current = false;
     setIsRecording(false);
+    setStarting(false);
     setElapsedSec(0);
     clipRef.current = null;
     audioKeyRef.current = null;
+    recognizedIdRef.current = null;
+    draftKeyRef.current = null;
+    formatKeyRef.current = null;
     setError(null);
-    setRetryKind(null);
+    setErrorKind(null);
     setNotice(RECORDING_CANCELLED_MESSAGE);
   }, [recorder]);
 
@@ -794,22 +571,90 @@ function DictationView({
     uploadHandleRef.current?.abort();
   }, []);
 
-  const retrySend = useCallback((): void => {
-    const pending = clipRef.current;
-    if (retryKind === "audio" && pending) {
-      sendClip(pending);
+  const retryVoice = useCallback((): void => {
+    if (busyRef.current) {
+      return;
     }
-  }, [retryKind, sendClip]);
+    if (errorKind === "audio") {
+      const pending = clipRef.current;
+      if (pending) {
+        uploadAndSave(pending);
+      }
+      return;
+    }
+    if (errorKind === "draft") {
+      const textId = recognizedIdRef.current;
+      if (textId) {
+        busyRef.current = true;
+        void runDraft(textId);
+      }
+    }
+  }, [errorKind, uploadAndSave, runDraft]);
 
-  const discardFailed = useCallback((): void => {
+  const discardVoiceError = useCallback((): void => {
     clipRef.current = null;
     audioKeyRef.current = null;
+    recognizedIdRef.current = null;
+    draftKeyRef.current = null;
+    formatKeyRef.current = null;
+    uploadHandleRef.current = null;
+    setError(null);
+    setErrorKind(null);
+    setProgress(0);
+    setElapsedSec(0);
+    setLimitReached(false);
+  }, []);
+
+  const discardTextError = useCallback((): void => {
     textKeyRef.current = null;
     setError(null);
-    setRetryKind(null);
-    setFormattingNotice(null);
+    setErrorKind(null);
     setProgress(0);
   }, []);
+
+  const applyDictationResponse = useCallback(
+    (response: DictationResponse, kind: "text"): void => {
+      if (response.status === "pending") {
+        queryClient.setQueryData(queryKeys.pending, {
+          kind: "active",
+          expiresAt: response.pending?.expiresAt ?? null,
+        });
+        setNotice(PENDING_SAVED_MESSAGE);
+        setFormattingNotice(response.notice);
+        setResult(null);
+        textKeyRef.current = null;
+        return;
+      }
+
+      const chapter = response.chapter;
+      if (!chapter) {
+        return;
+      }
+      updateChapterCache(queryClient, chapter.id, bookId, chapter, response.addedWords);
+
+      const before = beforeTextRef.current;
+      const added =
+        before !== "" && chapter.text.startsWith(before)
+          ? chapter.text.slice(before.length)
+          : chapter.text;
+      setResult({
+        addedText: added.trim(),
+        addedWords: response.addedWords,
+        wordCount: chapter.wordCount,
+        chapterTitle: chapter.title,
+        chapterId: chapter.id,
+      });
+      setError(null);
+      setErrorKind(null);
+      setNotice(null);
+      setFormattingNotice(response.notice);
+      textKeyRef.current = null;
+      if (kind === "text") {
+        setText("");
+      }
+    },
+    [queryClient, bookId],
+  );
 
   const submitText = useCallback(async (): Promise<void> => {
     if (busyRef.current) {
@@ -825,22 +670,30 @@ function DictationView({
     const key = textKeyRef.current ?? newIdempotencyKey();
     textKeyRef.current = key;
     beforeTextRef.current = chapterQuery.data?.chapter.text ?? "";
-    setSending("text");
+    setSendingKind("text");
     setError(null);
-    setRetryKind(null);
+    setErrorKind(null);
     setResult(null);
     setNotice(null);
     setFormattingNotice(null);
     try {
       const response = await dictationApi.text(value, key);
+      if (!mountedRef.current) {
+        return;
+      }
       applyDictationResponse(response, "text");
     } catch (failure) {
+      if (!mountedRef.current) {
+        return;
+      }
       // Текст остаётся в поле, ключ — в ref: повтор не добавит его дважды.
       setError(describeDictationError(failure, TEXT_FAILED_MESSAGE));
-      setRetryKind("text");
+      setErrorKind("text");
     } finally {
       busyRef.current = false;
-      setSending(null);
+      if (mountedRef.current) {
+        setSendingKind(null);
+      }
     }
   }, [text, dictationApi, applyDictationResponse, chapterQuery.data]);
 
@@ -848,9 +701,37 @@ function DictationView({
     mutationFn: (target: string) => dictationApi.applyPending(target),
   });
 
+  const chapterOptions = useMemo<ReadonlyArray<{ id: string; title: string }>>(
+    () => {
+      if (structureQuery.data) {
+        return structureQuery.data.chapters.map((chapter) => ({
+          id: chapter.id,
+          title: chapter.title,
+        }));
+      }
+      return activeChapter
+        ? [{ id: activeChapter.id, title: activeChapter.title }]
+        : [];
+    },
+    [structureQuery.data, activeChapter],
+  );
+
+  const preferredPendingTarget =
+    activeChapter && chapterOptions.some((chapter) => chapter.id === activeChapter.id)
+      ? activeChapter.id
+      : (chapterOptions[0]?.id ?? "");
+  const selectedPendingTarget = chapterOptions.some(
+    (chapter) => chapter.id === pendingTarget,
+  )
+    ? pendingTarget
+    : preferredPendingTarget;
+
   const applyPending = useCallback((): void => {
+    if (selectedPendingTarget === "") {
+      return;
+    }
     setPendingError(null);
-    applyPendingMutation.mutate(pendingTarget, {
+    applyPendingMutation.mutate(selectedPendingTarget, {
       onSuccess: (response) => {
         queryClient.setQueryData(queryKeys.pending, {
           kind: "none",
@@ -870,6 +751,7 @@ function DictationView({
             addedWords: response.addedWords,
             wordCount: response.chapter.wordCount,
             chapterTitle: response.chapter.title,
+            chapterId: response.chapter.id,
           });
           setNotice(`Текст добавлен в главу «${response.chapter.title}».`);
           return;
@@ -882,31 +764,52 @@ function DictationView({
         setPendingError(describeError(failure, APPLY_FAILED_MESSAGE));
       },
     });
-  }, [applyPendingMutation, pendingTarget, queryClient, bookId]);
+  }, [applyPendingMutation, selectedPendingTarget, queryClient, bookId]);
 
   const chapterData: ChapterTextResponse | undefined = chapterQuery.data;
-  const notFound =
-    chapterQuery.isError && isNotFound(chapterQuery.error);
-  const activationNotFound =
-    activationError !== null && isNotFound(activationError);
-  const pendingKind = pendingQuery.data?.kind ?? "none";
-  const busy = sending !== null || applyPendingMutation.isPending;
-  const actionPending = recognizedAction !== null;
-  const chapterOptions = useMemo<ReadonlyArray<{ id: string; title: string }>>(
-    () =>
-      activation?.structure.chapters ??
-      (chapterData ? [chapterData.chapter] : []),
-    [activation, chapterData],
-  );
+  const sessionPending = sessionQuery.isPending;
+  const sessionFailed = sessionQuery.isError;
+  const sessionNotFound = sessionFailed && isNotFound(sessionQuery.error);
+  const chapterPending =
+    activeChapter !== null && chapterQuery.isPending && !chapterQuery.isError;
+  const chapterError =
+    activeChapter !== null && chapterQuery.isError ? chapterQuery.error : null;
+  const chapterNotFound = chapterError !== null && isNotFound(chapterError);
 
-  const backTo = PATHS.chapter(chapterId);
+  const pendingKind = pendingQuery.data?.kind ?? "none";
+  const sendingVoice =
+    sendingKind === "audio" ||
+    sendingKind === "draft" ||
+    sendingKind === "format";
+  const busy =
+    starting ||
+    isRecording ||
+    sendingKind !== null ||
+    applyPendingMutation.isPending;
+
+  const chapterTitle = activeChapter?.title ?? CHAPTER_NOT_SELECTED;
+  const chapterLine =
+    activeChapter === null
+      ? CHAPTER_NOT_SELECTED
+      : chapterData !== undefined
+        ? `Глава: ${chapterTitle} · ${wordsLabel(chapterData.chapter.wordCount)}`
+        : `Глава: ${chapterTitle}`;
+
+  const voiceStatus = voiceStatusText({
+    starting,
+    isRecording,
+    sendingKind,
+    errorKind,
+  });
+
+  const backTo = PATHS.home;
 
   return (
     <Screen labelledBy="dictation-title">
       <Header
         title="Диктовка"
         titleId="dictation-title"
-        subtitle={chapterData?.book.title}
+        subtitle={activeBook?.title}
         backTo={backTo}
         backLabel="Назад к главе"
         action={
@@ -916,49 +819,41 @@ function DictationView({
         }
       />
 
-      {chapterQuery.isPending ? <Loading label="Загрузка главы…" /> : null}
+      {sessionPending ? <Loading label="Загрузка главы…" /> : null}
 
-      {notFound ? (
-        <ErrorState
-          title="Не найдено."
-          message="Глава не найдена среди ваших глав."
-        />
+      {sessionNotFound ? (
+        <ErrorState title="Не найдено." message={NOT_FOUND_MESSAGE} />
       ) : null}
 
-      {chapterQuery.isError && !notFound ? (
+      {sessionFailed && !sessionNotFound ? (
         <ErrorState
-          message={describeError(chapterQuery.error, LOAD_FAILED_MESSAGE)}
+          message={describeError(sessionQuery.error, LOAD_FAILED_MESSAGE)}
           onRetry={() => {
-            void chapterQuery.refetch();
+            void sessionQuery.refetch();
           }}
         />
       ) : null}
 
-      {chapterQuery.isSuccess && activation === null && !activationError ? (
-        <Loading label="Выбираю главу…" />
+      {sessionQuery.isSuccess && chapterPending ? (
+        <Loading label="Загрузка главы…" />
       ) : null}
 
-      {activationNotFound ? (
-        <ErrorState
-          title="Не найдено."
-          message="Глава не найдена среди ваших глав."
-        />
-      ) : null}
-
-      {activationError !== null && !activationNotFound ? (
-        <ErrorState
-          message={describeError(activationError, ACTIVATE_FAILED_MESSAGE)}
-          onRetry={() => {
-            void runActivation();
-          }}
-        />
-      ) : null}
-
-      {chapterData && activation ? (
+      {sessionQuery.isSuccess && !chapterPending ? (
         <>
-          <p className="dictation__chapter">
-            {`Глава: ${chapterData.chapter.title} · ${wordsLabel(chapterData.chapter.wordCount)}`}
-          </p>
+          <p className="dictation__chapter">{chapterLine}</p>
+
+          {chapterNotFound ? (
+            <ErrorState title="Не найдено." message={NOT_FOUND_MESSAGE} />
+          ) : null}
+
+          {chapterError !== null && !chapterNotFound ? (
+            <ErrorState
+              message={describeError(chapterError, LOAD_FAILED_MESSAGE)}
+              onRetry={() => {
+                void chapterQuery.refetch();
+              }}
+            />
+          ) : null}
 
           {formattingNotice ? (
             <p className="dictation__warning" role="status">
@@ -986,7 +881,7 @@ function DictationView({
                   <select
                     className="field__control"
                     id="dictation-pending-chapter"
-                    value={pendingTarget}
+                    value={selectedPendingTarget}
                     disabled={busy}
                     onChange={(event: ChangeEvent<HTMLSelectElement>) => {
                       setPendingTarget(event.target.value);
@@ -1027,171 +922,141 @@ function DictationView({
             </p>
           ) : null}
 
-          <div
-            className="dictation__tabs"
-            role="tablist"
-            aria-label="Способ диктовки"
+          <SegmentedTabs
+            items={[
+              { id: "voice", label: "Голос", disabled: busy },
+              { id: "text", label: "Текст", disabled: busy },
+            ]}
+            value={mode}
+            onChange={(next) => {
+              setMode(next === "text" ? "text" : "voice");
+            }}
+            ariaLabel="Способ диктовки"
           >
-            <button
-              type="button"
-              role="tab"
-              id="dictation-tab-voice"
-              className="dictation__tab"
-              aria-selected={mode === "voice"}
-              aria-controls="dictation-panel-voice"
-              // Пока идёт запись или отправка, вкладку не переключаем: иначе
-              // запись/запрос продолжились бы в скрытой панели, а введённый
-              // текст или ошибка остались бы вне видимой формы.
-              disabled={isRecording || starting || busy}
-              onClick={() => {
-                setMode("voice");
-              }}
-            >
-              Голос
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="dictation-tab-text"
-              className="dictation__tab"
-              aria-selected={mode === "text"}
-              aria-controls="dictation-panel-text"
-              disabled={isRecording || starting || busy}
-              onClick={() => {
-                setMode("text");
-              }}
-            >
-              Текст
-            </button>
-          </div>
-
-          <section
-            className="dictation__panel"
-            role="tabpanel"
-            id="dictation-panel-voice"
-            aria-labelledby="dictation-tab-voice"
-            hidden={mode !== "voice"}
-          >
-            {unavailable ? (
-              <div className="dictation__fallback" role="status">
-                <p className="dictation__fallback-title">{UNAVAILABLE_TITLE}</p>
-                <p className="state__text">{unavailable.message}</p>
-                <p className="dictation__hint">{UNAVAILABLE_HINT}</p>
-                <div className="dictation__actions">
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() => {
-                      setUnavailable(null);
-                    }}
-                  >
-                    Попробовать снова
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <>
-                <p className="dictation__timer" role="timer" aria-live="off">
-                  {formatRecordingTime(elapsedSec)}
-                </p>
-                {isRecording &&
-                elapsedSec >= WARNING_RECORDING_SEC &&
-                elapsedSec < MAX_RECORDING_SEC ? (
-                  <p className="dictation__warning" role="status">
-                    {WARNING_MESSAGE}
-                  </p>
-                ) : null}
-                {limitReached ? (
-                  <p className="dictation__warning" role="status">
-                    {LIMIT_MESSAGE}
-                  </p>
-                ) : null}
-                <div className="dictation__actions">
-                  {isRecording ? (
-                    <>
+            <TabsPanel tabId="voice" className="dictation__panel">
+              {unavailable ? (
+                <div className="dictation__fallback" role="status">
+                  <p className="dictation__fallback-title">{UNAVAILABLE_TITLE}</p>
+                  <p className="state__text">{unavailable.message}</p>
+                  <p className="dictation__hint">{UNAVAILABLE_HINT}</p>
+                  {unavailable.retryable ? (
+                    <div className="dictation__actions">
                       <Button
+                        variant="secondary"
+                        disabled={busy}
                         onClick={() => {
-                          void stopRecording();
+                          setUnavailable(null);
                         }}
                       >
-                        Остановить
+                        Попробовать снова
                       </Button>
-                      <Button variant="secondary" onClick={cancelRecording}>
-                        Отменить
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      fullWidth
-                      loading={starting}
-                      disabled={busy}
-                      onClick={() => {
-                        void startRecording();
-                      }}
-                    >
-                      Начать запись
-                    </Button>
-                  )}
+                    </div>
+                  ) : null}
                 </div>
-                <p className="dictation__hint">
-                  Запись до 10 минут. После остановки текст расшифруется — вы
-                  сами решите, записать ли его в главу.
-                </p>
-              </>
-            )}
-          </section>
+              ) : (
+                <div className="dictation__recorder">
+                  <Waveform
+                    active={isRecording}
+                    className="dictation__waveform"
+                  />
+                  <p
+                    className="dictation__status"
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {voiceStatus}
+                  </p>
+                  <p className="dictation__timer" role="timer" aria-live="off">
+                    {formatRecordingTime(elapsedSec)}
+                  </p>
+                  {isRecording &&
+                  elapsedSec >= WARNING_RECORDING_SEC &&
+                  elapsedSec < MAX_RECORDING_SEC ? (
+                    <p className="dictation__warning" role="status">
+                      {WARNING_MESSAGE}
+                    </p>
+                  ) : null}
+                  {limitReached ? (
+                    <p className="dictation__warning" role="status">
+                      {LIMIT_MESSAGE}
+                    </p>
+                  ) : null}
+                  <div className="dictation__actions">
+                    {isRecording ? (
+                      <>
+                        <Button
+                          onClick={() => {
+                            void stopRecording();
+                          }}
+                        >
+                          Остановить и сохранить
+                        </Button>
+                        <Button variant="secondary" onClick={cancelRecording}>
+                          Отменить
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        fullWidth
+                        loading={starting}
+                        disabled={busy}
+                        onClick={() => {
+                          void startRecording();
+                        }}
+                      >
+                        Начать запись
+                      </Button>
+                    )}
+                  </div>
+                  <p className="dictation__hint">{RECORD_HINT}</p>
+                </div>
+              )}
+            </TabsPanel>
 
-          <section
-            className="dictation__panel"
-            role="tabpanel"
-            id="dictation-panel-text"
-            aria-labelledby="dictation-tab-text"
-            hidden={mode !== "text"}
-          >
-            <form
-              className="dictation__form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submitText();
-              }}
-            >
-              <Field
-                label="Текст диктовки"
-                value={text}
-                multiline
-                rows={6}
-                placeholder="Наговорите или введите текст — он попадёт в конец главы"
-                error={textError ?? undefined}
-                disabled={busy}
-                onChange={(value) => {
-                  // Новый текст — новая попытка: ключ идемпотентности сбрасывается.
-                  textKeyRef.current = null;
-                  setText(value);
-                  setTextError(null);
+            <TabsPanel tabId="text" className="dictation__panel">
+              <form
+                className="dictation__form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void submitText();
                 }}
-              />
-              <Button
-                type="submit"
-                fullWidth
-                loading={sending === "text"}
-                disabled={busy}
               >
-                Отправить текст
-              </Button>
-            </form>
-            <p className="dictation__hint">
-              Текст нормализуется моделью и дописывается в конец главы.
-            </p>
-          </section>
+                <Field
+                  label="Текст диктовки"
+                  value={text}
+                  multiline
+                  rows={6}
+                  placeholder="Наговорите или введите текст — он попадёт в конец главы"
+                  error={textError ?? undefined}
+                  disabled={busy}
+                  onChange={(value) => {
+                    // Новый текст — новая попытка: ключ идемпотентности сбрасывается.
+                    textKeyRef.current = null;
+                    setText(value);
+                    setTextError(null);
+                  }}
+                />
+                <Button
+                  type="submit"
+                  fullWidth
+                  loading={sendingKind === "text"}
+                  disabled={busy}
+                >
+                  Отправить текст
+                </Button>
+              </form>
+              <p className="dictation__hint">
+                Текст нормализуется моделью и дописывается в конец главы.
+              </p>
+            </TabsPanel>
+          </SegmentedTabs>
 
           <Toast message={notice ?? undefined} />
 
-          {sending !== null ? (
+          {sendingKind !== null ? (
             <div className="dictation__sending">
-              <Loading
-                label={sending === "audio" ? "Расшифровываю…" : "Сохраняю текст…"}
-              />
-              {sending === "audio" ? (
+              <Loading label={sendingLabel(sendingKind)} />
+              {sendingKind === "audio" ? (
                 <>
                   <div
                     className="dictation__progress"
@@ -1219,19 +1084,23 @@ function DictationView({
 
           {error ? (
             <div className="state state--error" role="alert">
-              <p className="state__title">Не удалось отправить диктовку</p>
+              <p className="state__title">
+                {errorKind === "draft"
+                  ? "Не удалось сохранить в черновик"
+                  : "Не удалось отправить диктовку"}
+              </p>
               <p className="state__text">{error}</p>
               <div className="dictation__actions">
-                {retryKind === "audio" ? (
+                {errorKind === "audio" || errorKind === "draft" ? (
                   <Button
                     variant="secondary"
                     disabled={busy}
-                    onClick={retrySend}
+                    onClick={retryVoice}
                   >
-                    Повторить отправку
+                    Повторить
                   </Button>
                 ) : null}
-                {retryKind === "text" ? (
+                {errorKind === "text" ? (
                   <Button
                     variant="secondary"
                     disabled={busy}
@@ -1242,145 +1111,21 @@ function DictationView({
                     Повторить отправку
                   </Button>
                 ) : null}
-                <Button variant="ghost" disabled={busy} onClick={discardFailed}>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    if (errorKind === "text") {
+                      discardTextError();
+                    } else {
+                      discardVoiceError();
+                    }
+                  }}
+                >
                   Отменить
                 </Button>
               </div>
             </div>
-          ) : null}
-
-          {recognized ? (
-            <section
-              className="dictation__result"
-              aria-live="polite"
-              aria-labelledby="dictation-recognized-title"
-            >
-              <h2
-                className="dictation__result-title"
-                id="dictation-recognized-title"
-              >
-                Распознанный текст
-              </h2>
-              <p className="dictation__result-meta" role="status">
-                {recognizedStatusText(recognized)}
-              </p>
-              {recognized.formatStatus === "ready" ? (
-                <p className="dictation__result-meta">Исходный текст</p>
-              ) : null}
-              <p
-                className="dictation__added edit-preview__fragment-text"
-                aria-label="Распознанный текст"
-              >
-                {recognized.rawText}
-              </p>
-              {recognized.formatStatus === "ready" &&
-              recognized.formattedText !== null &&
-              recognized.formattedText.trim() !== "" ? (
-                <>
-                  <p className="dictation__result-meta">
-                    Отформатированный текст
-                  </p>
-                  <p className="dictation__added edit-preview__fragment-text">
-                    {recognized.formattedText}
-                  </p>
-                </>
-              ) : null}
-              {recognized.formatStatus === "ready" ? (
-                <fieldset className="dictation__actions dictation__variants">
-                  <legend className="field__label">
-                    Вариант для записи в главу
-                  </legend>
-                  <label className="dictation__variant">
-                    <input
-                      type="radio"
-                      name="dictation-variant"
-                      value="raw"
-                      checked={variant === "raw"}
-                      disabled={actionPending}
-                      onChange={() => {
-                        actionKeyRef.current = null;
-                        setVariant("raw");
-                      }}
-                    />
-                    {" "}Исходный
-                  </label>
-                  <label className="dictation__variant">
-                    <input
-                      type="radio"
-                      name="dictation-variant"
-                      value="formatted"
-                      checked={variant === "formatted"}
-                      disabled={actionPending}
-                      onChange={() => {
-                        actionKeyRef.current = null;
-                        setVariant("formatted");
-                      }}
-                    />
-                    {" "}Отформатированный
-                  </label>
-                </fieldset>
-              ) : null}
-              {recognized.formatStatus === "failed" ? (
-                <p className="dictation__warning" role="status">
-                  {FORMAT_FAILED_MESSAGE}
-                </p>
-              ) : null}
-              <div className="dictation__actions">
-                <Button
-                  loading={recognizedAction === "confirm"}
-                  disabled={
-                    actionPending ||
-                    (variant === "formatted" &&
-                      recognized.formatStatus !== "ready")
-                  }
-                  onClick={() => {
-                    void confirmRecognized();
-                  }}
-                >
-                  Записать в главу
-                </Button>
-                {recognized.formatStatus !== "queued" &&
-                recognized.formatStatus !== "running" ? (
-                  <Button
-                    variant="secondary"
-                    loading={recognizedAction === "format"}
-                    disabled={actionPending}
-                    onClick={() => {
-                      void formatRecognized();
-                    }}
-                  >
-                    {recognized.formatStatus === "failed"
-                      ? "Повторить форматирование"
-                      : "Отформатировать"}
-                  </Button>
-                ) : null}
-                <Button
-                  variant="secondary"
-                  loading={recognizedAction === "draft"}
-                  disabled={actionPending || recognized.state === "draft"}
-                  onClick={() => {
-                    void draftRecognized();
-                  }}
-                >
-                  Сохранить в черновик
-                </Button>
-                <Button
-                  variant="ghost"
-                  loading={recognizedAction === "delete"}
-                  disabled={actionPending}
-                  onClick={() => {
-                    void deleteRecognized();
-                  }}
-                >
-                  Удалить/отклонить
-                </Button>
-              </div>
-              {recognizedError ? (
-                <p className="field__error" role="alert">
-                  {recognizedError}
-                </p>
-              ) : null}
-            </section>
           ) : null}
 
           {result ? (
@@ -1401,7 +1146,10 @@ function DictationView({
               <p className="dictation__result-meta">
                 {`Объём главы: ${wordsLabel(result.wordCount)}`}
               </p>
-              <Link className="button button--secondary" to={backTo}>
+              <Link
+                className="button button--secondary"
+                to={PATHS.chapter(result.chapterId)}
+              >
                 Открыть главу
               </Link>
             </section>
@@ -1412,45 +1160,63 @@ function DictationView({
   );
 }
 
+/** Подпись состояния отправки для голоса и текста. */
+function voiceStatusText(input: {
+  starting: boolean;
+  isRecording: boolean;
+  sendingKind: SendingKind | null;
+  errorKind: ErrorKind | null;
+}): string {
+  if (input.starting) {
+    return STATUS_STARTING;
+  }
+  if (input.isRecording) {
+    return STATUS_RECORDING;
+  }
+  switch (input.sendingKind) {
+    case "audio":
+      return STATUS_UPLOADING;
+    case "draft":
+      return STATUS_DRAFTING;
+    case "format":
+      return STATUS_FORMATTING;
+    case null:
+      break;
+    default:
+      break;
+  }
+  if (input.errorKind === "audio") {
+    return STATUS_AUDIO_ERROR;
+  }
+  if (input.errorKind === "draft") {
+    return STATUS_DRAFT_ERROR;
+  }
+  return STATUS_IDLE;
+}
+
+/** Подпись этапа отправки для `Loading`. */
+function sendingLabel(kind: SendingKind): string {
+  switch (kind) {
+    case "audio":
+      return "Расшифровываю…";
+    case "draft":
+      return "Сохраняю в черновики…";
+    case "format":
+      return "Запускаю форматирование…";
+    case "text":
+      return "Сохраняю текст…";
+  }
+}
+
 /** `409 busy` показывает «Дождитесь окончания» независимо от текста конверта. */
 function describeDictationError(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.status === 409 && error.code === "busy") {
     return BUSY_MESSAGE;
   }
-  return describeError(error, fallback);
-}
-
-/** Ошибки действий с распознанным текстом: русский текст без кодов провайдера. */
-function describeRecognizedError(error: unknown, fallback: string): string {
-  if (error instanceof ApiError && error.status === 409) {
-    if (error.code === "format_not_ready") {
-      return FORMAT_NOT_READY_MESSAGE;
-    }
-    if (error.code === "chapter_busy" || error.code === "busy") {
-      return BUSY_MESSAGE;
-    }
+  if (error instanceof ApiError && error.status === 404) {
+    return error.message === "" ? "Не найдено." : error.message;
   }
   return describeError(error, fallback);
-}
-
-/**
- * Подпись состояния записи `dictation_texts` по таблице §4.1 плана: этап
- * фонового форматирования показывается рядом с состоянием «Черновик» или
- * «Не подтверждено».
- */
-function recognizedStatusText(text: DictationTextDetail): string {
-  const stage =
-    text.formatStatus === "queued"
-      ? FORMAT_QUEUED_LABEL
-      : text.formatStatus === "running"
-        ? FORMAT_RUNNING_LABEL
-        : text.formatStatus === "ready"
-          ? FORMAT_READY_LABEL
-          : text.formatStatus === "failed"
-            ? FORMAT_FAILED_LABEL
-            : null;
-  const base = text.state === "draft" ? DRAFT_LABEL : UNCONFIRMED_LABEL;
-  return stage === null ? base : `${base} · ${stage}`;
 }
 
 function isAborted(error: unknown): boolean {

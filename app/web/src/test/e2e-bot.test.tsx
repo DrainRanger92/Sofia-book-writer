@@ -141,7 +141,7 @@ describe("e2e TMA: бот и мини-приложение", () => {
     f.script.formats.set(TMA_RAW, TMA_TEXT);
     const view = openTma({
       fixture: f,
-      initialEntries: [PATHS.dictate(chapterId)],
+      initialEntries: [PATHS.dictation],
     });
     await screen.findByText(`Глава: ${CHAPTER_TITLE} · 0 слов`);
     await user.click(await screen.findByRole("tab", { name: "Текст" }));

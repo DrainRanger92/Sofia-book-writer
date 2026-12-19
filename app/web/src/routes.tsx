@@ -116,13 +116,11 @@ export const routes: RouteObject[] = [
           </RequireChapterId>
         ),
       },
+      { path: PATHS.dictation, element: <DictationScreen /> },
+      // Старый глубокий путь диктовки ведёт на экран активной главы из сессии.
       {
         path: "/chapters/:chapterId/dictate",
-        element: (
-          <RequireChapterId>
-            <DictationScreen />
-          </RequireChapterId>
-        ),
+        element: <Navigate to={PATHS.dictation} replace />,
       },
       {
         path: "/chapters/:chapterId/edit",

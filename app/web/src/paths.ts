@@ -19,6 +19,9 @@ export const PATHS = {
   books: "/toc",
   chapters: (_bookId: string) => "/toc",
   chapter: (chapterId: string) => `/chapters/${chapterId}`,
+  /** Экран «Диктовка»: активная глава из сессии, голос уходит в черновики. */
+  dictation: "/dictation",
+  /** Прежний глубокий путь диктовки: редиректит на `/dictation`. */
   dictate: (chapterId: string) => `/chapters/${chapterId}/dictate`,
   edit: (chapterId: string) => `/chapters/${chapterId}/edit`,
   /** Правка выбранного абзаца: 0-основанный индекс, как у сервера (T-010). */

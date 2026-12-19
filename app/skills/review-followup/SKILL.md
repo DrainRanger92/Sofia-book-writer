@@ -686,3 +686,25 @@ VERIFY/коммита; иначе повторная попытка находи
   `web-build.test`, но `AGENTS.md` обновлять в той же задаче или отдельным
   пунктом границы; второй раунд после фикса не дешевеет (5,35M против 4,35M),
   потому что тест 3 108 строк читается заново.
+
+## Цикл 33 (009 T-014: «Диктовка» `/dictation`): `APPROVE` + 2
+
+- Ревью диффа 20 файлов `app/web/` (+`tasks.md`) / +1 571/−1 675 (продукт 5
+  файлов +651/−909, тесты 15 файлов +920/−766; все отслеживаемые, untracked
+  нет — diffstat полный) за **6,46M / 49 шагов / 92 инструмента / 132k на шаг**:
+  все 92 — `bash` (12 команд с `git`, 37 `grep`, 37 `sed`; 0 `read`/`grep`/
+  `glob`-инструментов), 0 правок, 0 `web_fetch`, 0 проб среды; `npm run lint`
+  зелёный, 2 попытки `vitest` — `EACCES` (0 прогонов), 1 `tsc
+  --noUnusedLocals` (4 `TS6133`); контекст 5k→193k; `APPROVE` + 2 неблокирующих
+  (факт `159`). Счётчик серии — хвост `011` (**307/65**); фикса не было.
+- Замечания: (1) мёртвые `sendingVoice` в `DictationScreen.tsx:780` и
+  `succeedWithRecognized` в `DictationScreen.test.tsx:142`, плюс давние
+  `FALLBACK_PATH`/`activationLoading` — `lint` их не видит, помог
+  `tsc --noUnusedLocals`; (2) `BindingDrawer.activeSectionForPath` остался на
+  `/dictate` и не знает `/dictation` — меню подсвечивает «Оглавление»; файл вне
+  границ T-014, отложено в T-016/T-017 (скил `route-migration`). README/`AGENTS`
+  на старом пути — адресат T-018.
+- Урок: при переписывании экрана с новым маршрутом ревьюер должен проверить
+  производные карты путей (`BindingDrawer.activeSectionForPath`, меню,
+  e2e-harness) и прогнать `tsc --noUnusedLocals` — `lint` `noUnusedLocals` не
+  включает; замечания записывать в `011`, счётчик — только там.

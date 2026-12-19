@@ -554,7 +554,7 @@ function e2eRoutes(
 ): RouteObject[] {
   const mapRoute = (route: RouteObject): RouteObject => {
     let next: RouteObject = route;
-    if (route.path === "/chapters/:chapterId/dictate") {
+    if (route.path === "/dictation") {
       next = {
         ...route,
         element: (

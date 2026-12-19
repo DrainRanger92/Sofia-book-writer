@@ -14,13 +14,15 @@ import {
 import { apiError, deferred, jsonResponse } from "../test/fakes";
 
 /**
- * Компонентные тесты текстовой диктовки и отложенного текста (T-014).
+ * Компонентные тесты текстовой диктовки и отложенного текста (T-014,
+ * 009/T-014).
  *
- * Сеть не используется: `POST /api/dictation/text`, `GET /api/dictation/pending`
- * и `POST /api/dictation/pending/apply` отвечает `FakeDictationServer`.
- * Проверяются блокировка кнопки на время запроса, сохранение текста при ошибке,
- * повтор с тем же `Idempotency-Key`, выбор главы для отложенного текста и
- * сообщения `expired`/`none`.
+ * Сеть не используется: `GET /api/session`, `POST /api/dictation/text`,
+ * `GET /api/dictation/pending` и `POST /api/dictation/pending/apply` отвечает
+ * `FakeDictationServer`. Проверяются блокировка кнопки на время запроса,
+ * сохранение текста при ошибке, повтор с тем же `Idempotency-Key`, выбор главы
+ * для отложенного текста, сообщения `expired`/`none` и то, что текстовая
+ * вкладка пишет в активную главу и не создаёт черновик.
  */
 
 const BOOK_ID = "11111111-1111-4111-8111-111111111111";
@@ -59,7 +61,6 @@ function setup(server: FakeDictationServer = createServer()): {
   const uploader = new FakeUploader();
   renderDictation({
     server,
-    chapterId: CHAPTER_ID,
     recorder: harness.recorder,
     uploader,
   });
@@ -71,11 +72,16 @@ async function openText(): Promise<void> {
   await userEvent.setup().click(screen.getByRole("tab", { name: "Текст" }));
 }
 
-/** Панель вкладки диктовки по id: проверяем `hidden` и видимость. */
-function panel(id: "voice" | "text"): HTMLElement {
-  const element = document.getElementById(`dictation-panel-${id}`);
+/** Панель вкладки по `aria-controls` активной вкладки `SegmentedTabs`. */
+function panel(name: "Голос" | "Текст"): HTMLElement {
+  const tab = screen.getByRole("tab", { name });
+  const id = tab.getAttribute("aria-controls");
+  if (!id) {
+    throw new Error(`У вкладки ${name} нет aria-controls`);
+  }
+  const element = document.getElementById(id);
   if (!(element instanceof HTMLElement)) {
-    throw new Error(`Панель диктовки ${id} не найдена`);
+    throw new Error(`Панель вкладки ${name} не найдена`);
   }
   return element;
 }
@@ -92,18 +98,15 @@ afterEach(() => {
 });
 
 describe("текстовая диктовка", () => {
-  it("отправляет текст, блокирует кнопку и обновляет главу", async () => {
+  it("отправляет текст, блокирует кнопку и обновляет главу без черновика", async () => {
     const { server } = setup();
     const user = userEvent.setup();
     await openText();
-    // Экран не запрашивает сессию: ссылки на бота больше нет.
-    expect(server.callsTo("/api/session")).toHaveLength(0);
     await typeText("Новый абзац.");
 
     server.textGate = deferred<void>();
     await user.click(screen.getByRole("button", { name: "Отправить текст" }));
 
-    // Пока сервер обрабатывает, повторная отправка заблокирована.
     await waitFor(() => {
       expect(server.callsTo("/api/dictation/text")).toHaveLength(1);
     });
@@ -119,17 +122,21 @@ describe("текстовая диктовка", () => {
     expect(JSON.parse(request?.body ?? "{}")).toEqual({ text: "Новый абзац." });
     expect(request?.headers.get("Idempotency-Key")).toMatch(UUID_PATTERN);
 
-    const callsBefore = server.calls.length;
-    server.textGate.resolve();
+    server.textGate.resolve(undefined);
+    server.textGate = null;
 
     expect(await screen.findByText("Новый абзац.")).toBeInTheDocument();
     expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
     expect(screen.getByText("Глава: Начало · 4 слова")).toBeInTheDocument();
-    // Текст очищен после успеха, данные обновились одним ответом.
     expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue("");
     expect(screen.getByRole("tab", { name: "Голос" })).toBeEnabled();
     expect(screen.getByRole("tab", { name: "Текст" })).toBeEnabled();
-    expect(server.calls.length).toBe(callsBefore);
+    // Активная глава прочитана один раз, а черновик из текста не создаётся.
+    expect(server.callsTo(`/api/chapters/${CHAPTER_ID}`)).toHaveLength(1);
+    expect(server.texts.size).toBe(0);
+    expect(
+      server.calls.filter((call) => call.url.includes("/draft") || call.url.includes("/format")),
+    ).toHaveLength(0);
   });
 
   it("показывает только активную форму и сохраняет введённый текст при переключении", async () => {
@@ -137,19 +144,16 @@ describe("текстовая диктовка", () => {
     const user = userEvent.setup();
     await openText();
 
-    expect(panel("voice")).not.toBeVisible();
-    expect(panel("voice")).toHaveAttribute("hidden");
-    expect(panel("text")).toBeVisible();
-    expect(panel("text")).not.toHaveAttribute("hidden");
-    expect(screen.getByRole("tab", { name: "Текст" })).toHaveClass(
-      "dictation__tab",
-    );
-    expect(screen.getByRole("tab", { name: "Текст" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(panel("voice")).toHaveClass("dictation__panel");
-    expect(panel("text")).toHaveClass("dictation__panel");
+    expect(panel("Голос")).not.toBeVisible();
+    expect(panel("Голос")).toHaveAttribute("hidden");
+    expect(panel("Текст")).toBeVisible();
+    expect(panel("Текст")).not.toHaveAttribute("hidden");
+    const textTab = screen.getByRole("tab", { name: "Текст" });
+    expect(textTab).toHaveClass("tabs__tab");
+    expect(textTab.closest(".tabs--segmented")).not.toBeNull();
+    expect(textTab).toHaveAttribute("aria-selected", "true");
+    expect(panel("Голос")).toHaveClass("tabs__panel", "dictation__panel");
+    expect(panel("Текст")).toHaveClass("tabs__panel", "dictation__panel");
     expect(
       screen.queryByRole("button", { name: "Начать запись" }),
     ).toBeNull();
@@ -160,9 +164,9 @@ describe("текстовая диктовка", () => {
     await typeText("Черновик для переключения.");
 
     await user.click(screen.getByRole("tab", { name: "Голос" }));
-    expect(panel("voice")).toBeVisible();
-    expect(panel("text")).not.toBeVisible();
-    expect(panel("text")).toHaveAttribute("hidden");
+    expect(panel("Голос")).toBeVisible();
+    expect(panel("Текст")).not.toBeVisible();
+    expect(panel("Текст")).toHaveAttribute("hidden");
     expect(screen.getByRole("tab", { name: "Голос" })).toHaveAttribute(
       "aria-selected",
       "true",
@@ -173,8 +177,8 @@ describe("текстовая диктовка", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Текст" }));
-    expect(panel("text")).toBeVisible();
-    expect(panel("voice")).not.toBeVisible();
+    expect(panel("Текст")).toBeVisible();
+    expect(panel("Голос")).not.toBeVisible();
     expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue(
       "Черновик для переключения.",
     );
@@ -191,11 +195,11 @@ describe("текстовая диктовка", () => {
     expect(server.callsTo("/api/dictation/text")).toHaveLength(0);
 
     await user.click(screen.getByRole("tab", { name: "Голос" }));
-    expect(panel("voice")).toBeVisible();
+    expect(panel("Голос")).toBeVisible();
     expect(screen.getByText("Введите текст.")).not.toBeVisible();
 
     await user.click(screen.getByRole("tab", { name: "Текст" }));
-    expect(panel("text")).toBeVisible();
+    expect(panel("Текст")).toBeVisible();
     expect(screen.getByText("Введите текст.")).toBeVisible();
   });
 
@@ -215,7 +219,6 @@ describe("текстовая диктовка", () => {
     expect(
       await screen.findByText("Не удалось получить ответ модели."),
     ).toBeInTheDocument();
-    // Введённый текст не потерян.
     expect(screen.getByRole("textbox", { name: "Текст диктовки" })).toHaveValue(
       "Черновик главы.",
     );
@@ -231,11 +234,10 @@ describe("текстовая диктовка", () => {
     expect(repeats[1]?.headers.get("Idempotency-Key")).toBe(
       first?.headers.get("Idempotency-Key"),
     );
-    // Сервер не добавил текст дважды: объём вырос на число слов один раз.
     expect(screen.getByText("Объём главы: 4 слова")).toBeInTheDocument();
   });
 
-  it("квота LLM: текст сохраняется с предупреждением, не ошибка и не блокирует повтор", async () => {
+  it("квота LLM: текст сохраняется с предупреждением и не блокирует повтор", async () => {
     const server = createServer();
     server.unformatted = true;
     setup(server);
@@ -254,7 +256,6 @@ describe("текстовая диктовка", () => {
       "",
     );
 
-    // Повторная диктовка разрешена и идёт с новым ключом.
     await typeText("Ещё текст.");
     await user.click(screen.getByRole("button", { name: "Отправить текст" }));
     await waitFor(() => {
@@ -356,6 +357,8 @@ describe("отложенный текст при открытии экрана",
 
     expect(await screen.findByText("Есть отложенный текст")).toBeInTheDocument();
     const select = screen.getByRole("combobox", { name: "Глава" });
+    expect(select).toHaveValue(CHAPTER_ID);
+    await screen.findByRole("option", { name: "Продолжение" });
     await user.selectOptions(select, OTHER_CHAPTER_ID);
     await user.click(screen.getByRole("button", { name: "Применить текст" }));
 
@@ -369,7 +372,6 @@ describe("отложенный текст при открытии экрана",
     expect(
       await screen.findByText("Текст добавлен в главу «Продолжение»."),
     ).toBeInTheDocument();
-    // Панель отложенного текста закрылась, повторно применять нечего.
     expect(screen.queryByText("Есть отложенный текст")).toBeNull();
   });
 

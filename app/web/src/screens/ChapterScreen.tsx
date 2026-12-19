@@ -519,7 +519,7 @@ function ChapterTextView({
         )}
       </article>
       <div className="chapter-view__actions">
-        <Link className="button button--primary" to={PATHS.dictate(chapter.id)}>
+        <Link className="button button--primary" to={PATHS.dictation}>
           Диктовать
         </Link>
         <Link className="button button--secondary" to={PATHS.edit(chapter.id)}>

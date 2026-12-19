@@ -1,20 +1,18 @@
 /**
- * e2e TMA (T-020, 007/T-005): диктовка в мини-приложении.
+ * e2e TMA (T-020, 007/T-005, 009/T-014): диктовка в мини-приложении.
  *
- * Проверяется сквозной путь голоса и текста через настоящий HTTP API: фейковая
- * запись уходит в `/api/dictation/audio` и возвращает только ASR-текст без
- * изменения главы, подтверждение «Записать в главу» пишет выбранный вариант,
- * текст — в `/api/dictation/text`; повтор с тем же `Idempotency-Key` не
- * добавляет текст и не создаёт второй прогон, а отложенный текст TMA без
- * активной главы применяется один раз после выбора главы.
+ * Проверяется сквозной путь голоса и текста через настоящий HTTP API: голос
+ * по стопу уходит в `/api/dictation/audio` → черновик → форматирование и ведёт
+ * на `/drafts`, глава не меняется до явного подтверждения в «Черновиках»;
+ * текст идёт в `/api/dictation/text` в активную главу; повтор с тем же
+ * `Idempotency-Key` не добавляет текст и не создаёт второй прогон, а
+ * отложенный текст TMA без активной главы применяется один раз после выбора
+ * главы.
  */
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type {
-  PendingApplyResponse,
-  PendingDictationState,
-} from "@contracts";
+import type { PendingApplyResponse, PendingDictationState } from "@contracts";
 import { DICTATION_QUOTA_NOTICE } from "../../../src/api/contracts.js";
 import { PlanningError } from "../../../src/domain/errors.js";
 import { PATHS } from "../paths";
@@ -22,6 +20,8 @@ import {
   chapterText,
   createBookViaApi,
   dictateTextViaApi,
+  dictationTextDetail,
+  listDictationTexts,
   occurrences,
   seedBookWithChapter,
 } from "./e2e-helpers";
@@ -76,11 +76,14 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
       PENDING_TEXT.trim().split(/\s+/u).length,
     );
 
-    // TMA открывает диктовку главы первой книги: экран сам делает активной
-    // книгу и главу, а отложенный текст показывает с выбором главы.
+    // Экран «Диктовка» берёт активную главу из сессии, а не активирует её из
+    // URL: возвращаем первую книгу и главу активными, чтобы выбрать главу для
+    // отложенного текста.
+    await f.aliceClient.post(`/api/books/${bookId}/activate`);
+    await f.aliceClient.post(`/api/chapters/${chapterId}/activate`);
     const view = openTma({
       fixture: f,
-      initialEntries: [PATHS.dictate(chapterId)],
+      initialEntries: [PATHS.dictation],
     });
     expect(
       await screen.findByRole("heading", { name: "Есть отложенный текст" }),
@@ -111,15 +114,8 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
       PENDING_TEXT,
     );
 
-    // Диктовка из TMA активировала первую книгу, а не пустую вторую.
-    const books = await f.aliceClient.get<{
-      books: { id: string; isActive: boolean }[];
-    }>("/api/books");
-    expect(books.books.find((book) => book.id === bookId)?.isActive).toBe(true);
-    expect(books.books.find((book) => book.id === emptyBook.id)?.isActive).toBe(
-      false,
-    );
-    expect(view.router.state.location.pathname).toBe(PATHS.dictate(chapterId));
+    expect(view.router.state.location.pathname).toBe(PATHS.dictation);
+    expect(screen.getByRole("heading", { level: 1, name: "Диктовка" })).toBeInTheDocument();
 
     // Голос в этом сценарии не отправлялся: ASR и загрузок нет.
     expect(f.asr.calls).toHaveLength(0);
@@ -141,7 +137,7 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
       throw new Error("e2e: автор не создан");
     }
 
-    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+    openTma({ fixture: f, initialEntries: [PATHS.dictation] });
     await screen.findByRole("heading", { name: "Диктовка" });
     await screen.findByText(/Глава: Глава вторая/u);
 
@@ -178,12 +174,15 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     expect(occurrences(text, repeated)).toBe(1);
     expect(occurrences(text, uiText)).toBe(1);
     expect(text).toBe(`${uiText}\n\n${repeated}`);
-    // Аудио в этом сценарии не отправлялось: только текст и pending нет.
+    // Аудио в этом сценарии не отправлялось и черновиков нет.
     expect(f.uploader.requests).toHaveLength(0);
-    expect(await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id)).toBeNull();
+    expect((await listDictationTexts(f.aliceClient)).items).toEqual([]);
+    expect(
+      await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
+    ).toBeNull();
   });
 
-  it("голос TMA не пишет в главу и не вызывает LLM, а текст при квоте сохраняется с 200 и не дублируется", async () => {
+  it("голос TMA сохраняет черновик и не пишет в главу до подтверждения; текст при квоте не дублируется", async () => {
     const f = fixture();
     const user = userEvent.setup();
     const { chapterId } = await seedBookWithChapter(
@@ -202,39 +201,67 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     f.script.transcripts.push(rawVoice);
     failFormattingWithQuota(f, [rawVoice, rawText]);
 
-    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
-    await screen.findByRole("heading", { name: "Диктовка" });
+    openTma({ fixture: f, initialEntries: [PATHS.dictation] });
+    await screen.findByRole("heading", { level: 1, name: "Диктовка" });
     await screen.findByText(/Глава: Глава квоты/u);
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
-    await user.click(await screen.findByRole("button", { name: "Остановить" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Остановить и сохранить" }),
+    );
 
-    // Голос TMA — только ASR: текст сохранён как не подтверждённый, квота LLM
-    // не влияет (LLM не вызывался), глава осталась пустой.
+    // Стоп записи сразу ведёт в «Черновики»: распознанный текст сохранён как
+    // черновик, промежуточной расшифровки и четырёх действий на «Диктовке» нет.
     expect(
-      await screen.findByRole("heading", { name: "Распознанный текст" }),
+      await screen.findByRole("heading", { level: 1, name: "Черновики" }),
     ).toBeInTheDocument();
     expect(await screen.findByText(rawVoice)).toBeInTheDocument();
-    expect(screen.queryByText(DICTATION_QUOTA_NOTICE)).toBeNull();
     expect(screen.queryByText("Текст в главе «Глава квоты»")).toBeNull();
-    expect(screen.queryByText("Не удалось отправить диктовку")).toBeNull();
     expect(
-      await screen.findByRole("button", { name: "Начать запись" }),
-    ).toBeEnabled();
+      screen.queryByRole("heading", { name: "Распознанный текст" }),
+    ).toBeNull();
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe("");
-    expect(f.llm.formatted).not.toContain(rawVoice);
+    expect(
+      await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
+    ).toBeNull();
+
+    const afterVoiceList = await listDictationTexts(f.aliceClient);
+    expect(afterVoiceList.items).toHaveLength(1);
+    const voiceItem = afterVoiceList.items[0];
+    expect(voiceItem?.state).toBe("draft");
+    expect(voiceItem?.target?.chapterId).toBe(chapterId);
+    await waitFor(async () => {
+      const detail = await dictationTextDetail(
+        f.aliceClient,
+        voiceItem?.id ?? "",
+      );
+      expect(detail.text.formatStatus).toBe("failed");
+    });
     const runRows = await f.app.database.pool.query<{ status: string }>(
       "select status from dictation_runs where author_id = $1",
       [author.id],
     );
     expect(runRows.rows.map((row) => row.status)).toEqual(["recognized"]);
-    expect(
-      await f.app.repositories.pendingDictations.findLatestUnconsumed(author.id),
-    ).toBeNull();
 
-    // Только явное подтверждение «Записать в главу» переносит сырой текст.
-    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+    // Ошибка форматирования видна в шторке черновика: её можно повторить.
+    const card = (await screen.findByText(rawVoice)).closest(
+      "article",
+    ) as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: "Открыть" }));
+    const sheet = await screen.findByRole("dialog", {
+      name: "Просмотр черновика",
+    });
     expect(
-      await screen.findByText("Текст в главе «Глава квоты»"),
+      await within(sheet).findByRole("button", {
+        name: "Повторить форматирование",
+      }),
+    ).toBeInTheDocument();
+    await user.click(within(sheet).getByRole("button", { name: "Закрыть" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Только явное подтверждение в «Черновиках» переносит сырой текст.
+    await user.click(within(card).getByRole("button", { name: "Записать" }));
+    expect(
+      await screen.findByText("Текст записан в главу «Глава квоты»."),
     ).toBeInTheDocument();
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe(
       rawVoice,
@@ -263,7 +290,7 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
   it("квота LLM без активной главы: pending с TTL и предупреждением применяется в TMA", async () => {
     const f = fixture();
     const user = userEvent.setup();
-    const { chapterId } = await seedBookWithChapter(
+    const { bookId, chapterId } = await seedBookWithChapter(
       f.aliceClient,
       "Книга ожидания",
       "Глава ожидания",
@@ -286,7 +313,11 @@ describe("e2e TMA: диктовка голосом и текстом", () => {
     expect((await chapterText(f.aliceClient, chapterId)).chapter.text).toBe("");
     expect(await dictateTextViaApi(f.aliceClient, rawText, key)).toEqual(first);
 
-    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+    // Экран «Диктовка» показывает главы активной книги, поэтому возвращаем
+    // первую книгу и её главу активными перед открытием.
+    await f.aliceClient.post(`/api/books/${bookId}/activate`);
+    await f.aliceClient.post(`/api/chapters/${chapterId}/activate`);
+    openTma({ fixture: f, initialEntries: [PATHS.dictation] });
     expect(
       await screen.findByText("Есть отложенный текст"),
     ).toBeInTheDocument();

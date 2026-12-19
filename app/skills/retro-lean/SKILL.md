@@ -544,3 +544,16 @@ description: Как провести LEARN/ретро цикла экономн�
   скилы `intake` (контекст с `/` и абзацами), `tma-screen` (7-й режим),
   `cycle-cost-audit`, `readonly-review`, `review-scope`, `review-followup`,
   `spec-planning`, `edit-batching`, `retro-lean`, строки индекса.
+
+  Цикл 33 (009 T-014, «Диктовка» `/dictation`) — **35,64M до LEARN** (dev
+  29,18M / 88 шагов / 331k / контекст 450k, ревью 6,46M / 49 шагов / 92
+  `bash`, `APPROVE` + 2; 20 файлов `app/web/` + `tasks.md`, +1 571/−1 675).
+  Пакет: 3 факта (`159`–`161`: замер, промах оценки, дрейф карты путей),
+  ADR-078 (новый маршрут и поток), новый скил `route-migration` (паттерн
+  переименования маршрута повторился: T-012 `/toc` и T-014 `/dictation`),
+  хвост `011` (счётчик 307/65), 12 скилов (`intake`, `tma-screen`,
+  `cycle-cost-audit`, `retro-lean`, `readonly-review`, `review-followup`,
+  `review-scope`, `edit-batching`, `context-budget`, `spec-planning`,
+  `code-gates`, `wiring-check`), точечные строки `MEMORY.md`; бюджет LEARN —
+  6–8M. Замер двумя сессиями одним скриптом, вердикт и 2 замечания из
+  последнего `assistant/message`; счётчик и замечания — только в `011`.

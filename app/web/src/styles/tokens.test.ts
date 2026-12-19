@@ -1093,10 +1093,22 @@ describe("вёрстка экранов «Книги», «Главы», «Гла
       /display:\s*none/,
     );
 
-    const variantBody = ruleBody(COMPONENTS, ".dictation__variant");
-    expect(variantBody).toMatch(/min-height:\s*var\(--tap-min\)/);
-    expect(ruleBody(COMPONENTS, ".dictation__actions > legend")).toMatch(
-      /flex:\s*1 1 100%/,
+    const recorderBody = ruleBody(COMPONENTS, ".dictation__recorder");
+    expect(recorderBody).toMatch(/display:\s*flex/);
+    expect(recorderBody).toMatch(/min-width:\s*0/);
+    expect(ruleBody(COMPONENTS, ".dictation__waveform")).toMatch(
+      /justify-content:\s*center/,
+    );
+    expect(ruleBody(COMPONENTS, ".dictation__status")).toMatch(
+      /overflow-wrap:\s*anywhere/,
+    );
+
+    // Таймер записи: литературный шрифт и табличные цифры (009/T-014).
+    const timerBody = ruleBody(COMPONENTS, ".dictation__timer");
+    expect(timerBody).toMatch(/font-family:\s*var\(--font-display\)/);
+    expect(timerBody).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(ruleBody(COMPONENTS, ".dictation__actions > .button")).toMatch(
+      /flex:\s*1 1 auto/,
     );
   });
 

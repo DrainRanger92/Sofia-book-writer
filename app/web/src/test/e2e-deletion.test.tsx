@@ -741,7 +741,13 @@ describe("e2e TMA: удаление главы", () => {
 
     // Диктовка в оставшуюся главу после удаления тоже работает.
     f.script.formats.set(DICTATION_TEXT, DICTATION_FORMATTED);
-    await view.router.navigate(PATHS.dictate(remainingChapterId));
+    await f.aliceClient.post(`/api/books/${bookId}/activate`);
+    await f.aliceClient.post(`/api/chapters/${remainingChapterId}/activate`);
+    await view.queryClient.invalidateQueries({ queryKey: queryKeys.session });
+    await view.queryClient.invalidateQueries({
+      queryKey: queryKeys.structure(bookId),
+    });
+    await view.router.navigate(PATHS.dictation);
     expect(
       await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
     ).toBeInTheDocument();

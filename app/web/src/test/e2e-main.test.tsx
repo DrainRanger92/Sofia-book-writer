@@ -21,7 +21,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { BooksResponse } from "@contracts";
+import type { BooksResponse, ChapterStructure } from "@contracts";
 import { DOCX_MIME_TYPE } from "../../../src/adapters/export/docx.js";
 import { MARKDOWN_MIME_TYPE } from "../../../src/adapters/export/markdown.js";
 import { buildEditPlan } from "../../../src/domain/edit-plan.js";
@@ -38,7 +38,7 @@ import {
   useTmaFixture,
   type TmaE2EFixture,
 } from "./e2e-harness";
-import { chapterTextBlock } from "./e2e-helpers";
+import { chapterText, chapterTextBlock } from "./e2e-helpers";
 import { fakeTelegram } from "./fakes";
 
 const BOOK_TITLE = "Роман о Софии";
@@ -173,6 +173,14 @@ describe("e2e TMA: основной путь автора через шесть 
     });
     expect(within(finaleRow).queryByText("Активная")).toBeNull();
 
+    const books = await f.aliceClient.get<BooksResponse>("/api/books");
+    const bookId = books.books.find((book) => book.title === BOOK_TITLE)?.id ?? "";
+    const structure = await f.aliceClient.get<ChapterStructure>(
+      `/api/books/${bookId}/chapters`,
+    );
+    const startChapterId =
+      structure.chapters.find((chapter) => chapter.title === "Начало")?.id ?? "";
+
     // --- Экран «Глава»: полный текст и действия.
     await user.click(within(firstRow).getByRole("button", { name: /^Открыть/u }));
     expect(
@@ -190,14 +198,18 @@ describe("e2e TMA: основной путь автора через шесть 
       await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
     ).toBeInTheDocument();
     expect(await screen.findByText(/Глава: Начало/u)).toBeInTheDocument();
+    expect(screen.getByText("До 10 минут · сначала попадёт в черновик")).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
-    await user.click(await screen.findByRole("button", { name: "Остановить" }));
-    // Голос TMA выполняет только ASR: текст ждёт решения автора, глава пуста.
+    await user.click(
+      await screen.findByRole("button", { name: "Остановить и сохранить" }),
+    );
+    // Стоп записи сразу ведёт в «Черновики»: текст сохранён черновиком, глава
+    // пуста до явного подтверждения.
     expect(
-      await screen.findByRole("heading", { name: "Распознанный текст" }),
+      await screen.findByRole("heading", { level: 1, name: "Черновики" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(VOICE_RAW)).toBeInTheDocument();
+    const voicePreview = await screen.findByText(VOICE_RAW);
     expect(screen.queryByText("Текст в главе «Начало»")).toBeNull();
     expect(f.uploader.requests).toHaveLength(1);
     expect(f.uploader.requests[0]?.contentType).toContain("audio/webm");
@@ -206,16 +218,29 @@ describe("e2e TMA: основной путь автора через шесть 
     expect(f.asr.calls[0]?.mimeType).toContain("audio/webm");
     expect((f.asr.calls[0]?.data.length ?? 0)).toBeGreaterThan(0);
     expect(f.messaging.documents).toHaveLength(0);
+    expect((await chapterText(f.aliceClient, startChapterId)).chapter.text).toBe("");
 
-    // «Записать в главу» подтверждает исходный вариант и дописывает его в главу.
-    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
-    expect(await screen.findByText("Текст в главе «Начало»")).toBeInTheDocument();
-    expect(screen.getByText(VOICE_RAW)).toBeInTheDocument();
+    // «Записать» в карточке черновика — явное подтверждение записи в главу.
+    const voiceCard = voicePreview.closest("article") as HTMLElement;
+    await user.click(within(voiceCard).getByRole("button", { name: "Записать" }));
+    expect(
+      await screen.findByText("Текст записан в главу «Начало»."),
+    ).toBeInTheDocument();
+    await waitFor(async () => {
+      expect(
+        (await chapterText(f.aliceClient, startChapterId)).chapter.text,
+      ).toBe(VOICE_RAW);
+    });
     expect(f.script.formats.get(VOICE_RAW)).toBeUndefined();
 
     // --- Текстовая диктовка в ту же активную главу.
+    await view.router.navigate(PATHS.dictation);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/Глава: Начало/u)).toBeInTheDocument();
     f.script.formats.set(TEXT_RAW, TEXT_FORMATTED);
-    await user.click(screen.getByRole("tab", { name: "Текст" }));
+    await user.click(await screen.findByRole("tab", { name: "Текст" }));
     await user.type(screen.getByLabelText("Текст диктовки"), TEXT_RAW);
     await user.click(screen.getByRole("button", { name: "Отправить текст" }));
     await waitFor(() => {

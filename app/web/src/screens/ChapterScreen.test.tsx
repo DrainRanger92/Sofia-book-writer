@@ -350,7 +350,7 @@ describe("экран «Глава»: чтение", () => {
     );
     expect(screen.getByRole("link", { name: "Диктовать" })).toHaveAttribute(
       "href",
-      `/chapters/${CHAPTER_ID}/dictate`,
+      "/dictation",
     );
     expect(screen.getByRole("link", { name: "Правка" })).toHaveAttribute(
       "href",

@@ -2031,3 +2031,35 @@ id меню, инвалидация сессии, safe-area под sticky-шап
 `156`–`158`. Долги цикла 31 (`AGENTS.md` под «Оглавление»,
 `LEGACY_PATHS.chapters`, двойное обновление `books`, эффект в `mutationFn`)
 остаются открытыми — T-018 (доки) и следующая задача волны 009.
+
+## Цикл 33 (009 T-014: «Диктовка» `/dictation`): `APPROVE` + 2 замечания
+
+Ревью `session-bc75e762…`: **`APPROVE` + 2 неблокирующих**, **6,46M / 49 шагов
+/ 92 инструмента / 132k на шаг** (все 92 — `bash`, 0 `read`/`grep`/`glob`,
+0 правок, 0 `web_fetch`, 0 проб среды; 12 команд с `git diff`/`status`,
+37 `grep`, 37 `sed`; `npm run lint` зелёный, 2 попытки `vitest` — `EACCES`
+`.vite-temp`/`/tmp`, 0 прогонов, 1 диагностический `tsc --noUnusedLocals`;
+контекст 5k → 193k; факт `159`). Дифф — 20 файлов `app/web/` + `tasks.md`
+(**все отслеживаемые, untracked нет — diffstat полный, `git add -N` не
+требовался**) / +1 571/−1 675 в `app/web/` (продукт 5 файлов +651/−909, тесты
+15 файлов +920/−766).
+
+Замечания (все неблокирующие; 2 темы, 1 новая): (1) мёртвый код, найденный
+`tsc --noUnusedLocals`: `sendingVoice` в `DictationScreen.tsx:780` и helper
+`succeedWithRecognized` в `DictationScreen.test.tsx:142` (плюс давние
+`FALLBACK_PATH` в `routes.tsx:9` и `activationLoading` в
+`ChapterScreen.tsx:766`); `npm run lint` их не видит — повтор темы «мёртвый
+код», новый способ обнаружения; (2) `BindingDrawer.activeSectionForPath` всё
+ещё проверяет `pathname.startsWith("/dictate")` и не знает `/dictation` — на
+экране диктовки в меню подсвечивается «Оглавление»; файл вне разрешённых путей
+T-014, отложено в T-016/T-017 (новая тема «дрейф карты активного раздела после
+переименования маршрута», скил `route-migration`). Дрейф `README.md`/
+`AGENTS.md` на старый путь `/chapters/:chapterId/dictate` ревью не считало
+замечанием T-014 — адресат T-018.
+
+Счётчик серии: **307 замечаний / 65 APPROVE-циклов** (было 305/64 после цикла
+32; цикл 33 — +2 замечания, `APPROVE`; фикса не было). Источник —
+`session-bc75e762…`, факты `159`–`161`. Адресат — T-016/T-017 (карта разделов
+`BindingDrawer` и тест `activeSectionForPath(PATHS.dictation)`), T-018
+(README/`AGENTS.md`), следующая правка `DictationScreen` (1 258 строк — делить,
+удалить мёртвый код/helper). Долги циклов 24–32 остаются открытыми.

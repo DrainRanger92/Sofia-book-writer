@@ -139,6 +139,7 @@ describe("маршруты мини-приложения", () => {
       "/books/:bookId",
       "/books/:bookId/chapters",
       "/chapters/:chapterId",
+      "/dictation",
       "/chapters/:chapterId/dictate",
       "/chapters/:chapterId/edit",
       "/edits/:editId",
@@ -181,7 +182,6 @@ describe("маршруты мини-приложения", () => {
     // Невалидный id главы или правки ведёт на основной экран «Глава» (`/`).
     for (const path of [
       "/chapters/not-a-uuid",
-      "/chapters/not-a-uuid/dictate",
       "/chapters/not-a-uuid/edit",
       "/edits/not-a-uuid",
     ]) {
@@ -228,13 +228,21 @@ describe("маршруты мини-приложения", () => {
     );
   });
 
-  it("открывает диктовку с возвратом к главе", async () => {
-    await open(PATHS.dictate(CHAPTER_ID));
-    expect(await screen.findByRole("heading", { level: 1, name: "Диктовка" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
-      "href",
-      PATHS.chapter(CHAPTER_ID),
-    );
+  it("открывает диктовку с возвратом к главе и редиректит старый путь", async () => {
+    for (const path of [PATHS.dictation, PATHS.dictate(CHAPTER_ID), "/chapters/not-a-uuid/dictate"]) {
+      const router = await open(path);
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(PATHS.dictation);
+      });
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Назад к главе" })).toHaveAttribute(
+        "href",
+        PATHS.home,
+      );
+      cleanup();
+    }
   });
 
   it("открывает шторку правки главы поверх главы", async () => {
@@ -334,7 +342,7 @@ describe("маршруты мини-приложения", () => {
   });
 
   it("показывает ссылку «Черновики» на «Книгах» и «Диктовке», а на «Главе» — «Правка главы»", async () => {
-    for (const path of [PATHS.books, PATHS.dictate(CHAPTER_ID)]) {
+    for (const path of [PATHS.books, PATHS.dictation]) {
       await open(path);
       const link = await screen.findByRole("link", { name: "Черновики" });
       expect(link).toHaveAttribute("href", PATHS.drafts);
@@ -400,6 +408,7 @@ describe("маршруты мини-приложения", () => {
       "/books",
       `/books/${BOOK_ID}/chapters`,
       PATHS.chapter(CHAPTER_ID),
+      PATHS.dictation,
       PATHS.dictate(CHAPTER_ID),
       PATHS.edit(CHAPTER_ID),
       PATHS.editPreview(EDIT_ID),

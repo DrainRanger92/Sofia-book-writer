@@ -203,7 +203,7 @@ describe("e2e TMA: черновики — удалённая глава, busy и
       BUSY_TITLE,
     );
 
-    openTma({ fixture: f, initialEntries: [PATHS.dictate(chapterId)] });
+    openTma({ fixture: f, initialEntries: [PATHS.dictation] });
     expect(
       await screen.findByRole("heading", { level: 1, name: "Диктовка" }),
     ).toBeInTheDocument();
@@ -213,8 +213,15 @@ describe("e2e TMA: черновики — удалённая глава, busy и
 
     f.script.transcripts.push(BUSY_RAW);
     await user.click(await screen.findByRole("button", { name: "Начать запись" }));
-    await user.click(await screen.findByRole("button", { name: "Остановить" }));
-    expect(await screen.findByText(BUSY_RAW)).toBeInTheDocument();
+    await user.click(
+      await screen.findByRole("button", { name: "Остановить и сохранить" }),
+    );
+    // Стоп записи сразу ведёт в «Черновики»: ASR → черновик → форматирование.
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Черновики" }),
+    ).toBeInTheDocument();
+    const preview = await screen.findByText(BUSY_RAW);
+    const card = preview.closest("article") as HTMLElement;
 
     // Глава «занята» на первой попытке подтверждения: CAS не смог дописать.
     const originalAppend = f.app.chapters.appendToChapter.bind(f.app.chapters);
@@ -227,7 +234,7 @@ describe("e2e TMA: черновики — удалённая глава, busy и
       return originalAppend(ownerId, targetId, addition);
     };
 
-    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+    await user.click(within(card).getByRole("button", { name: "Записать" }));
     expect(
       await screen.findByText("Дождитесь окончания обработки."),
     ).toBeInTheDocument();
@@ -241,13 +248,13 @@ describe("e2e TMA: черновики — удалённая глава, busy и
       f.aliceClient,
       afterBusyList.items[0]?.id ?? "",
     );
-    expect(afterBusyDetail.text.state).toBe("unconfirmed");
+    expect(afterBusyDetail.text.state).toBe("draft");
     expect(afterBusyDetail.text.rawText).toBe(BUSY_RAW);
 
     // Повтор подтверждения дописывает текст ровно один раз.
-    await user.click(screen.getByRole("button", { name: "Записать в главу" }));
+    await user.click(within(card).getByRole("button", { name: "Записать" }));
     expect(
-      await screen.findByText(`Текст в главе «${BUSY_TITLE}»`),
+      await screen.findByText(`Текст записан в главу «${BUSY_TITLE}».`),
     ).toBeInTheDocument();
     const afterRetry = await chapterText(f.aliceClient, chapterId);
     expect(afterRetry.chapter.text).toBe(BUSY_RAW);
